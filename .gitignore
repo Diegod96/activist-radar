@@ -1,0 +1,32 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build outputs
+.next/
+out/
+dist/
+build/
+.vite/
+*.tsbuildinfo
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Local caches, DuckDB & downloaded SEC bulk data
+.cache/
+data/raw/
+*.duckdb
+*.duckdb.wal
+*.sqlite
+*.sqlite-*
+tmp/
+
+# OS & agent scratch
+.DS_Store
+.idea/
+.claude/
