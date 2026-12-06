@@ -8,9 +8,20 @@ Institutional smart-money, **Schedule 13D** activist thesis diffing, and **Form 
 - **13D Activist Thesis Diffing (Vendor-Agnostic AI):** Diffs Schedule 13D vs. 13D/A `Item 4` (*"Purpose of Transaction"*) filings across ≥2 swappable LLM providers to extract catalysts (board seats, spin-offs, buybacks, M&A pressure) with exact filing paragraph citations.
 
 ## Stack
-- **Frontend:** Next.js / React + TypeScript, Cytoscape / React Flow overlap graph
-- **Data:** Node/Hono + DuckDB (`@duckdb/node-api`) over SEC TSV/Parquet bulk sets
-- **AI:** Vercel AI SDK with Zod structured output across ≥2 providers
+- **Frontend:** Vite 8 + React 19 + TypeScript, TanStack Router & TanStack Query, Cytoscape.js overlap graph
+- **API & Data:** Node 22 + Hono (`@hono/node-server`, typed `hc` RPC client) + DuckDB (`@duckdb/node-api`) over SEC TSV/Parquet bulk sets, published as immutable read-only release snapshots
+- **AI:** LangChain.js + LangGraph.js with Zod structured output across ≥2 swappable providers; `@llamaindex/liteparse` for local PDF exhibit parsing
+
+## Local Development
+Requires Node `>= 22.14` and pnpm. Copy `.env.example` to `.env` and set `SEC_USER_AGENT`.
+
+```sh
+pnpm install
+pnpm typecheck   # Node + web TypeScript projects
+pnpm test        # Vitest, fully offline
+pnpm build       # deterministic offline DuckDB release build
+pnpm dev         # Hono API on 127.0.0.1:3001 + Vite UI on localhost:5173
+```
 
 ## Verified Free Public Data Sources (Dec 2026)
 - **SEC Form 13F Bulk Data Sets:** `https://www.sec.gov/data-research/sec-markets-data/form-13f-data-sets`
