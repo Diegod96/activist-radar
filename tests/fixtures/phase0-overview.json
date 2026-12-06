@@ -1,0 +1,74 @@
+[
+  {
+    "id": "13d-0001214659-25-004133",
+    "issuerCik": "0001746473",
+    "ticker": "PLRX",
+    "issuerName": "Pliant Therapeutics, Inc.",
+    "pillar": "13d",
+    "headline": "Tang Capital Management filed an initial Schedule 13D on Pliant Therapeutics",
+    "filedAt": "2025-03-10",
+    "status": "verified",
+    "withheldReason": null,
+    "edgarUrl": "https://www.sec.gov/Archives/edgar/data/1746473/000121465925004133/0001214659-25-004133-index.htm"
+  },
+  {
+    "id": "13d-0001062993-25-005057",
+    "issuerCik": "0000859796",
+    "ticker": "JOF",
+    "issuerName": "Japan Smaller Capitalization Fund, Inc.",
+    "pillar": "13d",
+    "headline": "Saba Capital Management filed an initial Schedule 13D on Japan Smaller Capitalization Fund",
+    "filedAt": "2025-03-10",
+    "status": "verified",
+    "withheldReason": null,
+    "edgarUrl": "https://www.sec.gov/Archives/edgar/data/859796/000106299325005057/0001062993-25-005057-index.htm"
+  },
+  {
+    "id": "13d-0000950170-25-036701",
+    "issuerCik": "0001436126",
+    "ticker": "MG",
+    "issuerName": "Mistras Group, Inc.",
+    "pillar": "13d",
+    "headline": "Mill Road Capital III filed Schedule 13D/A on Mistras Group",
+    "filedAt": "2025-03-10",
+    "status": "withheld",
+    "withheldReason": "Amendment purpose not yet classified: Item 4 text has not been parsed and verified.",
+    "edgarUrl": "https://www.sec.gov/Archives/edgar/data/1436126/000095017025036701/0000950170-25-036701-index.htm"
+  },
+  {
+    "id": "form4-0001679273-25-000004",
+    "issuerCik": "0001679273",
+    "ticker": "LW",
+    "issuerName": "Lamb Weston Holdings, Inc.",
+    "pillar": "form4",
+    "headline": "Robert A. Niblock filed a Form 4 for Lamb Weston Holdings",
+    "filedAt": "2025-01-14",
+    "status": "verified",
+    "withheldReason": null,
+    "edgarUrl": "https://www.sec.gov/Archives/edgar/data/1679273/000167927325000004/0001679273-25-000004-index.htm"
+  },
+  {
+    "id": "form4-0001679273-25-000002",
+    "issuerCik": "0001679273",
+    "ticker": "LW",
+    "issuerName": "Lamb Weston Holdings, Inc.",
+    "pillar": "form4",
+    "headline": "Eryk J. Spytek filed a Form 4 for Lamb Weston Holdings",
+    "filedAt": "2025-01-13",
+    "status": "withheld",
+    "withheldReason": "Transaction code not yet verified as an officer purchase without a pre-scheduled trading plan.",
+    "edgarUrl": "https://www.sec.gov/Archives/edgar/data/1679273/000167927325000002/0001679273-25-000002-index.htm"
+  },
+  {
+    "id": "13f-0001062993-25-009540",
+    "issuerCik": "0001510281",
+    "ticker": null,
+    "issuerName": "Saba Capital Management, L.P.",
+    "pillar": "13f",
+    "headline": "Saba Capital Management filed its 13F-HR for the quarter ended 2025-03-31",
+    "filedAt": "2025-05-15",
+    "status": "verified",
+    "withheldReason": null,
+    "edgarUrl": "https://www.sec.gov/Archives/edgar/data/1510281/000106299325009540/0001062993-25-009540-index.htm"
+  }
+]

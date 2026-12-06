@@ -1,0 +1,19 @@
+{
+  // Node runtime: shared contracts, SEC client, DuckDB, CLI, Hono server, tests, tool configs.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ES2023"],
+    "types": ["node"]
+  },
+  "include": [
+    "src/shared/**/*.ts",
+    "src/sec/**/*.ts",
+    "src/db/**/*.ts",
+    "src/cli/**/*.ts",
+    "src/server/**/*.ts",
+    "tests/**/*.ts",
+    "vite.config.ts",
+    "vitest.config.ts"
+  ],
+  "exclude": ["tests/web/**"]
+}

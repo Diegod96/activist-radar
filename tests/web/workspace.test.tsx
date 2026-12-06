@@ -1,0 +1,353 @@
+// @vitest-environment jsdom
+import { QueryClient } from '@tanstack/react-query';
+import { createMemoryHistory } from '@tanstack/react-router';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type {
+  ApiEnvelope,
+  OverviewData,
+  OverviewItem,
+  ReleaseConflictResponse,
+  ReleaseManifest,
+} from '../../src/shared/contracts.ts';
+import { App, createAppQueryClient, createAppRouter } from '../../src/web/app.tsx';
+
+// ---------------------------------------------------------------------------
+// Fixtures
+// ---------------------------------------------------------------------------
+
+const BUILT_AT = '2026-12-06T14:05:00.000Z';
+
+const ACME: OverviewItem = {
+  id: '0000921669-26-000123',
+  issuerCik: '0000320193',
+  ticker: 'ACME',
+  issuerName: 'Acme Corp',
+  pillar: '13d',
+  headline: 'Elm Partners discloses a 6.1% stake and seeks two board seats',
+  filedAt: '2026-11-30',
+  status: 'verified',
+  withheldReason: null,
+  edgarUrl: 'https://www.sec.gov/Archives/edgar/data/320193/000092166926000123/',
+};
+
+const GLOBEX: OverviewItem = {
+  id: '0001104659-26-000456',
+  issuerCik: '0000051143',
+  ticker: 'GLBX',
+  issuerName: 'Globex Holdings',
+  pillar: '13d',
+  headline: 'Harbor Fund amends its Schedule 13D',
+  filedAt: '2026-11-28',
+  status: 'withheld',
+  withheldReason: 'Ownership percentage withheld: the cover page and Item 5 report different values.',
+  edgarUrl: 'https://www.sec.gov/Archives/edgar/data/51143/000110465926000456/',
+};
+
+function overview(releaseId: string, items: OverviewItem[]): ApiEnvelope<OverviewData> {
+  return {
+    releaseId,
+    builtAt: BUILT_AT,
+    data: {
+      summary: {
+        totalItems: items.length,
+        verifiedCount: items.filter((item) => item.status === 'verified').length,
+        withheldCount: items.filter((item) => item.status === 'withheld').length,
+        pillars: {
+          d13: items.filter((item) => item.pillar === '13d').length,
+          form4: items.filter((item) => item.pillar === 'form4').length,
+          f13: items.filter((item) => item.pillar === '13f').length,
+        },
+      },
+      items,
+    },
+  };
+}
+
+function manifest(releaseId: string): ReleaseManifest {
+  return {
+    releaseId,
+    builtAt: BUILT_AT,
+    schemaVersion: '0',
+    activeAiProfile: null,
+    inputs: [],
+    stats: { watchlistCount: 0, withheldCount: 1, filingCount: 2 },
+  };
+}
+
+const NO_RELEASE = { error: 'no_release_published', message: 'No release has been published yet.' } as const;
+
+// ---------------------------------------------------------------------------
+// Harness
+// ---------------------------------------------------------------------------
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+}
+
+type Handler = (url: URL, init?: RequestInit) => Response | Promise<Response>;
+
+/** Stubs fetch for the two endpoints the workspace calls and records every request URL. */
+function stubApi(handlers: { overview: Handler; current: Handler }) {
+  const calls: URL[] = [];
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : String(input), 'http://localhost');
+    calls.push(url);
+    const effectiveInit = input instanceof Request ? { ...init, signal: init?.signal ?? input.signal } : init;
+    if (url.pathname === '/api/overview') return handlers.overview(url, effectiveInit);
+    if (url.pathname === '/api/releases/current') return handlers.current(url, effectiveInit);
+    return json({ error: 'not_found' }, 404);
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  return { calls, overviewCalls: () => calls.filter((url) => url.pathname === '/api/overview') };
+}
+
+function renderWorkspace(path = '/') {
+  const router = createAppRouter({ history: createMemoryHistory({ initialEntries: [path] }) });
+  const appDefaults = createAppQueryClient().getDefaultOptions().queries;
+  const queryClient = new QueryClient({ defaultOptions: { queries: { ...appDefaults, retry: false } } });
+  render(<App router={router} queryClient={queryClient} />);
+  return { router };
+}
+
+beforeEach(() => {
+  // jsdom has no layout; the router resets scroll on the initial navigation.
+  vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+});
+
+afterEach(() => {
+  cleanup();
+});
+
+// ---------------------------------------------------------------------------
+// Edge states
+// ---------------------------------------------------------------------------
+
+describe('analyst workspace edge states', () => {
+  it('shows onboarding when no release has been published (503)', async () => {
+    stubApi({ overview: () => json(NO_RELEASE, 503), current: () => json(NO_RELEASE, 503) });
+    renderWorkspace('/');
+
+    const card = await screen.findByTestId('empty-no-release');
+    expect(card.textContent).toContain('No filing snapshot has been published yet');
+    expect(card.textContent).toContain('pnpm build');
+    await waitFor(() => expect(screen.getByTestId('snapshot-pill').textContent).toContain('No snapshot published'));
+    expect(screen.queryByTestId('evidence-row')).toBeNull();
+  });
+
+  it('shows a no-matches state and restores rows on "Reset filters"', async () => {
+    const api = stubApi({
+      overview: (url) => json(overview('rel-a', url.searchParams.get('q') ? [] : [ACME, GLOBEX])),
+      current: () => json({ releaseId: 'rel-a', builtAt: BUILT_AT, manifest: manifest('rel-a') }),
+    });
+    renderWorkspace('/?q=zzz&status=verified');
+
+    const empty = await screen.findByTestId('empty-no-matches');
+    expect(empty.textContent).toContain('No filings match these filters');
+    expect(empty.textContent).toContain('Search “zzz”');
+    expect(empty.textContent).toContain('Status: Verified');
+    expect((screen.getByRole('searchbox', { name: 'Search filings' }) as HTMLInputElement).value).toBe('zzz');
+
+    fireEvent.click(within(empty).getByRole('button', { name: 'Reset filters' }));
+
+    expect(await screen.findAllByTestId('evidence-row')).toHaveLength(2);
+    expect(screen.queryByTestId('empty-no-matches')).toBeNull();
+    expect((screen.getByRole('searchbox', { name: 'Search filings' }) as HTMLInputElement).value).toBe('');
+    const last = api.overviewCalls().at(-1)!;
+    expect(last.searchParams.get('q')).toBeNull();
+    expect(last.searchParams.get('status')).toBeNull();
+  });
+
+  it('labels withheld evidence explicitly with its reason and an SEC EDGAR link', async () => {
+    stubApi({
+      overview: () => json(overview('rel-a', [ACME, GLOBEX])),
+      current: () => json({ releaseId: 'rel-a', builtAt: BUILT_AT, manifest: manifest('rel-a') }),
+    });
+    renderWorkspace('/');
+
+    const rows = await screen.findAllByTestId('evidence-row');
+    const withheldRow = rows.find((row) => row.textContent?.includes('Globex Holdings'))!;
+    expect(within(withheldRow).getByTestId('badge-withheld').textContent).toContain('Withheld');
+    expect(withheldRow.textContent).toContain(GLOBEX.withheldReason!);
+    const rowLink = within(withheldRow).getByRole('link', { name: /SEC EDGAR/ });
+    expect(rowLink.getAttribute('href')).toBe(GLOBEX.edgarUrl);
+    expect(rowLink.getAttribute('target')).toBe('_blank');
+    expect(rowLink.getAttribute('rel')).toBe('noopener noreferrer');
+
+    // Pressing Enter on the focused SEC EDGAR link must not be hijacked by the row handler.
+    const enterEvent = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    rowLink.dispatchEvent(enterEvent);
+    expect(enterEvent.defaultPrevented).toBe(false);
+    expect(screen.queryByTestId('evidence-drawer')).toBeNull();
+
+    fireEvent.click(withheldRow);
+    const drawer = await screen.findByTestId('evidence-drawer');
+    expect(drawer.textContent).toContain('Globex Holdings');
+    expect(drawer.textContent).toContain('GLBX');
+    expect(drawer.textContent).toContain(GLOBEX.issuerCik);
+    expect(drawer.textContent).toContain('Why this is withheld');
+    expect(drawer.textContent).toContain(GLOBEX.withheldReason!);
+    expect(within(drawer).getByTestId('badge-withheld').textContent).toContain('Withheld');
+    expect(within(drawer).getByRole('link', { name: 'View on SEC EDGAR ↗' }).getAttribute('href')).toBe(GLOBEX.edgarUrl);
+
+    expect(document.body.textContent).not.toContain('0*');
+  });
+
+  it('shows a refresh banner on 409 that keeps search and selection, then loads the latest snapshot', async () => {
+    const conflict: ReleaseConflictResponse = {
+      error: 'release_evicted',
+      requestedReleaseId: 'rel-a',
+      currentReleaseId: 'rel-b',
+      message: 'Release rel-a is no longer available.',
+    };
+    const api = stubApi({
+      overview: (url) => {
+        const releaseId = url.searchParams.get('releaseId');
+        const q = url.searchParams.get('q');
+        if (releaseId === 'rel-a' && q) return json(conflict, 409);
+        // Simulate rel-b also being pruned before the analyst clicks "Load latest snapshot":
+        // only an unpinned request or rel-c succeeds.
+        if (releaseId === 'rel-b') {
+          return json({ ...conflict, requestedReleaseId: 'rel-b', currentReleaseId: 'rel-c' }, 409);
+        }
+        if (releaseId === null && q) return json(overview('rel-c', [ACME]));
+        if (releaseId === 'rel-c') return json(overview('rel-c', q ? [ACME] : [ACME, GLOBEX]));
+        return json(overview('rel-a', [ACME, GLOBEX]));
+      },
+      current: () => json({ releaseId: 'rel-c', builtAt: BUILT_AT, manifest: manifest('rel-c') }),
+    });
+    const { router } = renderWorkspace('/');
+
+    // Select a filing on the initially pinned snapshot (rel-a).
+    const rows = await screen.findAllByTestId('evidence-row');
+    fireEvent.click(rows.find((row) => row.textContent?.includes('Acme Corp'))!);
+    expect((await screen.findByTestId('evidence-drawer')).textContent).toContain('Acme Corp');
+
+    // Searching re-queries the pinned rel-a, which has since been evicted.
+    const searchBox = screen.getByRole('searchbox', { name: 'Search filings' });
+    fireEvent.change(searchBox, { target: { value: 'acme' } });
+
+    const banner = await screen.findByTestId('banner-release-expired');
+    const evictedCall = api.overviewCalls().at(-1)!;
+    expect(evictedCall.searchParams.get('releaseId')).toBe('rel-a');
+    expect(evictedCall.searchParams.get('q')).toBe('acme');
+    expect((searchBox as HTMLInputElement).value).toBe('acme');
+    expect(screen.getByTestId('evidence-drawer').textContent).toContain('Acme Corp');
+    expect(router.state.location.search).toMatchObject({ q: 'acme', selected: ACME.id });
+
+    fireEvent.click(within(banner).getByRole('button', { name: 'Load latest snapshot' }));
+
+    await waitFor(() => expect(screen.queryByTestId('banner-release-expired')).toBeNull());
+    const latestCall = api.overviewCalls().at(-1)!;
+    expect(latestCall.searchParams.get('releaseId')).toBeNull();
+    expect(latestCall.searchParams.get('q')).toBe('acme');
+    expect((searchBox as HTMLInputElement).value).toBe('acme');
+    await waitFor(() => expect(screen.getAllByTestId('evidence-row')).toHaveLength(1));
+    expect(screen.getByTestId('evidence-drawer').textContent).toContain('Acme Corp');
+  });
+
+  it('fetches the latest snapshot afresh when clicking Return to latest after a newer release publishes', async () => {
+    let latestRelease = 'rel-a';
+    const api = stubApi({
+      overview: (url) => {
+        const releaseId = url.searchParams.get('releaseId');
+        if (releaseId === 'rel-a') return json(overview('rel-a', [ACME]));
+        if (latestRelease === 'rel-b') return json(overview('rel-b', [ACME, GLOBEX]));
+        return json(overview('rel-a', [ACME]));
+      },
+      current: () => json({ releaseId: latestRelease, builtAt: BUILT_AT, manifest: manifest(latestRelease) }),
+    });
+    const { router } = renderWorkspace('/');
+
+    // Initial load caches the unpinned overview as rel-a and pins rel-a.
+    expect(await screen.findAllByTestId('evidence-row')).toHaveLength(1);
+
+    // Navigate to an explicit pinned URL for rel-a, then publish rel-b.
+    await router.navigate({ to: '/', search: { releaseId: 'rel-a' } });
+    latestRelease = 'rel-b';
+
+    const pinned = await screen.findByTestId('pinned-release');
+    fireEvent.click(within(pinned).getByRole('button', { name: 'Return to latest' }));
+
+    // Must fetch fresh unpinned overview instead of re-pinning cached rel-a.
+    await waitFor(() => expect(screen.getAllByTestId('evidence-row')).toHaveLength(2));
+    expect(api.overviewCalls().at(-1)!.searchParams.get('releaseId')).toBeNull();
+    expect(screen.queryByTestId('pinned-release')).toBeNull();
+  });
+
+  it('renders a completed conflict state instead of Loading filings on an expired deep link', async () => {
+    const conflict: ReleaseConflictResponse = {
+      error: 'release_evicted',
+      requestedReleaseId: 'rel-expired',
+      currentReleaseId: 'rel-b',
+      message: 'Release rel-expired is no longer available.',
+    };
+    stubApi({
+      overview: (url) => {
+        if (url.searchParams.get('releaseId') === 'rel-expired') return json(conflict, 409);
+        return json(overview('rel-b', [ACME, GLOBEX]));
+      },
+      current: () => json({ releaseId: 'rel-b', builtAt: BUILT_AT, manifest: manifest('rel-b') }),
+    });
+
+    renderWorkspace('/?releaseId=rel-expired');
+
+    await screen.findByTestId('banner-release-expired');
+    const expiredCard = await screen.findByTestId('empty-release-expired');
+    expect(expiredCard.textContent).toContain('Snapshot no longer available');
+    expect(screen.queryByText('Loading filings…')).toBeNull();
+
+    fireEvent.click(within(expiredCard).getByRole('button', { name: 'Load latest snapshot' }));
+    expect(await screen.findAllByTestId('evidence-row')).toHaveLength(2);
+    expect(screen.queryByTestId('empty-release-expired')).toBeNull();
+  });
+
+  it('disables Load latest snapshot while a recovery request is in flight so double-clicks do not abort it', async () => {
+    const conflict: ReleaseConflictResponse = {
+      error: 'release_evicted',
+      requestedReleaseId: 'rel-expired',
+      currentReleaseId: 'rel-b',
+      message: 'Release rel-expired is no longer available.',
+    };
+    let resolveLatest!: (response: Response) => void;
+    let unpinnedCalls = 0;
+    let aborted = false;
+    stubApi({
+      overview: (url, init) => {
+        if (url.searchParams.get('releaseId') === 'rel-expired') return json(conflict, 409);
+        unpinnedCalls++;
+        return new Promise<Response>((resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            aborted = true;
+            reject(new DOMException('Aborted', 'AbortError'));
+          });
+          resolveLatest = resolve;
+        });
+      },
+      current: () => json({ releaseId: 'rel-b', builtAt: BUILT_AT, manifest: manifest('rel-b') }),
+    });
+
+    renderWorkspace('/?releaseId=rel-expired');
+
+    const banner = await screen.findByTestId('banner-release-expired');
+    const expiredCard = await screen.findByTestId('empty-release-expired');
+    const bannerBtn = within(banner).getByRole('button', { name: 'Load latest snapshot' }) as HTMLButtonElement;
+    const cardBtn = within(expiredCard).getByRole('button', { name: 'Load latest snapshot' }) as HTMLButtonElement;
+
+    fireEvent.click(bannerBtn);
+    await waitFor(() => expect(unpinnedCalls).toBe(1));
+    expect(bannerBtn.disabled).toBe(true);
+    expect(cardBtn.disabled).toBe(true);
+
+    // Second click while in flight must be ignored and must not abort the active request.
+    fireEvent.click(bannerBtn);
+    fireEvent.click(cardBtn);
+    expect(aborted).toBe(false);
+    expect(unpinnedCalls).toBe(1);
+
+    resolveLatest(json(overview('rel-b', [ACME, GLOBEX])));
+    await waitFor(() => expect(screen.queryByTestId('banner-release-expired')).toBeNull());
+    expect(await screen.findAllByTestId('evidence-row')).toHaveLength(2);
+    expect(aborted).toBe(false);
+  });
+});
