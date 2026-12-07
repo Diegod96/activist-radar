@@ -4,7 +4,9 @@ import { SeedActivistsConfigSchema } from '../../src/shared/contracts.ts';
 import { sha256String } from '../../src/shared/hash.ts';
 import { SecFetcher } from '../../src/sec/fetcher.ts';
 import {
+  AFF10B5ONE_MANDATE_DATE,
   EftsTruncatedResultError,
+  FORM4_FORMS,
   SCHEDULE_13D_FORMS,
   XML_13D_MANDATE_DATE,
   accessionNoHyphens,
@@ -12,12 +14,14 @@ import {
   buildEfts13dSearchUrl,
   buildFilingDocumentUrl,
   buildFilingIndexUrl,
+  buildForm345BulkZipUrl,
   buildQuarterlyMasterIdxUrl,
   buildSeedActivistMap,
   cikNumericPath,
   compareFilingOrder,
   computeCampaignKey,
   discover13dFromMasterIdx,
+  discoverForm4FromMasterIdx,
   normalizeCik,
   parseMasterIdx,
   resolveLeadReportingGroupKey,
@@ -150,6 +154,69 @@ describe('parseMasterIdx', () => {
     expect(entries).toHaveLength(3);
     expect(requests[0]?.url).toBe(url);
     expect(requests[0]?.headers.get('user-agent')).toBe('ActivistRadarTest/0.1 test@example.org');
+  });
+});
+
+const FORM4_IDX = `CIK|Company Name|Form Type|Date Filed|Filename
+--------------------------------------------------------------------------------
+1900001|Acme Industrial Corp|4|2026-11-12|edgar/data/1900001/0001910001-26-000101.txt
+1910001|RIVERA MARIA|4|2026-11-12|edgar/data/1910001/0001910001-26-000101.txt
+1900001|Acme Industrial Corp|4/A|20261116|edgar/data/1900001/0001910003-26-000105.txt
+1900001|Acme Industrial Corp|4|2023-03-31|edgar/data/1900001/0001910001-23-000001.txt
+1900001|Acme Industrial Corp|5|2026-11-12|edgar/data/1900001/0001910001-26-000999.txt
+1900001|Acme Industrial Corp|SCHEDULE 13D|2026-11-12|edgar/data/1900001/0001910001-26-000998.txt
+1900001|Acme Industrial Corp|40-F|2026-11-12|edgar/data/1900001/0001910001-26-000997.txt
+`;
+
+describe('Form 4 discovery', () => {
+  it('exposes Form 4 constants and the quarterly Form 3/4/5 bulk data set URL', () => {
+    expect([...FORM4_FORMS]).toEqual(['4', '4/A']);
+    expect(AFF10B5ONE_MANDATE_DATE).toBe('2023-04-01');
+    expect(buildForm345BulkZipUrl(2026, 4)).toBe(
+      'https://www.sec.gov/files/structureddata/data/insider-transactions-data-sets/2026q4_form345.zip',
+    );
+    expect(() => buildForm345BulkZipUrl(2026, 5 as 4)).toThrow();
+    expect(() => buildForm345BulkZipUrl(1999, 1)).toThrow();
+  });
+
+  it('filters strictly by `forms` and ignores formsOnly13d when forms is given', () => {
+    const entries = parseMasterIdx(FORM4_IDX, { forms: FORM4_FORMS, formsOnly13d: true, minDateFiled: '2020-01-01' });
+    expect(entries.map((e) => `${e.formType}|${e.accession}|${e.cik}`)).toEqual([
+      '4|0001910001-26-000101|0001900001',
+      '4|0001910001-26-000101|0001910001',
+      '4/A|0001910003-26-000105|0001900001',
+      '4|0001910001-23-000001|0001900001',
+    ]);
+    // Default behavior (13D only) is unchanged.
+    expect(parseMasterIdx(FORM4_IDX, { minDateFiled: '2020-01-01' }).map((e) => e.formType)).toEqual(['SCHEDULE 13D']);
+    expect(parseMasterIdx(FORM4_IDX, { minDateFiled: '2020-01-01', formsOnly13d: false })).toHaveLength(7);
+  });
+
+  it('discoverForm4FromMasterIdx fetches through SecFetcher and defaults to the AFF10B5ONE mandate date', async () => {
+    const url = buildDailyMasterIdxUrl('2026-11-16');
+    const { fetcher, requests } = fakeFetcher({ [url]: { body: FORM4_IDX } });
+    const entries = await discoverForm4FromMasterIdx(fetcher, url);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.headers.get('user-agent')).toBe('ActivistRadarTest/0.1 test@example.org');
+    expect(entries.map((e) => e.accession)).toEqual([
+      '0001910001-26-000101',
+      '0001910001-26-000101',
+      '0001910003-26-000105',
+    ]);
+    expect(entries[2]).toMatchObject({
+      dateFiled: '2026-11-16',
+      submissionTxtUrl: 'https://www.sec.gov/Archives/edgar/data/1900001/0001910003-26-000105.txt',
+    });
+
+    const scoped = await discoverForm4FromMasterIdx(fetcher, url, {
+      minDateFiled: '2023-01-01',
+      allowedCiks: new Set(['0001900001']),
+    });
+    expect(scoped.map((e) => e.accession)).toEqual([
+      '0001910001-26-000101',
+      '0001910003-26-000105',
+      '0001910001-23-000001',
+    ]);
   });
 });
 

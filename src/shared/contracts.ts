@@ -498,6 +498,234 @@ export const CampaignNotFoundResponseSchema = z.object({
 export type CampaignNotFoundResponse = z.infer<typeof CampaignNotFoundResponseSchema>;
 
 // ---------------------------------------------------------------------------
+// Phase 3: Form 4 reported officer purchases (no plan indicated) and clusters
+// ---------------------------------------------------------------------------
+
+export const ClusterWindowSchema = z.enum(['7d', '14d', '30d']);
+export type ClusterWindow = z.infer<typeof ClusterWindowSchema>;
+
+export const Form4FormTypeSchema = z.enum(['4', '4/A']);
+export type Form4FormType = z.infer<typeof Form4FormTypeSchema>;
+
+export const Form4SourceKindSchema = z.enum(['bulk_tsv', 'daily_xml']);
+export type Form4SourceKind = z.infer<typeof Form4SourceKindSchema>;
+
+export const Form4TimestampPrecisionSchema = z.enum(['filing_date', 'acceptance_datetime']);
+export type Form4TimestampPrecision = z.infer<typeof Form4TimestampPrecisionSchema>;
+
+export const Form4PlanStatusSchema = z.enum(['no_plan_indicated', 'plan_indicated_or_mixed', 'pre_mandate_unknown']);
+export type Form4PlanStatus = z.infer<typeof Form4PlanStatusSchema>;
+
+export const Form4ReconciliationActionSchema = z.enum(['initial', 'add', 'correct', 'withheld_ambiguous_amendment']);
+export type Form4ReconciliationAction = z.infer<typeof Form4ReconciliationActionSchema>;
+
+export const Form4TradeStatusSchema = z.enum([
+  'attributed',
+  'unattributed_joint_filing',
+  'withheld_ambiguous_amendment',
+  'excluded_non_officer',
+  'excluded_plan_indicated',
+  'excluded_pre_mandate',
+  'superseded',
+]);
+export type Form4TradeStatus = z.infer<typeof Form4TradeStatusSchema>;
+
+export const Form4WithheldReasonSchema = z.enum(['unattributed_joint_filing', 'withheld_ambiguous_amendment']);
+export type Form4WithheldReason = z.infer<typeof Form4WithheldReasonSchema>;
+
+export const ClusterStatusSchema = z.enum(['verified', 'withheld']);
+export type ClusterStatus = z.infer<typeof ClusterStatusSchema>;
+
+export const Form4ReportingOwnerSchema = z.object({
+  cik: CikSchema,
+  name: z.string().min(1),
+  relationships: z.array(z.string().min(1)),
+  isOfficer: z.boolean(),
+  isDirector: z.boolean(),
+  isTenPercentOwner: z.boolean(),
+  officerTitle: z.string().nullable(),
+});
+export type Form4ReportingOwner = z.infer<typeof Form4ReportingOwnerSchema>;
+
+export const Form4FootnoteSchema = z.object({
+  id: z.string().min(1),
+  text: z.string(),
+});
+export type Form4Footnote = z.infer<typeof Form4FootnoteSchema>;
+
+export const Form4TransactionInputSchema = z.object({
+  lineId: z.string().min(1),
+  accession: z.string().min(1),
+  securityTitle: z.string().nullable(),
+  transDate: IsoDateSchema,
+  transCode: z.string().min(1),
+  acquiredDisposedCode: z.enum(['A', 'D']).nullable(),
+  shares: z.number().nonnegative(),
+  pricePerShare: z.number().nonnegative().nullable(),
+  directOrIndirect: z.enum(['D', 'I']).nullable(),
+  natureOfOwnership: z.string().nullable(),
+  footnoteIds: z.array(z.string().min(1)),
+});
+export type Form4TransactionInput = z.infer<typeof Form4TransactionInputSchema>;
+
+export const Form4FilingInputSchema = z.object({
+  accession: z.string().min(1),
+  formType: Form4FormTypeSchema,
+  sourceKind: Form4SourceKindSchema,
+  timestampPrecision: Form4TimestampPrecisionSchema,
+  issuerCik: CikSchema,
+  issuerName: z.string().min(1),
+  ticker: z.string().min(1).nullable(),
+  filingDate: IsoDateSchema,
+  edgarAcceptanceTime: IsoDateTimeSchema,
+  dateOfOrigSub: IsoDateSchema.nullable(),
+  aff10b5One: z.enum(['0', '1']).nullable(),
+  remarks: z.string().nullable(),
+  reportingOwners: z.array(Form4ReportingOwnerSchema).min(1),
+  footnotes: z.array(Form4FootnoteSchema),
+  transactions: z.array(Form4TransactionInputSchema),
+  edgarUrl: z.url(),
+});
+export type Form4FilingInput = z.infer<typeof Form4FilingInputSchema>;
+
+export const Form4ReconciliationRecordSchema = z.object({
+  id: z.string().min(1),
+  amendmentAccession: z.string().min(1),
+  originalAccession: z.string().min(1).nullable(),
+  issuerCik: CikSchema,
+  dateOfOrigSub: IsoDateSchema.nullable(),
+  ownerSetKey: z.string().min(1),
+  amendmentLineId: z.string().min(1),
+  targetLineId: z.string().min(1).nullable(),
+  action: Form4ReconciliationActionSchema,
+  evidenceText: z.string().nullable(),
+  reason: z.string().min(1),
+});
+export type Form4ReconciliationRecord = z.infer<typeof Form4ReconciliationRecordSchema>;
+
+export const Form4AttributedTradeSchema = z.object({
+  tradeId: z.string().min(1),
+  accession: z.string().min(1),
+  formType: Form4FormTypeSchema,
+  issuerCik: CikSchema,
+  issuerName: z.string().min(1),
+  ticker: z.string().min(1).nullable(),
+  filingDate: IsoDateSchema,
+  edgarAcceptanceTime: IsoDateTimeSchema,
+  timestampPrecision: Form4TimestampPrecisionSchema,
+  transDate: IsoDateSchema,
+  transCode: z.string().min(1),
+  shares: z.number().nonnegative(),
+  pricePerShare: z.number().nonnegative().nullable(),
+  totalUsd: z.number().nonnegative(),
+  planStatus: Form4PlanStatusSchema,
+  tradeStatus: Form4TradeStatusSchema,
+  statusReason: z.string().min(1),
+  officerCik: CikSchema.nullable(),
+  officerName: z.string().nullable(),
+  officerRelationships: z.array(z.string().min(1)),
+  officerTitle: z.string().nullable(),
+  isJointFiling: z.boolean(),
+  directOrIndirect: z.enum(['D', 'I']).nullable(),
+  natureOfOwnership: z.string().nullable(),
+  footnoteVerifiedOpenMarket: z.boolean(),
+  openMarketEvidence: z.string().nullable(),
+  reconciliationAction: Form4ReconciliationActionSchema,
+  reconciliationNote: z.string().nullable(),
+  supersededByAccession: z.string().min(1).nullable(),
+  edgarUrl: z.url(),
+});
+export type Form4AttributedTrade = z.infer<typeof Form4AttributedTradeSchema>;
+
+export const ClusterOfficerSummarySchema = z.object({
+  officerCik: CikSchema,
+  officerName: z.string().min(1),
+  officerRelationships: z.array(z.string().min(1)),
+  officerTitle: z.string().nullable(),
+  tradeCount: NonNegativeIntSchema,
+  totalShares: z.number().nonnegative(),
+  totalUsd: z.number().nonnegative(),
+  avgPricePerShare: z.number().nonnegative().nullable(),
+  firstTransDate: IsoDateSchema,
+  lastTransDate: IsoDateSchema,
+  meetsBuyerThreshold: z.boolean(),
+  footnoteVerifiedOpenMarket: z.boolean(),
+  latestEdgarUrl: z.url(),
+});
+export type ClusterOfficerSummary = z.infer<typeof ClusterOfficerSummarySchema>;
+
+export const Form4ClusterSummarySchema = z.object({
+  clusterId: z.string().min(1),
+  issuerCik: CikSchema,
+  ticker: z.string().min(1).nullable(),
+  issuerName: z.string().min(1),
+  window: ClusterWindowSchema,
+  windowStartDate: IsoDateSchema,
+  windowEndDate: IsoDateSchema,
+  asOfAcceptanceTime: IsoDateTimeSchema,
+  status: ClusterStatusSchema,
+  distinctOfficerCount: NonNegativeIntSchema,
+  totalPurchaseCount: NonNegativeIntSchema,
+  totalShares: z.number().nonnegative(),
+  totalUsd: z.number().nonnegative(),
+  officerTitles: z.array(z.string().min(1)),
+  footnoteVerifiedOpenMarket: z.boolean(),
+  openMarketVerifiedCount: NonNegativeIntSchema,
+  withheldTradeCount: NonNegativeIntSchema,
+  withheldReasons: z.array(Form4WithheldReasonSchema),
+  amendmentReconciledCount: NonNegativeIntSchema,
+  latestFilingDate: IsoDateSchema,
+  latestAcceptanceTime: IsoDateTimeSchema,
+  latestEdgarUrl: z.url(),
+});
+export type Form4ClusterSummary = z.infer<typeof Form4ClusterSummarySchema>;
+
+export const ClustersListDataSchema = z.object({
+  window: ClusterWindowSchema,
+  summary: z.object({
+    totalClusters: NonNegativeIntSchema,
+    verifiedClusters: NonNegativeIntSchema,
+    withheldClusters: NonNegativeIntSchema,
+    totalOfficers: NonNegativeIntSchema,
+    totalUsd: z.number().nonnegative(),
+    openMarketVerifiedClusters: NonNegativeIntSchema,
+  }),
+  availableTitles: z.array(z.string().min(1)),
+  clusters: z.array(Form4ClusterSummarySchema),
+});
+export type ClustersListData = z.infer<typeof ClustersListDataSchema>;
+
+export const Form4ClusterDetailSchema = z.object({
+  cluster: Form4ClusterSummarySchema,
+  officers: z.array(ClusterOfficerSummarySchema),
+  trades: z.array(Form4AttributedTradeSchema),
+  reconciliations: z.array(Form4ReconciliationRecordSchema),
+});
+export type Form4ClusterDetail = z.infer<typeof Form4ClusterDetailSchema>;
+
+export const ClustersQueryOptionsSchema = z.object({
+  releaseId: z.string().min(1).optional(),
+  window: ClusterWindowSchema.optional(),
+  q: z.string().optional(),
+  title: z.string().optional(),
+  status: ClusterStatusSchema.optional(),
+});
+export type ClustersQueryOptions = z.infer<typeof ClustersQueryOptionsSchema>;
+
+export const ClusterDetailQueryOptionsSchema = z.object({
+  releaseId: z.string().min(1).optional(),
+});
+export type ClusterDetailQueryOptions = z.infer<typeof ClusterDetailQueryOptionsSchema>;
+
+/** HTTP 404 body: the cluster id is not present in the selected release. */
+export const ClusterNotFoundResponseSchema = z.object({
+  error: z.literal('cluster_not_found'),
+  clusterId: z.string().min(1),
+  message: z.string(),
+});
+export type ClusterNotFoundResponse = z.infer<typeof ClusterNotFoundResponseSchema>;
+
+// ---------------------------------------------------------------------------
 // Snapshot reader (implemented by the server's SnapshotManager, consumed by createApp)
 // ---------------------------------------------------------------------------
 
@@ -526,6 +754,16 @@ export interface SnapshotReaderInterface {
     campaignKey: string,
     options?: CampaignDetailQueryOptions,
   ): Promise<ApiEnvelope<CampaignDetail> | null>;
+  /** Lists Form 4 officer-purchase clusters; same release selection and errors as `getOverview`. */
+  getClusters(options?: ClustersQueryOptions): Promise<ApiEnvelope<ClustersListData>>;
+  /**
+   * One cluster's officers, trades and amendment reconciliations, or null when `clusterId`
+   * is not in the selected release. Same release selection and errors as `getOverview`.
+   */
+  getClusterDetail(
+    clusterId: string,
+    options?: ClusterDetailQueryOptions,
+  ): Promise<ApiEnvelope<Form4ClusterDetail> | null>;
   close(): Promise<void>;
 }
 

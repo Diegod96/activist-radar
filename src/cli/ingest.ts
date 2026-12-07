@@ -1,5 +1,11 @@
 /**
- * `pnpm ingest [--date YYYY-MM-DD | --quarter YYYY-QN] [--limit n] [--data-dir path] [--seed-file path]`
+ * `pnpm ingest [--source 13d|form4|all] [--date YYYY-MM-DD | --quarter YYYY-QN] [--limit n]
+ *   [--data-dir path] [--seed-file path] [--form345-zip path]`
+ *
+ * `--source` defaults to `13d`. `form4` downloads daily Form 4 / 4/A submissions discovered in
+ * `master.idx` (or, with `--form345-zip`, imports a local SEC quarterly Form 3/4/5 data set
+ * without any network access) and writes content-addressed bundles under `<dataDir>/raw/form4/`.
+ * `all` runs both.
  *
  * Live Schedule 13D / exhibit download through the rate-limited `SecFetcher`: discovers
  * seed-scoped `SCHEDULE 13D` / `SCHEDULE 13D/A` filings from `master.idx`, fetches each filing's
@@ -12,13 +18,15 @@
  * or missing `SEC_USER_AGENT`.
  */
 import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import {
   SeedActivistsConfigSchema,
   type ExhibitBlock,
   type FilingExhibit,
+  type Form4FilingInput,
+  type Form4FormType,
   type Schedule13dFormType,
   type SeedActivistsConfig,
 } from '../shared/contracts.ts';
@@ -29,6 +37,7 @@ import {
   buildSeedActivistMap,
   computeCampaignKey,
   discover13dFromMasterIdx,
+  discoverForm4FromMasterIdx,
   resolveLeadReportingGroupKey,
   type MasterIdxEntry,
 } from '../sec/edgar-index.ts';
@@ -45,6 +54,9 @@ import {
   type ReconstructFilingInput,
 } from '../ingest/13d/state-machine.ts';
 import { parsePrimaryDoc13dXml } from '../ingest/13d/xml-parser.ts';
+import { parseForm345Zip } from '../ingest/form4/bulk-tsv-parser.ts';
+import { compareFilingChronology } from '../ingest/form4/reconciler.ts';
+import { parseForm4Xml } from '../ingest/form4/xml-parser.ts';
 import { disableLangSmithUnlessEnabled } from './env.ts';
 
 export const DEFAULT_INGEST_LIMIT = 25;
@@ -259,6 +271,93 @@ async function parseExhibit(
   };
 }
 
+// ---------------------------------------------------------------------------
+// Form 4 (Phase 3)
+// ---------------------------------------------------------------------------
+
+export const INGEST_SOURCES = ['13d', 'form4', 'all'] as const;
+export type IngestSource = (typeof INGEST_SOURCES)[number];
+
+export interface IngestForm4Options {
+  fetcher: SecFetcher;
+  dataDir: string;
+  /** Quarterly or daily `master.idx` URLs to scan. */
+  indexUrls: ReadonlyArray<string>;
+  /** Most filings to download this run (oldest first). Default 25. */
+  limit?: number;
+  /** Keep only index rows filed under these CIKs (issuer or reporting owner). */
+  allowedCiks?: ReadonlySet<string>;
+  log?: (message: string) => void;
+}
+
+export interface IngestForm4Result {
+  discovered: number;
+  ingested: number;
+  failures: Array<{ accession: string; message: string }>;
+  bundle: { path: string; filingCount: number } | null;
+}
+
+async function writeForm4Bundle(dataDir: string, baseName: string, filings: Form4FilingInput[]) {
+  const sorted = [...filings].sort(compareFilingChronology);
+  const written = await writeContentAddressedSnapshot(
+    join(dataDir, 'raw', 'form4'),
+    baseName,
+    `${JSON.stringify(sorted, null, 2)}\n`,
+  );
+  return { path: written.filePath, filingCount: sorted.length };
+}
+
+/**
+ * Daily incremental Form 4 / 4/A download: discovers filings in `master.idx`, fetches each
+ * full `.txt` submission (SGML header with `ACCEPTANCE-DATETIME` + `<ownershipDocument>`) through
+ * the rate-limited `fetcher`, and writes one content-addressed bundle to `<dataDir>/raw/form4/`.
+ */
+export async function ingestForm4Filings(options: IngestForm4Options): Promise<IngestForm4Result> {
+  const log = options.log ?? (() => undefined);
+  const limit = options.limit ?? DEFAULT_INGEST_LIMIT;
+  const byAccession = new Map<string, MasterIdxEntry>();
+  for (const url of options.indexUrls) {
+    for (const entry of await discoverForm4FromMasterIdx(options.fetcher, url, { allowedCiks: options.allowedCiks })) {
+      // master.idx lists a Form 4 under both the issuer and each reporting owner; keep one row.
+      if (!byAccession.has(entry.accession)) byAccession.set(entry.accession, entry);
+    }
+  }
+  const entries = [...byAccession.values()]
+    .sort((a, b) => (a.dateFiled !== b.dateFiled ? (a.dateFiled < b.dateFiled ? -1 : 1) : a.accession < b.accession ? -1 : 1))
+    .slice(0, limit);
+  log(`[ingest] ${byAccession.size} Form 4 / 4/A filing(s) discovered; downloading ${entries.length}`);
+
+  const filings: Form4FilingInput[] = [];
+  const failures: IngestForm4Result['failures'] = [];
+  for (const entry of entries) {
+    try {
+      const submission = await (await options.fetcher.fetch(entry.submissionTxtUrl)).text();
+      filings.push(
+        parseForm4Xml(submission, {
+          accession: entry.accession,
+          filingDate: entry.dateFiled,
+          formType: entry.formType as Form4FormType,
+          edgarUrl: entry.filingIndexUrl,
+        }),
+      );
+      log(`[ingest] ${entry.accession} ${entry.formType}`);
+    } catch (error) {
+      const message = (error as Error).message;
+      failures.push({ accession: entry.accession, message });
+      log(`[ingest] ${entry.accession} failed: ${message}`);
+    }
+  }
+  const bundle = filings.length === 0 ? null : await writeForm4Bundle(options.dataDir, 'form4-daily', filings);
+  return { discovered: byAccession.size, ingested: filings.length, failures, bundle };
+}
+
+/** Parses a local SEC `form345.zip` (no network) and writes its Form 4 / 4/A bundle. */
+export async function ingestForm4BulkZip(zipPath: string, dataDir: string): Promise<{ path: string; filingCount: number }> {
+  const filings = parseForm345Zip(await readFile(zipPath));
+  const stem = basename(zipPath).replace(/\.zip$/i, '').replace(/[^A-Za-z0-9._-]/g, '_');
+  return writeForm4Bundle(dataDir, `form4-bulk-${stem}`, filings);
+}
+
 /** `--date` → that day's daily index; `--quarter YYYY-QN` → that quarter's full index. */
 export function resolveIndexUrls(args: { date?: string; quarter?: string }, today = new Date()): string[] {
   if (args.date && args.quarter) throw new Error('Pass either --date or --quarter, not both');
@@ -283,6 +382,8 @@ async function main(): Promise<number> {
         limit: { type: 'string' },
         'data-dir': { type: 'string' },
         'seed-file': { type: 'string' },
+        source: { type: 'string' },
+        'form345-zip': { type: 'string' },
       },
       strict: true,
       allowPositionals: false,
@@ -292,32 +393,49 @@ async function main(): Promise<number> {
     return 1;
   }
 
-  let fetcher: SecFetcher;
-  try {
-    fetcher = SecFetcher.fromEnv();
-  } catch (error) {
-    if (error instanceof MissingUserAgentError) {
-      console.error(`[ingest] ${error.message}`);
-      return 1;
+  const source = (values.source ?? '13d') as IngestSource;
+  if (!INGEST_SOURCES.includes(source)) {
+    console.error(`[ingest] --source must be one of ${INGEST_SOURCES.join(', ')}; got ${JSON.stringify(values.source)}`);
+    return 1;
+  }
+  const form345Zip = values['form345-zip'];
+  const dataDir = values['data-dir'] ?? (process.env.ACTIVIST_DATA_DIR || 'data');
+  const needsNetwork = source !== 'form4' || form345Zip === undefined;
+
+  let fetcher: SecFetcher | null = null;
+  if (needsNetwork) {
+    try {
+      fetcher = SecFetcher.fromEnv();
+    } catch (error) {
+      if (error instanceof MissingUserAgentError) {
+        console.error(`[ingest] ${error.message}`);
+        return 1;
+      }
+      throw error;
     }
-    throw error;
   }
 
   try {
     const limit = values.limit === undefined ? DEFAULT_INGEST_LIMIT : Number(values.limit);
     if (!Number.isInteger(limit) || limit < 1) throw new Error(`--limit must be a positive integer; got ${values.limit}`);
-    const seedFile = values['seed-file'] ?? DEFAULT_SEED_FILE;
-    const seedConfig = SeedActivistsConfigSchema.parse(JSON.parse(await readFile(seedFile, 'utf8')));
-    const indexUrls = resolveIndexUrls({ date: values.date, quarter: values.quarter });
-    const result = await ingest13dFilings({
-      fetcher,
-      dataDir: values['data-dir'] ?? (process.env.ACTIVIST_DATA_DIR || 'data'),
-      seedConfig,
-      indexUrls,
-      limit,
-      log: (message) => console.error(message),
-    });
-    console.log(JSON.stringify(result, null, 2));
+    const log = (message: string) => console.error(message);
+    const indexUrls = needsNetwork ? resolveIndexUrls({ date: values.date, quarter: values.quarter }) : [];
+    const output: Record<string, unknown> = {};
+    if (source === '13d' || source === 'all') {
+      const seedFile = values['seed-file'] ?? DEFAULT_SEED_FILE;
+      const seedConfig = SeedActivistsConfigSchema.parse(JSON.parse(await readFile(seedFile, 'utf8')));
+      const result = await ingest13dFilings({ fetcher: fetcher!, dataDir, seedConfig, indexUrls, limit, log });
+      if (source === '13d') {
+        console.log(JSON.stringify(result, null, 2));
+        return 0;
+      }
+      output['13d'] = result;
+    }
+    output.form4 =
+      form345Zip !== undefined
+        ? await ingestForm4BulkZip(form345Zip, dataDir)
+        : await ingestForm4Filings({ fetcher: fetcher!, dataDir, indexUrls, limit, log });
+    console.log(JSON.stringify(output, null, 2));
     return 0;
   } catch (error) {
     console.error(`[ingest] failed: ${(error as Error).message}`);

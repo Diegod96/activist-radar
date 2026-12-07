@@ -17,7 +17,13 @@ import {
   CampaignParagraphSchema,
   CampaignSummarySchema,
   CampaignsListDataSchema,
+  ClusterOfficerSummarySchema,
+  ClustersListDataSchema,
   FilingExhibitSchema,
+  Form4AttributedTradeSchema,
+  Form4ClusterDetailSchema,
+  Form4ClusterSummarySchema,
+  Form4ReconciliationRecordSchema,
   NoReleasePublishedError,
   OverviewItemSchema,
   ReportingPersonSchema,
@@ -33,7 +39,15 @@ import {
   type CampaignDetailQueryOptions,
   type CampaignsListData,
   type CampaignsQueryOptions,
+  type ClusterDetailQueryOptions,
+  type ClustersListData,
+  type ClusterOfficerSummary,
+  type ClustersQueryOptions,
   type FilingExhibit,
+  type Form4AttributedTrade,
+  type Form4ClusterDetail,
+  type Form4ClusterSummary,
+  type Form4ReconciliationRecord,
   type OverviewData,
   type OverviewItem,
   type OverviewQueryOptions,
@@ -165,6 +179,24 @@ export class SnapshotManager implements SnapshotReaderInterface {
   ): Promise<ApiEnvelope<CampaignDetail> | null> {
     return this.withHandle(options?.releaseId, async (handle) => {
       const data = await queryCampaignDetail(handle, campaignKey);
+      return data ? { releaseId: handle.releaseId, builtAt: handle.builtAt, data } : null;
+    });
+  }
+
+  async getClusters(options?: ClustersQueryOptions): Promise<ApiEnvelope<ClustersListData>> {
+    return this.withHandle(options?.releaseId, async (handle) => ({
+      releaseId: handle.releaseId,
+      builtAt: handle.builtAt,
+      data: await queryClusters(handle, options),
+    }));
+  }
+
+  async getClusterDetail(
+    clusterId: string,
+    options?: ClusterDetailQueryOptions,
+  ): Promise<ApiEnvelope<Form4ClusterDetail> | null> {
+    return this.withHandle(options?.releaseId, async (handle) => {
+      const data = await queryClusterDetail(handle, clusterId);
       return data ? { releaseId: handle.releaseId, builtAt: handle.builtAt, data } : null;
     });
   }
@@ -652,5 +684,203 @@ function rowToTransition(row: Row): AmendmentTransition {
     extractionScopeAfter: row.extraction_scope_after,
     addedParagraphIds: jsonArray(row.added_paragraph_ids_json),
     supersededParagraphIds: jsonArray(row.superseded_paragraph_ids_json),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3: Form 4 officer purchase clusters
+// ---------------------------------------------------------------------------
+
+const CLUSTER_COLUMNS = `cluster_id, issuer_cik, ticker, issuer_name, window_key, window_start_date, window_end_date,
+  as_of_acceptance_time, status, distinct_officer_count, total_purchase_count, total_shares, total_usd,
+  officer_titles_json, footnote_verified_open_market, open_market_verified_count, withheld_trade_count,
+  withheld_reasons_json, amendment_reconciled_count, latest_filing_date, latest_acceptance_time, latest_edgar_url`;
+
+const CLUSTERS_SUMMARY_SQL = `
+  SELECT
+    CAST(COUNT(*) AS INTEGER) AS total_clusters,
+    CAST(COUNT(*) FILTER (WHERE status = 'verified') AS INTEGER) AS verified_clusters,
+    CAST(COUNT(*) FILTER (WHERE status = 'withheld') AS INTEGER) AS withheld_clusters,
+    CAST(COALESCE(SUM(distinct_officer_count) FILTER (WHERE status = 'verified'), 0) AS INTEGER) AS total_officers,
+    CAST(ROUND(COALESCE(SUM(total_usd) FILTER (WHERE status = 'verified'), 0), 2) AS DOUBLE) AS total_usd,
+    CAST(COUNT(*) FILTER (WHERE status = 'verified' AND footnote_verified_open_market) AS INTEGER) AS open_market_verified_clusters
+  FROM form4_clusters
+  WHERE window_key = ?`;
+
+const AVAILABLE_TITLES_SQL = `
+  SELECT DISTINCT trim(CAST(title AS VARCHAR)) AS title
+  FROM (SELECT unnest(CAST(officer_titles_json AS VARCHAR[])) AS title FROM form4_clusters WHERE window_key = ?)
+  WHERE trim(CAST(title AS VARCHAR)) <> ''
+  ORDER BY title ASC`;
+
+async function queryClusters(handle: ReleaseHandle, options: ClustersQueryOptions | undefined): Promise<ClustersListData> {
+  const window = options?.window ?? '14d';
+  const where: string[] = ['window_key = ?'];
+  const params: DuckDBValue[] = [window];
+  const q = options?.q?.trim().toLowerCase();
+  if (q) {
+    where.push(
+      `(contains(lower(coalesce(ticker, '')), ?) OR contains(lower(issuer_name), ?) OR contains(lower(issuer_cik), ?)` +
+        ` OR contains(lower(officer_titles_json), ?) OR contains(lower(cluster_id), ?))`,
+    );
+    params.push(q, q, q, q, q);
+  }
+  if (options?.status) {
+    where.push('status = ?');
+    params.push(options.status);
+  }
+  const title = options?.title?.trim().toLowerCase();
+  if (title) {
+    where.push(`list_contains(list_transform(CAST(officer_titles_json AS VARCHAR[]), t -> lower(trim(t))), ?)`);
+    params.push(title);
+  }
+  const listSql = `SELECT ${CLUSTER_COLUMNS} FROM form4_clusters WHERE ${where.join(' AND ')}
+    ORDER BY CASE WHEN status = 'verified' THEN 0 ELSE 1 END ASC, total_usd DESC,
+      CAST(latest_acceptance_time AS TIMESTAMPTZ) DESC, cluster_id ASC`;
+
+  return withConnection(handle, async (conn) => {
+    // Summary and titles reflect the whole selected window so KPIs stay stable when filters match nothing.
+    const s = (await readRows(conn, CLUSTERS_SUMMARY_SQL, [window]))[0] ?? {};
+    const titles = await readRows(conn, AVAILABLE_TITLES_SQL, [window]);
+    const rows = await readRows(conn, listSql, params);
+    return ClustersListDataSchema.parse({
+      window,
+      summary: {
+        totalClusters: Number(s.total_clusters ?? 0),
+        verifiedClusters: Number(s.verified_clusters ?? 0),
+        withheldClusters: Number(s.withheld_clusters ?? 0),
+        totalOfficers: Number(s.total_officers ?? 0),
+        totalUsd: Number(s.total_usd ?? 0),
+        openMarketVerifiedClusters: Number(s.open_market_verified_clusters ?? 0),
+      },
+      availableTitles: titles.map((r) => String(r.title)),
+      clusters: rows.map(rowToClusterSummary),
+    });
+  });
+}
+
+async function queryClusterDetail(handle: ReleaseHandle, clusterId: string): Promise<Form4ClusterDetail | null> {
+  return withConnection(handle, async (conn) => {
+    const clusterRow = (await readRows(conn, `SELECT ${CLUSTER_COLUMNS} FROM form4_clusters WHERE cluster_id = ?`, [clusterId]))[0];
+    if (!clusterRow) return null;
+    const officerRows = await readRows(
+      conn,
+      'SELECT * FROM form4_cluster_officers WHERE cluster_id = ? ORDER BY officer_order ASC',
+      [clusterId],
+    );
+    const tradeRows = await readRows(
+      conn,
+      `SELECT t.* FROM form4_cluster_trades ct JOIN form4_trades t ON t.trade_id = ct.trade_id
+       WHERE ct.cluster_id = ? ORDER BY ct.trade_order ASC`,
+      [clusterId],
+    );
+    const recRows = await readRows(
+      conn,
+      `SELECT r.* FROM form4_cluster_reconciliations cr JOIN form4_reconciliations r ON r.id = cr.reconciliation_id
+       WHERE cr.cluster_id = ? ORDER BY cr.rec_order ASC`,
+      [clusterId],
+    );
+    return Form4ClusterDetailSchema.parse({
+      cluster: rowToClusterSummary(clusterRow),
+      officers: officerRows.map(rowToClusterOfficer),
+      trades: tradeRows.map(rowToForm4Trade),
+      reconciliations: recRows.map(rowToReconciliation),
+    });
+  });
+}
+
+function rowToClusterSummary(row: Row): Form4ClusterSummary {
+  return Form4ClusterSummarySchema.parse({
+    clusterId: row.cluster_id,
+    issuerCik: row.issuer_cik,
+    ticker: row.ticker,
+    issuerName: row.issuer_name,
+    window: row.window_key,
+    windowStartDate: row.window_start_date,
+    windowEndDate: row.window_end_date,
+    asOfAcceptanceTime: row.as_of_acceptance_time,
+    status: row.status,
+    distinctOfficerCount: Number(row.distinct_officer_count),
+    totalPurchaseCount: Number(row.total_purchase_count),
+    totalShares: Number(row.total_shares),
+    totalUsd: Number(row.total_usd),
+    officerTitles: jsonArray(row.officer_titles_json),
+    footnoteVerifiedOpenMarket: row.footnote_verified_open_market,
+    openMarketVerifiedCount: Number(row.open_market_verified_count),
+    withheldTradeCount: Number(row.withheld_trade_count),
+    withheldReasons: jsonArray(row.withheld_reasons_json),
+    amendmentReconciledCount: Number(row.amendment_reconciled_count),
+    latestFilingDate: row.latest_filing_date,
+    latestAcceptanceTime: row.latest_acceptance_time,
+    latestEdgarUrl: row.latest_edgar_url,
+  });
+}
+
+function rowToClusterOfficer(row: Row): ClusterOfficerSummary {
+  return ClusterOfficerSummarySchema.parse({
+    officerCik: row.officer_cik,
+    officerName: row.officer_name,
+    officerRelationships: jsonArray(row.officer_relationships_json),
+    officerTitle: row.officer_title,
+    tradeCount: Number(row.trade_count),
+    totalShares: Number(row.total_shares),
+    totalUsd: Number(row.total_usd),
+    avgPricePerShare: nullableNumber(row.avg_price_per_share),
+    firstTransDate: row.first_trans_date,
+    lastTransDate: row.last_trans_date,
+    meetsBuyerThreshold: row.meets_buyer_threshold,
+    footnoteVerifiedOpenMarket: row.footnote_verified_open_market,
+    latestEdgarUrl: row.latest_edgar_url,
+  });
+}
+
+function rowToForm4Trade(row: Row): Form4AttributedTrade {
+  return Form4AttributedTradeSchema.parse({
+    tradeId: row.trade_id,
+    accession: row.accession,
+    formType: row.form_type,
+    issuerCik: row.issuer_cik,
+    issuerName: row.issuer_name,
+    ticker: row.ticker,
+    filingDate: row.filing_date,
+    edgarAcceptanceTime: row.edgar_acceptance_time,
+    timestampPrecision: row.timestamp_precision,
+    transDate: row.trans_date,
+    transCode: row.trans_code,
+    shares: Number(row.shares),
+    pricePerShare: nullableNumber(row.price_per_share),
+    totalUsd: Number(row.total_usd),
+    planStatus: row.plan_status,
+    tradeStatus: row.trade_status,
+    statusReason: row.status_reason,
+    officerCik: row.officer_cik,
+    officerName: row.officer_name,
+    officerRelationships: jsonArray(row.officer_relationships_json),
+    officerTitle: row.officer_title,
+    isJointFiling: row.is_joint_filing,
+    directOrIndirect: row.direct_or_indirect,
+    natureOfOwnership: row.nature_of_ownership,
+    footnoteVerifiedOpenMarket: row.footnote_verified_open_market,
+    openMarketEvidence: row.open_market_evidence,
+    reconciliationAction: row.reconciliation_action,
+    reconciliationNote: row.reconciliation_note,
+    supersededByAccession: row.superseded_by_accession,
+    edgarUrl: row.edgar_url,
+  });
+}
+
+function rowToReconciliation(row: Row): Form4ReconciliationRecord {
+  return Form4ReconciliationRecordSchema.parse({
+    id: row.id,
+    amendmentAccession: row.amendment_accession,
+    originalAccession: row.original_accession,
+    issuerCik: row.issuer_cik,
+    dateOfOrigSub: row.date_of_orig_sub,
+    ownerSetKey: row.owner_set_key,
+    amendmentLineId: row.amendment_line_id,
+    targetLineId: row.target_line_id,
+    action: row.action,
+    evidenceText: row.evidence_text,
+    reason: row.reason,
   });
 }

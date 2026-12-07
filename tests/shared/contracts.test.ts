@@ -6,7 +6,15 @@ import { join } from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import {
   ApiEnvelopeSchema,
+  ClusterDetailQueryOptionsSchema,
+  ClusterNotFoundResponseSchema,
+  ClustersListDataSchema,
+  ClustersQueryOptionsSchema,
   CurrentReleasePointerSchema,
+  Form4AttributedTradeSchema,
+  Form4ClusterDetailSchema,
+  Form4FilingInputSchema,
+  Form4ReconciliationRecordSchema,
   NoReleasePublishedError,
   OverviewDataSchema,
   ReleaseConflictResponseSchema,
@@ -113,6 +121,244 @@ describe('contracts', () => {
     expect(evicted.name).toBe('ReleaseEvictedError');
     expect([evicted.requestedReleaseId, evicted.currentReleaseId]).toEqual(['old', 'new']);
     expect(new NoReleasePublishedError().name).toBe('NoReleasePublishedError');
+  });
+});
+
+describe('Phase 3 Form 4 contracts', () => {
+  const EDGAR = 'https://www.sec.gov/Archives/edgar/data/320193/000032019326000101/';
+  const filing = {
+    accession: '0000320193-26-000101',
+    formType: '4',
+    sourceKind: 'daily_xml',
+    timestampPrecision: 'acceptance_datetime',
+    issuerCik: '0000320193',
+    issuerName: 'Acme Corp',
+    ticker: 'ACME',
+    filingDate: '2026-11-20',
+    edgarAcceptanceTime: '2026-11-20T16:31:02-05:00',
+    dateOfOrigSub: null,
+    aff10b5One: '0',
+    remarks: null,
+    reportingOwners: [
+      {
+        cik: '0001234567',
+        name: 'Jane Doe',
+        relationships: ['officer'],
+        isOfficer: true,
+        isDirector: false,
+        isTenPercentOwner: false,
+        officerTitle: 'Chief Financial Officer',
+      },
+    ],
+    footnotes: [{ id: 'F1', text: 'Purchased in multiple open-market transactions at prices from $10.00 to $10.20.' }],
+    transactions: [
+      {
+        lineId: '0000320193-26-000101:nd:1',
+        accession: '0000320193-26-000101',
+        securityTitle: 'Common Stock',
+        transDate: '2026-11-18',
+        transCode: 'P',
+        acquiredDisposedCode: 'A',
+        shares: 5000,
+        pricePerShare: 10.1,
+        directOrIndirect: 'D',
+        natureOfOwnership: null,
+        footnoteIds: ['F1'],
+      },
+    ],
+    edgarUrl: EDGAR,
+  };
+
+  const trade = {
+    tradeId: '0000320193-26-000101:nd:1:0001234567',
+    accession: filing.accession,
+    formType: '4',
+    issuerCik: filing.issuerCik,
+    issuerName: filing.issuerName,
+    ticker: filing.ticker,
+    filingDate: filing.filingDate,
+    edgarAcceptanceTime: filing.edgarAcceptanceTime,
+    timestampPrecision: 'acceptance_datetime',
+    transDate: '2026-11-18',
+    transCode: 'P',
+    shares: 5000,
+    pricePerShare: 10.1,
+    totalUsd: 50500,
+    planStatus: 'no_plan_indicated',
+    tradeStatus: 'attributed',
+    statusReason: 'Single officer reporting owner; AFF10B5ONE unchecked.',
+    officerCik: '0001234567',
+    officerName: 'Jane Doe',
+    officerRelationships: ['officer'],
+    officerTitle: 'Chief Financial Officer',
+    isJointFiling: false,
+    directOrIndirect: 'D',
+    natureOfOwnership: null,
+    footnoteVerifiedOpenMarket: true,
+    openMarketEvidence: 'Purchased in multiple open-market transactions',
+    reconciliationAction: 'initial',
+    reconciliationNote: null,
+    supersededByAccession: null,
+    edgarUrl: EDGAR,
+  };
+
+  const cluster = {
+    clusterId: '0000320193:14d:2026-11-20',
+    issuerCik: '0000320193',
+    ticker: 'ACME',
+    issuerName: 'Acme Corp',
+    window: '14d',
+    windowStartDate: '2026-11-07',
+    windowEndDate: '2026-11-20',
+    asOfAcceptanceTime: '2026-11-20T16:31:02-05:00',
+    status: 'verified',
+    distinctOfficerCount: 2,
+    totalPurchaseCount: 3,
+    totalShares: 9000,
+    totalUsd: 90900,
+    officerTitles: ['Chief Executive Officer', 'Chief Financial Officer'],
+    footnoteVerifiedOpenMarket: true,
+    openMarketVerifiedCount: 1,
+    withheldTradeCount: 0,
+    withheldReasons: [],
+    amendmentReconciledCount: 0,
+    latestFilingDate: '2026-11-20',
+    latestAcceptanceTime: '2026-11-20T16:31:02-05:00',
+    latestEdgarUrl: EDGAR,
+  };
+
+  const reconciliation = {
+    id: 'recon:0000320193-26-000105:nd:1',
+    amendmentAccession: '0000320193-26-000105',
+    originalAccession: '0000320193-26-000101',
+    issuerCik: '0000320193',
+    dateOfOrigSub: '2026-11-20',
+    ownerSetKey: '0001234567',
+    amendmentLineId: '0000320193-26-000105:nd:1',
+    targetLineId: '0000320193-26-000101:nd:1',
+    action: 'correct',
+    evidenceText: 'Amended to correct the price per share.',
+    reason: 'Same owner set, date and security; one candidate line.',
+  };
+
+  it('parses a Form 4 filing input and rejects bad enums, CIKs and empty owners', () => {
+    expect(Form4FilingInputSchema.parse(filing)).toEqual(filing);
+    const bad = Form4FilingInputSchema.safeParse({
+      ...filing,
+      formType: '4/B',
+      sourceKind: 'html',
+      aff10b5One: 'Y',
+      issuerCik: '320193',
+      reportingOwners: [],
+    });
+    expect(bad.success).toBe(false);
+    expect(bad.error?.issues.map((issue) => issue.path.join('.'))).toEqual(
+      expect.arrayContaining(['formType', 'sourceKind', 'aff10b5One', 'issuerCik', 'reportingOwners']),
+    );
+  });
+
+  it('rejects negative shares and unknown direct/indirect codes on transactions', () => {
+    const bad = Form4FilingInputSchema.safeParse({
+      ...filing,
+      transactions: [{ ...filing.transactions[0], shares: -1, directOrIndirect: 'X' }],
+    });
+    expect(bad.error?.issues.map((issue) => issue.path.join('.'))).toEqual(
+      expect.arrayContaining(['transactions.0.shares', 'transactions.0.directOrIndirect']),
+    );
+  });
+
+  it('parses an attributed trade and an unattributed joint filing with a null officer', () => {
+    expect(Form4AttributedTradeSchema.parse(trade)).toEqual(trade);
+    const joint = {
+      ...trade,
+      tradeStatus: 'unattributed_joint_filing',
+      officerCik: null,
+      officerName: null,
+      officerRelationships: [],
+      officerTitle: null,
+      isJointFiling: true,
+    };
+    expect(Form4AttributedTradeSchema.parse(joint).officerCik).toBeNull();
+    expect(Form4AttributedTradeSchema.safeParse({ ...trade, planStatus: 'unknown' }).success).toBe(false);
+    expect(Form4AttributedTradeSchema.safeParse({ ...trade, tradeStatus: 'withheld' }).success).toBe(false);
+  });
+
+  it('parses a reconciliation record and rejects unknown actions', () => {
+    expect(Form4ReconciliationRecordSchema.parse(reconciliation)).toEqual(reconciliation);
+    expect(Form4ReconciliationRecordSchema.safeParse({ ...reconciliation, action: 'replace' }).success).toBe(false);
+  });
+
+  it('parses a clusters list envelope and a cluster detail', () => {
+    const list = {
+      window: '14d',
+      summary: {
+        totalClusters: 1,
+        verifiedClusters: 1,
+        withheldClusters: 0,
+        totalOfficers: 2,
+        totalUsd: 90900,
+        openMarketVerifiedClusters: 1,
+      },
+      availableTitles: ['Chief Executive Officer', 'Chief Financial Officer'],
+      clusters: [cluster],
+    };
+    const envelope = { releaseId: 'rel-a', builtAt: '2026-12-06T12:00:00.000Z', data: list };
+    expect(ApiEnvelopeSchema(ClustersListDataSchema).parse(envelope)).toEqual(envelope);
+
+    const detail = {
+      cluster: { ...cluster, status: 'withheld', withheldTradeCount: 1, withheldReasons: ['withheld_ambiguous_amendment'] },
+      officers: [
+        {
+          officerCik: '0001234567',
+          officerName: 'Jane Doe',
+          officerRelationships: ['officer'],
+          officerTitle: 'Chief Financial Officer',
+          tradeCount: 1,
+          totalShares: 5000,
+          totalUsd: 50500,
+          avgPricePerShare: 10.1,
+          firstTransDate: '2026-11-18',
+          lastTransDate: '2026-11-18',
+          meetsBuyerThreshold: true,
+          footnoteVerifiedOpenMarket: true,
+          latestEdgarUrl: EDGAR,
+        },
+      ],
+      trades: [trade],
+      reconciliations: [reconciliation],
+    };
+    expect(Form4ClusterDetailSchema.parse(detail)).toEqual(detail);
+  });
+
+  it('rejects invalid cluster windows, statuses, withheld reasons and fractional counts', () => {
+    const bad = ClustersListDataSchema.safeParse({
+      window: '90d',
+      summary: {
+        totalClusters: 1.5,
+        verifiedClusters: 0,
+        withheldClusters: 0,
+        totalOfficers: 0,
+        totalUsd: 0,
+        openMarketVerifiedClusters: 0,
+      },
+      availableTitles: [],
+      clusters: [{ ...cluster, status: 'pending', withheldReasons: ['excluded_non_officer'] }],
+    });
+    expect(bad.error?.issues.map((issue) => issue.path.join('.'))).toEqual(
+      expect.arrayContaining(['window', 'summary.totalClusters', 'clusters.0.status', 'clusters.0.withheldReasons.0']),
+    );
+  });
+
+  it('validates cluster query options and the 404 body', () => {
+    expect(
+      ClustersQueryOptionsSchema.parse({ releaseId: 'rel-a', window: '7d', q: 'acme', title: 'CFO', status: 'verified' }),
+    ).toEqual({ releaseId: 'rel-a', window: '7d', q: 'acme', title: 'CFO', status: 'verified' });
+    expect(ClustersQueryOptionsSchema.safeParse({ window: '60d' }).success).toBe(false);
+    expect(ClustersQueryOptionsSchema.safeParse({ status: 'pending' }).success).toBe(false);
+    expect(ClusterDetailQueryOptionsSchema.safeParse({ releaseId: '' }).success).toBe(false);
+    expect(
+      ClusterNotFoundResponseSchema.parse({ error: 'cluster_not_found', clusterId: 'x', message: 'not found' }).error,
+    ).toBe('cluster_not_found');
   });
 });
 

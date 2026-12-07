@@ -31,6 +31,7 @@
     "@llamaindex/llama-cloud": "2.20.0",
     "@tanstack/react-query": "^5.108.6",
     "@tanstack/react-router": "^1.171.0",
+    "@tanstack/react-table": "^9.3.1",
     "diff": "9.0.0",
     "fast-xml-parser": "^5.12.1",
     "hono": "^4.13.23",

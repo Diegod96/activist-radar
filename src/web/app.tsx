@@ -13,6 +13,7 @@ import { fetchCurrentRelease } from './api/client.ts';
 import { formatDateTime, shortReleaseId } from './format.ts';
 import { PinnedReleaseContext, validateWorkspaceSearch, type WorkspaceSearch } from './state.ts';
 import { CampaignsWorkspace } from './campaigns.tsx';
+import { ClustersWorkspace } from './clusters.tsx';
 import { Workspace } from './workspace.tsx';
 
 // ---------------------------------------------------------------------------
@@ -98,7 +99,7 @@ const rootRoute = createRootRoute({ validateSearch: validateWorkspaceSearch, com
 const routeTree = rootRoute.addChildren([
   createRoute({ getParentRoute: () => rootRoute, path: '/', component: () => <Workspace scope={null} /> }),
   createRoute({ getParentRoute: () => rootRoute, path: '/campaigns', component: CampaignsWorkspace }),
-  createRoute({ getParentRoute: () => rootRoute, path: '/clusters', component: () => <Workspace scope="form4" /> }),
+  createRoute({ getParentRoute: () => rootRoute, path: '/clusters', component: ClustersWorkspace }),
   createRoute({ getParentRoute: () => rootRoute, path: '/overlap', component: () => <Workspace scope="13f" /> }),
 ]);
 

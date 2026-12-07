@@ -2,9 +2,11 @@ import { createContext, useContext } from 'react';
 import {
   CampaignExtractionStatusSchema,
   CampaignUncertaintyStateSchema,
+  ClusterWindowSchema,
   PillarSchema,
   type CampaignExtractionStatus,
   type CampaignUncertaintyState,
+  type ClusterWindow,
   type Pillar,
 } from '../shared/contracts.ts';
 
@@ -29,6 +31,12 @@ export interface WorkspaceSearch {
   thesis?: CampaignExtractionStatus;
   /** /campaigns only: the selected campaign key. */
   campaign?: string;
+  /** /clusters only: purchase window (the API defaults to 14d). */
+  window?: ClusterWindow;
+  /** /clusters only: officer title filter. */
+  title?: string;
+  /** /clusters only: the selected cluster id. */
+  cluster?: string;
 }
 
 function asText(value: unknown): string | undefined {
@@ -48,6 +56,8 @@ export function validateWorkspaceSearch(raw: Record<string, unknown>): Workspace
   const status = raw.status === 'verified' || raw.status === 'withheld' ? raw.status : undefined;
   const uncertainty = CampaignUncertaintyStateSchema.safeParse(raw.uncertainty);
   const thesis = CampaignExtractionStatusSchema.safeParse(raw.thesis);
+  const clusterWindow = ClusterWindowSchema.safeParse(raw.window);
+  const title = asText(raw.title)?.trim();
   return {
     q: asText(raw.q),
     pillar: pillar.success ? pillar.data : undefined,
@@ -58,6 +68,9 @@ export function validateWorkspaceSearch(raw: Record<string, unknown>): Workspace
     exhibitWarning: asExhibitWarning(raw.exhibitWarning),
     thesis: thesis.success ? thesis.data : undefined,
     campaign: asText(raw.campaign),
+    window: clusterWindow.success ? clusterWindow.data : undefined,
+    title: title || undefined,
+    cluster: asText(raw.cluster),
   };
 }
 

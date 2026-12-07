@@ -13,6 +13,12 @@ export const XML_13D_MANDATE_DATE = '2024-12-18';
 /** XML-era submission types. Legacy `SC 13D` / `SC 13D/A` are deliberately excluded. */
 export const SCHEDULE_13D_FORMS: ReadonlySet<string> = new Set(['SCHEDULE 13D', 'SCHEDULE 13D/A']);
 
+/** Form 4 and its amendment, as written in `master.idx`. */
+export const FORM4_FORMS: ReadonlySet<string> = new Set(['4', '4/A']);
+
+/** Form 4 gained the Rule 10b5-1(c) checkbox (`AFF10B5ONE`) for filings on or after this date. */
+export const AFF10B5ONE_MANDATE_DATE = '2023-04-01';
+
 const SEC_ARCHIVES_BASE = 'https://www.sec.gov/Archives';
 const EFTS_SEARCH_BASE = 'https://efts.sec.gov/LATEST/search-index';
 const ACCESSION_RE = /^\d{10}-\d{2}-\d{6}$/;
@@ -182,8 +188,10 @@ export interface MasterIdxOptions {
   minDateFiled?: string;
   /** Keep only rows whose normalized CIK is in this set (e.g. seed activist CIKs). */
   allowedCiks?: ReadonlySet<string>;
-  /** Keep only `SCHEDULE 13D` / `SCHEDULE 13D/A`. Default true. */
+  /** Keep only `SCHEDULE 13D` / `SCHEDULE 13D/A`. Default true. Ignored when `forms` is set. */
   formsOnly13d?: boolean;
+  /** Keep only rows whose form type is in this set (e.g. `FORM4_FORMS`); overrides `formsOnly13d`. */
+  forms?: ReadonlySet<string>;
 }
 
 function normalizeIdxDate(raw: string): string | null {
@@ -199,7 +207,7 @@ function normalizeIdxDate(raw: string): string | null {
  */
 export function parseMasterIdx(content: string, options: MasterIdxOptions = {}): MasterIdxEntry[] {
   const minDateFiled = options.minDateFiled ?? XML_13D_MANDATE_DATE;
-  const formsOnly13d = options.formsOnly13d ?? true;
+  const allowedForms = options.forms ?? ((options.formsOnly13d ?? true) ? SCHEDULE_13D_FORMS : null);
   const lines = content.split(/\r?\n/);
   const divider = lines.findIndex((line) => /^-{5,}\s*$/.test(line));
   const entries: MasterIdxEntry[] = [];
@@ -209,7 +217,7 @@ export function parseMasterIdx(content: string, options: MasterIdxOptions = {}):
     if (parts.length !== 5) continue;
     const [rawCik, rawCompany, rawForm, rawDate, rawFilename] = parts as [string, string, string, string, string];
     const formType = rawForm.trim();
-    if (formsOnly13d && !SCHEDULE_13D_FORMS.has(formType)) continue;
+    if (allowedForms !== null && !allowedForms.has(formType)) continue;
     const dateFiled = normalizeIdxDate(rawDate);
     if (dateFiled === null || dateFiled < minDateFiled) continue;
     if (!/^\s*\d+\s*$/.test(rawCik)) continue;
@@ -256,6 +264,30 @@ export async function discover13dFromMasterIdx(
 ): Promise<MasterIdxEntry[]> {
   const response = await fetcher.fetch(url);
   return parseMasterIdx(await response.text(), options);
+}
+
+/**
+ * Fetches one `master.idx` and keeps Form 4 / 4/A rows filed on or after `minDateFiled`
+ * (default `AFF10B5ONE_MANDATE_DATE`). Pass `allowedCiks` to scope by issuer or owner CIK.
+ */
+export async function discoverForm4FromMasterIdx(
+  fetcher: SecFetcher,
+  url: string,
+  options?: Omit<MasterIdxOptions, 'forms' | 'formsOnly13d'>,
+): Promise<MasterIdxEntry[]> {
+  const response = await fetcher.fetch(url);
+  return parseMasterIdx(await response.text(), {
+    ...options,
+    forms: FORM4_FORMS,
+    minDateFiled: options?.minDateFiled ?? AFF10B5ONE_MANDATE_DATE,
+  });
+}
+
+/** SEC's quarterly Insider Transactions (Forms 3/4/5) bulk data set ZIP. */
+export function buildForm345BulkZipUrl(year: number, quarter: 1 | 2 | 3 | 4): string {
+  if (!Number.isInteger(year) || year < 2003) throw new Error(`Invalid Form 3/4/5 data set year: ${year}`);
+  if (![1, 2, 3, 4].includes(quarter)) throw new Error(`Invalid quarter: ${quarter}`);
+  return `https://www.sec.gov/files/structureddata/data/insider-transactions-data-sets/${year}q${quarter}_form345.zip`;
 }
 
 // ---------------------------------------------------------------------------
