@@ -1356,6 +1356,291 @@ code {
   color: var(--ink-2);
 }
 
+/* ---- Form 4 purchase clusters ------------------------------------------ */
+
+.clusters--with-drawer {
+  grid-template-columns: minmax(0, 1fr) minmax(420px, 44%);
+}
+
+.clusters--with-drawer .kpis {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.clusters--with-drawer .kpi:nth-child(3) {
+  border-right: 0;
+}
+
+.clusters--with-drawer .kpi:nth-child(-n + 3) {
+  border-bottom: 1px solid var(--hairline);
+}
+
+.filter-select {
+  font: inherit;
+  font-size: 13px;
+  color: var(--ink);
+  background: var(--paper);
+  border: 1px solid var(--hairline-strong);
+  border-radius: var(--radius);
+  padding: 7px 10px;
+  max-width: 240px;
+}
+
+.sort-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+  text-transform: inherit;
+  letter-spacing: inherit;
+  color: inherit;
+}
+
+.sort-button:hover,
+.sort-button--active {
+  color: var(--ink);
+}
+
+.sort-button__indicator {
+  font-size: 12px;
+  color: var(--ink-4);
+}
+
+.sort-button--active .sort-button__indicator {
+  color: var(--accent);
+}
+
+.officer-titles {
+  margin-top: 4px;
+  font-size: 12px;
+}
+
+.withheld-value {
+  font-weight: 600;
+  color: var(--withheld);
+}
+
+.cell-badges--flush {
+  margin-top: 0;
+}
+
+.reason-summary {
+  margin-top: 4px;
+  font-size: 12px;
+}
+
+.badge--no-plan {
+  color: var(--verified);
+  background: var(--verified-soft);
+  border-color: #bbf7d0;
+}
+
+.badge--plan-other {
+  color: var(--pending);
+  background: var(--pending-soft);
+  border-color: var(--hairline);
+}
+
+.badge--open-market {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: #c7d6ea;
+}
+
+.badge--trade-counted {
+  color: var(--verified);
+  background: var(--verified-soft);
+  border-color: #bbf7d0;
+}
+
+.badge--trade-withheld,
+.badge--reconciliation-withheld {
+  color: var(--withheld);
+  background: var(--withheld-soft);
+  border-color: #fed7aa;
+}
+
+.badge--trade-excluded,
+.badge--reconciliation-applied {
+  color: var(--ink-2);
+  background: var(--pending-soft);
+  border-color: var(--hairline);
+}
+
+.cluster-drawer {
+  position: sticky;
+  top: 24px;
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 22px;
+  background: var(--paper);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius);
+}
+
+.cluster-drawer__header,
+.cluster-drawer__message-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.cluster-drawer__header h2 {
+  font-family: var(--font-serif);
+  font-size: 21px;
+}
+
+.cluster-drawer__message-head h2 {
+  font-size: 17px;
+}
+
+.cluster-drawer__message p {
+  margin: 8px 0 0;
+  color: var(--ink-2);
+}
+
+.cluster-drawer__message .button {
+  margin-top: 12px;
+}
+
+.cluster-drawer__meta {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.facts--four {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.cluster-drawer__section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cluster-drawer__section h3 {
+  font-size: 12px;
+  color: var(--ink-3);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.cluster-drawer__section > p {
+  margin: 0;
+  font-size: 12px;
+}
+
+.officer-list,
+.reconciliation-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.officer-list__item,
+.reconciliation-list__item {
+  padding: 12px 14px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius);
+}
+
+.officer-list__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.officer-list__name {
+  font-weight: 600;
+}
+
+.officer-list__stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px 12px;
+  margin: 10px 0 0;
+}
+
+.officer-list__stats dt {
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.officer-list__stats dd {
+  margin: 2px 0 0;
+}
+
+.officer-list__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 12px;
+}
+
+.audit-trades-table {
+  font-size: 13px;
+}
+
+.audit-trades-table td {
+  padding: 10px 12px;
+}
+
+.audit-trades-table tbody tr {
+  cursor: default;
+}
+
+.audit-trades-table tbody tr:hover {
+  background: transparent;
+}
+
+.audit-trades-table__status {
+  min-width: 200px;
+}
+
+.trade-note {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.evidence-quote {
+  margin: 6px 0 0;
+  padding: 4px 0 4px 10px;
+  border-left: 3px solid var(--hairline-strong);
+  font-family: var(--font-serif);
+  font-size: 13px;
+  color: var(--ink-2);
+}
+
+.reconciliation-list__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.reconciliation-list__item p {
+  margin: 8px 0 0;
+  color: var(--ink-2);
+}
+
 @media (max-width: 900px) {
   .evidence-scope {
     grid-template-columns: minmax(0, 1fr);
@@ -1394,5 +1679,14 @@ code {
 
   .kpi:nth-child(-n + 3) {
     border-bottom: 1px solid var(--hairline);
+  }
+
+  .clusters--with-drawer {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .cluster-drawer {
+    position: static;
+    max-height: none;
   }
 }

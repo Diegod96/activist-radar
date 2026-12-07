@@ -5,8 +5,13 @@ import type {
   CampaignParagraph,
   CatalystType,
   CampaignUncertaintyState,
+  ClusterWindow,
   EvidenceStatus,
   ExhibitParseQuality,
+  Form4PlanStatus,
+  Form4ReconciliationAction,
+  Form4TradeStatus,
+  Form4WithheldReason,
   ParagraphEvidenceState,
   ParagraphSourceKind,
   Pillar,
@@ -210,4 +215,94 @@ export function formatParagraphCitation(paragraph: CampaignParagraph | undefined
   const block = /-([A-Za-z0-9.]+)-p(\d+)-b(\d+)$/.exec(fallbackId);
   if (block) return citationLabel(block[1] === 'ITEM4', block[1]!, Number(block[2]), Number(block[3]));
   return 'Cited paragraph';
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3: Form 4 officer purchase clusters
+// ---------------------------------------------------------------------------
+
+const usdFormat = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
+const priceFormat = new Intl.NumberFormat('en-US', {
+  style: 'currency',
+  currency: 'USD',
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 4,
+});
+
+/** Whole-dollar amounts, e.g. `$125,000`. */
+export function formatUsd(value: number): string {
+  return usdFormat.format(value);
+}
+
+/** Per-share price as reported, e.g. `$42.50`; null means no price was reported. */
+export function formatPrice(value: number | null): string {
+  return value === null ? 'Not reported' : priceFormat.format(value);
+}
+
+export const CLUSTER_WINDOW_LABEL: Record<ClusterWindow, string> = {
+  '7d': '7 days',
+  '14d': '14 days',
+  '30d': '30 days',
+};
+
+export const FORM4_PLAN_STATUS_LABEL: Record<Form4PlanStatus, string> = {
+  no_plan_indicated: 'No plan indicated',
+  plan_indicated_or_mixed: '10b5-1 plan indicated',
+  pre_mandate_unknown: 'Pre-mandate (plan unknown)',
+};
+
+export const FORM4_TRADE_STATUS_LABEL: Record<Form4TradeStatus, string> = {
+  attributed: 'Counted',
+  unattributed_joint_filing: 'Withheld — joint filing',
+  withheld_ambiguous_amendment: 'Withheld — ambiguous amendment',
+  excluded_non_officer: 'Excluded — non-officer',
+  excluded_plan_indicated: 'Excluded — 10b5-1 plan',
+  excluded_pre_mandate: 'Excluded — pre-mandate',
+  superseded: 'Superseded by 4/A',
+};
+
+export const FORM4_WITHHELD_REASON_LABEL: Record<Form4WithheldReason, string> = {
+  unattributed_joint_filing: 'Joint filing — buyer not uniquely attributed',
+  withheld_ambiguous_amendment: 'Form 4/A — amendment intent ambiguous',
+};
+
+export const FORM4_RECONCILIATION_LABEL: Record<Form4ReconciliationAction, string> = {
+  initial: 'Initial Form 4',
+  add: 'Added by 4/A',
+  correct: 'Corrected by 4/A',
+  withheld_ambiguous_amendment: 'Withheld (ambiguous 4/A)',
+};
+
+const RELATIONSHIP_LABEL: Record<string, string> = {
+  DIRECTOR: 'Director',
+  OFFICER: 'Officer',
+  TENPERCENTOWNER: '10% Owner',
+  TEN_PERCENT_OWNER: '10% Owner',
+  OTHER: 'Other',
+};
+
+/** SEC reporting-owner relationships, e.g. `['DIRECTOR', 'OFFICER']` → `Director, Officer`. */
+export function formatRelationships(relationships: readonly string[]): string {
+  const labels = relationships.map((relationship) => {
+    const key = relationship.replace(/[\s%-]/g, '').toUpperCase();
+    if (RELATIONSHIP_LABEL[key]) return RELATIONSHIP_LABEL[key];
+    const words = relationship.replace(/_/g, ' ').trim().toLowerCase();
+    return words.charAt(0).toUpperCase() + words.slice(1);
+  });
+  return [...new Set(labels)].join(', ');
+}
+
+const monthDayFormat = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+
+/** Calendar date range in UTC, e.g. `Nov 1 – Nov 14, 2026` (or `Dec 28, 2026 – Jan 3, 2027`). */
+export function formatDateRange(start: string, end: string): string {
+  const parse = (value: string) => new Date(/^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T00:00:00Z` : value);
+  const a = parse(start);
+  const b = parse(end);
+  if (Number.isNaN(a.getTime()) || Number.isNaN(b.getTime())) return `${start} – ${end}`;
+  if (start === end) return dateFormat.format(a);
+  if (a.getUTCFullYear() === b.getUTCFullYear()) {
+    return `${monthDayFormat.format(a)} – ${dateFormat.format(b)}`;
+  }
+  return `${dateFormat.format(a)} – ${dateFormat.format(b)}`;
 }

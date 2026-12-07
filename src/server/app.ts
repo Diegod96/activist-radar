@@ -8,6 +8,8 @@ import { validator } from 'hono/validator';
 import {
   CampaignDetailQueryOptionsSchema,
   CampaignsQueryOptionsSchema,
+  ClusterDetailQueryOptionsSchema,
+  ClustersQueryOptionsSchema,
   NoReleasePublishedError,
   OverviewQueryOptionsSchema,
   ReleaseEvictedError,
@@ -15,6 +17,9 @@ import {
   type CampaignDetail,
   type CampaignNotFoundResponse,
   type CampaignsListData,
+  type ClusterNotFoundResponse,
+  type ClustersListData,
+  type Form4ClusterDetail,
   type NoReleaseResponse,
   type OverviewData,
   type ReleaseConflictResponse,
@@ -158,6 +163,86 @@ export function createApp(snapshotReader: SnapshotReaderInterface) {
               error: 'campaign_not_found',
               campaignKey,
               message: `Campaign ${campaignKey} was not found in this snapshot.`,
+            };
+            return c.json(body, 404);
+          }
+          return c.json(envelope, 200);
+        } catch (err) {
+          if (err instanceof NoReleasePublishedError) return c.json(noRelease(err.message), 503);
+          if (err instanceof ReleaseEvictedError) {
+            const body: ReleaseConflictResponse = {
+              error: 'release_evicted',
+              requestedReleaseId: err.requestedReleaseId,
+              currentReleaseId: err.currentReleaseId,
+              message: err.message,
+            };
+            return c.json(body, 409);
+          }
+          throw err;
+        }
+      },
+    )
+    .get(
+      '/api/clusters',
+      validator('query', (value, c) => {
+        const parsed = ClustersQueryOptionsSchema.safeParse(value);
+        if (!parsed.success) {
+          const body: InvalidQueryResponse = {
+            error: 'invalid_query',
+            message: 'One or more query parameters are invalid.',
+            issues: parsed.error.issues.map((issue) => ({ path: issue.path.join('.'), message: issue.message })),
+          };
+          return c.json(body, 400);
+        }
+        return parsed.data;
+      }),
+      async (c) => {
+        const query = c.req.valid('query');
+        try {
+          const envelope: ApiEnvelope<ClustersListData> = await snapshotReader.getClusters(query);
+          return c.json(envelope, 200);
+        } catch (err) {
+          if (err instanceof NoReleasePublishedError) return c.json(noRelease(err.message), 503);
+          if (err instanceof ReleaseEvictedError) {
+            const body: ReleaseConflictResponse = {
+              error: 'release_evicted',
+              requestedReleaseId: err.requestedReleaseId,
+              currentReleaseId: err.currentReleaseId,
+              message: err.message,
+            };
+            return c.json(body, 409);
+          }
+          throw err;
+        }
+      },
+    )
+    .get(
+      '/api/clusters/:clusterId',
+      validator('query', (value, c) => {
+        const parsed = ClusterDetailQueryOptionsSchema.safeParse(value);
+        if (!parsed.success) {
+          const body: InvalidQueryResponse = {
+            error: 'invalid_query',
+            message: 'One or more query parameters are invalid.',
+            issues: parsed.error.issues.map((issue) => ({ path: issue.path.join('.'), message: issue.message })),
+          };
+          return c.json(body, 400);
+        }
+        return parsed.data;
+      }),
+      async (c) => {
+        const clusterId = c.req.param('clusterId');
+        const query = c.req.valid('query');
+        try {
+          const envelope: ApiEnvelope<Form4ClusterDetail> | null = await snapshotReader.getClusterDetail(
+            clusterId,
+            query,
+          );
+          if (!envelope) {
+            const body: ClusterNotFoundResponse = {
+              error: 'cluster_not_found',
+              clusterId,
+              message: `Cluster ${clusterId} was not found in this snapshot.`,
             };
             return c.json(body, 404);
           }

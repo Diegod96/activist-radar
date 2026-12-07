@@ -6,6 +6,10 @@ import type {
   CampaignDetailQueryOptions,
   CampaignsListData,
   CampaignsQueryOptions,
+  ClusterDetailQueryOptions,
+  ClustersListData,
+  ClustersQueryOptions,
+  Form4ClusterDetail,
   OverviewData,
   OverviewQueryOptions,
   ReleaseConflictResponse,
@@ -26,6 +30,17 @@ export type CampaignsResult =
 
 export type CampaignDetailResult =
   | { kind: 'ok'; envelope: ApiEnvelope<CampaignDetail> }
+  | { kind: 'not_found'; message: string }
+  | { kind: 'no_release'; message: string }
+  | { kind: 'evicted'; conflict: ReleaseConflictResponse };
+
+export type ClustersResult =
+  | { kind: 'ok'; envelope: ApiEnvelope<ClustersListData> }
+  | { kind: 'no_release'; message: string }
+  | { kind: 'evicted'; conflict: ReleaseConflictResponse };
+
+export type ClusterDetailResult =
+  | { kind: 'ok'; envelope: ApiEnvelope<Form4ClusterDetail> }
   | { kind: 'not_found'; message: string }
   | { kind: 'no_release'; message: string }
   | { kind: 'evicted'; conflict: ReleaseConflictResponse };
@@ -81,4 +96,29 @@ export async function fetchCampaignDetail(
   if (res.status === 503) return { kind: 'no_release', message: (await res.json()).message };
   if (res.status === 409) return { kind: 'evicted', conflict: await res.json() };
   throw new ApiRequestError(res.status, `This campaign could not be loaded (HTTP ${res.status}).`);
+}
+
+export async function fetchClusters(query: ClustersQueryOptions, signal?: AbortSignal): Promise<ClustersResult> {
+  const res = await api.api.clusters.$get({ query }, { init: { signal } });
+  if (res.status === 200) return { kind: 'ok', envelope: await res.json() };
+  if (res.status === 503) return { kind: 'no_release', message: (await res.json()).message };
+  if (res.status === 409) return { kind: 'evicted', conflict: await res.json() };
+  throw new ApiRequestError(res.status, `Form 4 purchase clusters could not be loaded (HTTP ${res.status}).`);
+}
+
+export async function fetchClusterDetail(
+  clusterId: string,
+  query: ClusterDetailQueryOptions,
+  signal?: AbortSignal,
+): Promise<ClusterDetailResult> {
+  // Cluster ids contain `:` separators; Hono's client does not encode path params.
+  const res = await api.api.clusters[':clusterId'].$get(
+    { param: { clusterId: encodeURIComponent(clusterId) }, query },
+    { init: { signal } },
+  );
+  if (res.status === 200) return { kind: 'ok', envelope: await res.json() };
+  if (res.status === 404) return { kind: 'not_found', message: (await res.json()).message };
+  if (res.status === 503) return { kind: 'no_release', message: (await res.json()).message };
+  if (res.status === 409) return { kind: 'evicted', conflict: await res.json() };
+  throw new ApiRequestError(res.status, `This purchase cluster could not be loaded (HTTP ${res.status}).`);
 }

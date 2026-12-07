@@ -198,7 +198,7 @@ describe('Phase 2 Schedule 13D extraction join', () => {
     const manifest = await buildRelease({ dataDir, releaseId: 'rel-1', activeAiProfile: PROFILE });
 
     const expectedSidecars = [STARBOARD_INPUT, ELLIOTT_INPUT, ACME_INPUT].map((i) => sidecarRel(cacheKeyFor(i))).sort();
-    expect(manifest.schemaVersion).toBe('phase2.0');
+    expect(manifest.schemaVersion).toBe('phase3.0');
     expect(manifest.activeAiProfile).toBe(PROFILE);
     expect(manifest.inputs.map((i) => [i.path, i.kind])).toEqual([
       ...expectedSidecars.map((path) => [path, 'extraction']),

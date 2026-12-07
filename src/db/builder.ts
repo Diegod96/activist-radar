@@ -17,6 +17,7 @@ import { z } from 'zod';
 import {
   CampaignExtractionSidecarSchema,
   CurrentReleasePointerSchema,
+  Form4FilingInputSchema,
   EvidenceStatusSchema,
   ExhibitBlockSchema,
   FilingExhibitSchema,
@@ -29,6 +30,9 @@ import {
   type CampaignExtractionSidecar,
   type CurrentReleasePointer,
   type ExhibitParseQuality,
+  type Form4ClusterDetail,
+  type Form4FilingInput,
+  type Form4WithheldReason,
   type ManifestInput,
   type ManifestInputKind,
   type OverviewItem,
@@ -36,10 +40,11 @@ import {
 } from '../shared/contracts.ts';
 import { canonicalJson, sha256Buffer, sha256File } from '../shared/hash.ts';
 import { reconstructCampaignAndCacheKey, type ReconstructCampaignInput } from '../ingest/13d/state-machine.ts';
+import { CLUSTER_WINDOWS, buildForm4Clusters, type Form4ClusterBuild } from '../ingest/form4/clusters.ts';
 import { tryParsePinnedAiProfile } from '../shared/ai-profile.ts';
 import { acquireBuildLock } from './lock.ts';
 
-export const SCHEMA_VERSION = 'phase2.0';
+export const SCHEMA_VERSION = 'phase3.0';
 export const RELEASES_DIR_NAME = 'releases';
 export const CURRENT_POINTER_FILE = 'current.json';
 export const RELEASE_DB_FILE = 'radar.duckdb';
@@ -51,6 +56,7 @@ export const RETAINED_RELEASE_COUNT = 2;
 const RELEASE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const INIT_SQL_URL = new URL('../../sql/00_staging/01_init.sql', import.meta.url);
 const CAMPAIGNS_SQL_URL = new URL('../../sql/10_13d/01_campaigns.sql', import.meta.url);
+const FORM4_SQL_URL = new URL('../../sql/20_form4/01_clusters.sql', import.meta.url);
 
 /** Input roots scanned under the data directory, in manifest order. */
 const INPUT_ROOTS: ReadonlyArray<{ dir: string; kind: ManifestInputKind }> = [
@@ -170,7 +176,8 @@ export async function buildRelease(options: BuildReleaseOptions): Promise<Releas
       ? await verifyManifestSelection(dataDir, options.fromManifestPath)
       : await scanInputs(dataDir, options.activeAiProfile ?? null);
     const campaigns = deriveCampaigns(selection);
-    const items = deriveOverviewItems(selection, campaigns);
+    const form4 = buildForm4Clusters(mergeForm4Filings(selection));
+    const items = deriveOverviewItems(selection, campaigns, form4);
 
     const releaseId = options.releaseId ?? defaultReleaseId(builtAt, selection);
     await reserveReleaseId(releasesDir, releaseId);
@@ -187,6 +194,7 @@ export async function buildRelease(options: BuildReleaseOptions): Promise<Releas
         activeAiProfile: selection.activeAiProfile,
         items,
         campaigns,
+        form4,
       });
       manifest = ReleaseManifestSchema.parse({
         releaseId,
@@ -245,9 +253,18 @@ export function isCampaign13dInput(input: Pick<ManifestInput, 'path' | 'kind'>):
   );
 }
 
+/** Raw Form 4 / 4/A filing bundles (`raw/form4/*.json` or `raw/form4*.json`) parsed (and replay-verified) by the build. */
+export function isForm4Input(input: Pick<ManifestInput, 'path' | 'kind'>): boolean {
+  return (
+    input.kind === 'raw' &&
+    input.path.endsWith('.json') &&
+    (input.path.startsWith('raw/form4/') || /^form4.*\.json$/.test(basename(input.path)))
+  );
+}
+
 /** Inputs whose bytes the build parses (not just inventories). */
 function isParsedInput(input: Pick<ManifestInput, 'path' | 'kind'>): boolean {
-  return input.kind === 'extraction' || isOverviewItemsInput(input) || isCampaign13dInput(input);
+  return input.kind === 'extraction' || isOverviewItemsInput(input) || isCampaign13dInput(input) || isForm4Input(input);
 }
 
 function comparePaths(a: string, b: string): number {
@@ -317,7 +334,7 @@ async function scanInputs(dataDir: string, activeAiProfile: string | null): Prom
     const absPath = join(dataDir, ...candidate.path.split('/'));
     if (candidate.kind === 'extraction') {
       if (activeAiProfile !== null) extractionCandidates.push(candidate);
-    } else if (isOverviewItemsInput(candidate) || isCampaign13dInput(candidate)) {
+    } else if (isOverviewItemsInput(candidate) || isCampaign13dInput(candidate) || isForm4Input(candidate)) {
       const data = await readFile(absPath);
       contents.set(candidate.path, data);
       scanned.set(candidate.path, { ...candidate, sha256: sha256Buffer(data), bytes: data.length });
@@ -499,6 +516,29 @@ function mergeCampaignInputs(selection: InputSelection): ReconstructCampaignInpu
 }
 
 /**
+ * Unions every raw Form 4 bundle into one filing per accession, in path order. A daily XML copy
+ * (exact acceptance time) beats a bulk TSV copy of the same accession; otherwise the later bundle
+ * wins. A non-null `ticker` is never wiped by `null`.
+ */
+function mergeForm4Filings(selection: InputSelection): Form4FilingInput[] {
+  const byAccession = new Map<string, Form4FilingInput>();
+  for (const input of selection.inputs) {
+    if (!isForm4Input(input)) continue;
+    const data = selection.contents.get(input.path);
+    if (!data) throw new Error(`Build input ${input.path} was not loaded`);
+    for (const filing of parseJsonInput(input.path, data, z.array(Form4FilingInputSchema))) {
+      const prev = byAccession.get(filing.accession);
+      if (prev && prev.sourceKind === 'daily_xml' && filing.sourceKind === 'bulk_tsv') {
+        if (prev.ticker === null && filing.ticker !== null) byAccession.set(filing.accession, { ...prev, ticker: filing.ticker });
+        continue;
+      }
+      byAccession.set(filing.accession, { ...filing, ticker: filing.ticker ?? prev?.ticker ?? null });
+    }
+  }
+  return [...byAccession.values()].sort((a, b) => comparePaths(a.accession, b.accession));
+}
+
+/**
  * Replays every campaign through the deterministic amendment state machine (no LLM, no
  * network) and joins the active profile's extraction sidecar, if the selection holds one, by
  * the same cache key `pnpm extract` writes it under.
@@ -631,7 +671,41 @@ function hasItemId(data: Buffer): boolean {
   return raw !== null && typeof raw === 'object' && 'itemId' in raw;
 }
 
-function deriveOverviewItems(selection: InputSelection, campaigns: ReadonlyArray<CampaignDetail>): OverviewItem[] {
+const FORM4_WITHHELD_REASON_TEXT: Readonly<Record<Form4WithheldReason, string>> = {
+  unattributed_joint_filing:
+    'A joint Form 4 filing reports a purchase that its ownership columns and footnotes do not tie to a single officer, so it is not counted.',
+  withheld_ambiguous_amendment:
+    'A Form 4/A amendment line has no explicit add or correct wording tying it to the original filing, so it is not merged.',
+};
+
+/** The overview row a built 14d Form 4 cluster contributes to `/`. */
+export function form4ClusterOverviewItem(detail: Form4ClusterDetail): OverviewItem {
+  const c = detail.cluster;
+  const verified = c.status === 'verified';
+  const officers = `${c.distinctOfficerCount} officer${c.distinctOfficerCount === 1 ? '' : 's'}`;
+  const usd = `$${Math.round(c.totalUsd).toLocaleString('en-US')}`;
+  const reasons = c.withheldReasons.map((reason) => FORM4_WITHHELD_REASON_TEXT[reason]);
+  return OverviewItemSchema.parse({
+    id: `cluster-${c.clusterId}`,
+    issuerCik: c.issuerCik,
+    ticker: c.ticker,
+    issuerName: c.issuerName,
+    pillar: 'form4',
+    headline: verified
+      ? `Reported officer purchases (no plan indicated): ${officers} (${usd}) at ${c.issuerName}`
+      : `Officer purchase cluster withheld for review at ${c.issuerName}: ${c.withheldTradeCount} trade${c.withheldTradeCount === 1 ? '' : 's'} could not be verified`,
+    filedAt: c.latestFilingDate,
+    status: verified ? 'verified' : 'withheld',
+    withheldReason: verified ? null : `${reasons.join(' ')} Review the filing on EDGAR.`,
+    edgarUrl: c.latestEdgarUrl,
+  });
+}
+
+function deriveOverviewItems(
+  selection: InputSelection,
+  campaigns: ReadonlyArray<CampaignDetail>,
+  form4: Form4ClusterBuild,
+): OverviewItem[] {
   const byId = new Map<string, OverviewItem>();
   // Inputs are path-sorted, so a later file deterministically overrides an earlier one.
   for (const input of selection.inputs) {
@@ -643,6 +717,11 @@ function deriveOverviewItems(selection: InputSelection, campaigns: ReadonlyArray
   // Built campaigns surface on the Overview unless an overview-items file already curates that id.
   for (const detail of campaigns) {
     const item = campaignOverviewItem(detail);
+    if (!byId.has(item.id)) byId.set(item.id, item);
+  }
+  // The default 14d Form 4 clusters surface the same way.
+  for (const detail of form4.clustersByWindow['14d']) {
+    const item = form4ClusterOverviewItem(detail);
     if (!byId.has(item.id)) byId.set(item.id, item);
   }
   for (const input of selection.inputs) {
@@ -676,6 +755,7 @@ interface ReleaseDbContent {
   activeAiProfile: string | null;
   items: OverviewItem[];
   campaigns: CampaignDetail[];
+  form4: Form4ClusterBuild;
 }
 
 async function insertRow(conn: DuckDBConnection, table: string, values: Array<string | number | boolean | null>): Promise<void> {
@@ -814,9 +894,116 @@ async function insertCampaign(conn: DuckDBConnection, detail: CampaignDetail): P
   }
 }
 
+async function insertForm4(conn: DuckDBConnection, form4: Form4ClusterBuild): Promise<void> {
+  for (const t of form4.trades) {
+    await insertRow(conn, 'form4_trades', [
+      t.tradeId,
+      t.accession,
+      t.formType,
+      t.issuerCik,
+      t.issuerName,
+      t.ticker,
+      t.filingDate,
+      t.edgarAcceptanceTime,
+      t.timestampPrecision,
+      t.transDate,
+      t.transCode,
+      t.shares,
+      t.pricePerShare,
+      t.totalUsd,
+      t.planStatus,
+      t.tradeStatus,
+      t.statusReason,
+      t.officerCik,
+      t.officerName,
+      JSON.stringify(t.officerRelationships),
+      t.officerTitle,
+      t.isJointFiling,
+      t.directOrIndirect,
+      t.natureOfOwnership,
+      t.footnoteVerifiedOpenMarket,
+      t.openMarketEvidence,
+      t.reconciliationAction,
+      t.reconciliationNote,
+      t.supersededByAccession,
+      t.edgarUrl,
+    ]);
+  }
+  for (const r of form4.reconciliations) {
+    await insertRow(conn, 'form4_reconciliations', [
+      r.id,
+      r.amendmentAccession,
+      r.originalAccession,
+      r.issuerCik,
+      r.dateOfOrigSub,
+      r.ownerSetKey,
+      r.amendmentLineId,
+      r.targetLineId,
+      r.action,
+      r.evidenceText,
+      r.reason,
+    ]);
+  }
+  for (const window of CLUSTER_WINDOWS) {
+    for (const detail of form4.clustersByWindow[window]) {
+      const c = detail.cluster;
+      await insertRow(conn, 'form4_clusters', [
+        c.clusterId,
+        c.issuerCik,
+        c.ticker,
+        c.issuerName,
+        c.window,
+        c.windowStartDate,
+        c.windowEndDate,
+        c.asOfAcceptanceTime,
+        c.status,
+        c.distinctOfficerCount,
+        c.totalPurchaseCount,
+        c.totalShares,
+        c.totalUsd,
+        JSON.stringify(c.officerTitles),
+        c.footnoteVerifiedOpenMarket,
+        c.openMarketVerifiedCount,
+        c.withheldTradeCount,
+        JSON.stringify(c.withheldReasons),
+        c.amendmentReconciledCount,
+        c.latestFilingDate,
+        c.latestAcceptanceTime,
+        c.latestEdgarUrl,
+      ]);
+      for (const [officerOrder, o] of detail.officers.entries()) {
+        await insertRow(conn, 'form4_cluster_officers', [
+          c.clusterId,
+          officerOrder,
+          o.officerCik,
+          o.officerName,
+          JSON.stringify(o.officerRelationships),
+          o.officerTitle,
+          o.tradeCount,
+          o.totalShares,
+          o.totalUsd,
+          o.avgPricePerShare,
+          o.firstTransDate,
+          o.lastTransDate,
+          o.meetsBuyerThreshold,
+          o.footnoteVerifiedOpenMarket,
+          o.latestEdgarUrl,
+        ]);
+      }
+      for (const [tradeOrder, t] of detail.trades.entries()) {
+        await insertRow(conn, 'form4_cluster_trades', [c.clusterId, tradeOrder, t.tradeId]);
+      }
+      for (const [recOrder, r] of detail.reconciliations.entries()) {
+        await insertRow(conn, 'form4_cluster_reconciliations', [c.clusterId, recOrder, r.id]);
+      }
+    }
+  }
+}
+
 async function writeReleaseDatabase(dbPath: string, content: ReleaseDbContent): Promise<ReleaseManifest['stats']> {
   const initSql = await readFile(fileURLToPath(INIT_SQL_URL), 'utf8');
   const campaignsSql = await readFile(fileURLToPath(CAMPAIGNS_SQL_URL), 'utf8');
+  const form4Sql = await readFile(fileURLToPath(FORM4_SQL_URL), 'utf8');
   const instance = await DuckDBInstance.create(dbPath);
   let stats: ReleaseManifest['stats'];
   try {
@@ -824,8 +1011,10 @@ async function writeReleaseDatabase(dbPath: string, content: ReleaseDbContent): 
     try {
       await conn.run(initSql);
       await conn.run(campaignsSql);
+      await conn.run(form4Sql);
       await conn.run('BEGIN TRANSACTION');
       for (const detail of content.campaigns) await insertCampaign(conn, detail);
+      await insertForm4(conn, content.form4);
       for (const item of content.items) {
         await conn.run('INSERT INTO overview_items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [
           item.id,

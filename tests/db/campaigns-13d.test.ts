@@ -50,7 +50,7 @@ describe('Phase 1 Schedule 13D campaigns release', () => {
   it('builds campaigns into the release and lists them with summary, filters and ordering (no BigInt)', async () => {
     const dataDir = await makeDataDir();
     const manifest = await buildRelease({ dataDir, releaseId: 'rel-1', builtAt: '2026-12-06T12:00:00.000Z' });
-    expect(manifest.schemaVersion).toBe('phase2.0');
+    expect(manifest.schemaVersion).toBe('phase3.0');
     expect(manifest.inputs.map((i) => [i.path, i.kind])).toEqual([[BUNDLE_REL, 'raw']]);
     // Each campaign also surfaces as an Overview row; all three are withheld for a stated reason.
     expect(manifest.stats).toEqual({ watchlistCount: 3, withheldCount: 3, filingCount: 3 });

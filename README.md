@@ -1,14 +1,14 @@
 # ActivistRadar
 
-Institutional smart-money, **Schedule 13D** activist thesis diffing, and **Form 4** non-10b5-1 insider-cluster intelligence built on SEC EDGAR data and DuckDB.
+Institutional smart-money, **Schedule 13D** activist thesis diffing, and **Form 4** reported officer-purchase cluster intelligence built on SEC EDGAR data and DuckDB.
 
 ## What It Does
 - **Institutional Overlap Graph (13F):** Computes quarterly hedge-fund position deltas, conviction scores, and manager-ticker overlap networks deterministically in DuckDB.
-- **Non-10b5-1 Insider Clusters (Form 4):** Clusters open-market C-suite buys while filtering out pre-scheduled trades using the SEC's `AFF10B5ONE` flag.
+- **Reported officer purchases (no plan indicated) (Form 4):** Clusters officer purchases reported under SEC Transaction Code `P` within 7/14/30-day windows, excluding trades flagged as made under a Rule 10b5-1 plan (the `AFF10B5ONE` checkbox) and filings from before that checkbox existed, where plan status is unknown. Code `P` covers private purchases as well as open-market buys, so a cluster is not assumed to be open-market; purchases whose footnotes verify an open-market execution are badged separately.
 - **13D Activist Thesis Diffing (Vendor-Agnostic AI):** Diffs Schedule 13D vs. 13D/A `Item 4` (*"Purpose of Transaction"*) filings across ≥2 swappable LLM providers to extract catalysts (board seats, spin-offs, buybacks, M&A pressure) with exact filing paragraph citations.
 
 ## Stack
-- **Frontend:** Vite 8 + React 19 + TypeScript, TanStack Router & TanStack Query, Cytoscape.js overlap graph
+- **Frontend:** Vite 8 + React 19 + TypeScript, TanStack Router, TanStack Query & TanStack Table, Cytoscape.js overlap graph
 - **API & Data:** Node 22 + Hono (`@hono/node-server`, typed `hc` RPC client) + DuckDB (`@duckdb/node-api`) over SEC TSV/Parquet bulk sets, published as immutable read-only release snapshots
 - **AI:** LangChain.js + LangGraph.js with Zod structured output across ≥2 swappable providers; `@llamaindex/liteparse` for local PDF exhibit parsing
 

@@ -8,6 +8,9 @@ import {
   type ApiEnvelope,
   type CampaignDetail,
   type CampaignsListData,
+  type ClustersListData,
+  type Form4ClusterDetail,
+  type Form4ClusterSummary,
   type OverviewData,
   type ReleaseManifest,
   type SnapshotHandleInfo,
@@ -66,6 +69,24 @@ function mockReader(overrides: Partial<SnapshotReaderInterface> = {}) {
       },
     })),
     getCampaignDetail: vi.fn<SnapshotReaderInterface['getCampaignDetail']>(async () => null),
+    getClusters: vi.fn<SnapshotReaderInterface['getClusters']>(async () => ({
+      releaseId: MANIFEST.releaseId,
+      builtAt: MANIFEST.builtAt,
+      data: {
+        window: '14d',
+        summary: {
+          totalClusters: 0,
+          verifiedClusters: 0,
+          withheldClusters: 0,
+          totalOfficers: 0,
+          totalUsd: 0,
+          openMarketVerifiedClusters: 0,
+        },
+        availableTitles: [],
+        clusters: [],
+      },
+    })),
+    getClusterDetail: vi.fn<SnapshotReaderInterface['getClusterDetail']>(async () => null),
     close: vi.fn<SnapshotReaderInterface['close']>(async () => {}),
     ...overrides,
   };
@@ -344,6 +365,175 @@ describe('GET /api/campaigns/:campaignKey', () => {
   it('maps ReleaseEvictedError to 409', async () => {
     const reader = mockReader({ getCampaignDetail: throwing(new ReleaseEvictedError('rel-old', 'rel-new')) });
     const res = await createApp(reader).request(`/api/campaigns/${encodeURIComponent(STARBOARD_KEY)}?releaseId=rel-old`);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ error: 'release_evicted', requestedReleaseId: 'rel-old', currentReleaseId: 'rel-new' });
+  });
+});
+
+const CLUSTER_EDGAR = 'https://www.sec.gov/Archives/edgar/data/320193/000032019326000101/';
+const CLUSTER: Form4ClusterSummary = {
+  clusterId: '0000320193:14d:2026-11-20',
+  issuerCik: '0000320193',
+  ticker: 'ACME',
+  issuerName: 'Acme Corp',
+  window: '14d',
+  windowStartDate: '2026-11-07',
+  windowEndDate: '2026-11-20',
+  asOfAcceptanceTime: '2026-11-20T16:31:02-05:00',
+  status: 'verified',
+  distinctOfficerCount: 2,
+  totalPurchaseCount: 2,
+  totalShares: 9000,
+  totalUsd: 90900,
+  officerTitles: ['Chief Executive Officer', 'Chief Financial Officer'],
+  footnoteVerifiedOpenMarket: true,
+  openMarketVerifiedCount: 1,
+  withheldTradeCount: 0,
+  withheldReasons: [],
+  amendmentReconciledCount: 0,
+  latestFilingDate: '2026-11-20',
+  latestAcceptanceTime: '2026-11-20T16:31:02-05:00',
+  latestEdgarUrl: CLUSTER_EDGAR,
+};
+const CLUSTERS_ENVELOPE: ApiEnvelope<ClustersListData> = {
+  releaseId: MANIFEST.releaseId,
+  builtAt: MANIFEST.builtAt,
+  data: {
+    window: '14d',
+    summary: {
+      totalClusters: 1,
+      verifiedClusters: 1,
+      withheldClusters: 0,
+      totalOfficers: 2,
+      totalUsd: 90900,
+      openMarketVerifiedClusters: 1,
+    },
+    availableTitles: CLUSTER.officerTitles,
+    clusters: [CLUSTER],
+  },
+};
+const CLUSTER_DETAIL_ENVELOPE: ApiEnvelope<Form4ClusterDetail> = {
+  releaseId: MANIFEST.releaseId,
+  builtAt: MANIFEST.builtAt,
+  data: {
+    cluster: CLUSTER,
+    officers: [
+      {
+        officerCik: '0001234567',
+        officerName: 'Jane Doe',
+        officerRelationships: ['officer'],
+        officerTitle: 'Chief Financial Officer',
+        tradeCount: 1,
+        totalShares: 5000,
+        totalUsd: 50500,
+        avgPricePerShare: 10.1,
+        firstTransDate: '2026-11-18',
+        lastTransDate: '2026-11-18',
+        meetsBuyerThreshold: true,
+        footnoteVerifiedOpenMarket: true,
+        latestEdgarUrl: CLUSTER_EDGAR,
+      },
+    ],
+    trades: [],
+    reconciliations: [],
+  },
+};
+
+describe('GET /api/clusters', () => {
+  it('returns the release envelope', async () => {
+    const reader = mockReader({ getClusters: vi.fn(async () => CLUSTERS_ENVELOPE) });
+    const res = await createApp(reader).request('/api/clusters');
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual(CLUSTERS_ENVELOPE);
+    expect(reader.getClusters).toHaveBeenCalledWith({});
+  });
+
+  it('forwards validated filter params to the snapshot reader', async () => {
+    const reader = mockReader();
+    const res = await createApp(reader).request(
+      `/api/clusters?releaseId=rel-a&window=30d&q=acme&title=${encodeURIComponent('Chief Financial Officer')}&status=withheld`,
+    );
+    expect(res.status).toBe(200);
+    expect(reader.getClusters).toHaveBeenCalledWith({
+      releaseId: 'rel-a',
+      window: '30d',
+      q: 'acme',
+      title: 'Chief Financial Officer',
+      status: 'withheld',
+    });
+  });
+
+  it.each([
+    ['window', 'window=90d'],
+    ['status', 'status=pending'],
+    ['repeated window', 'window=7d&window=14d'],
+    ['empty releaseId', 'releaseId='],
+  ])('rejects an invalid %s with 400', async (_label, qs) => {
+    const reader = mockReader();
+    const res = await createApp(reader).request(`/api/clusters?${qs}`);
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: 'invalid_query', issues: expect.any(Array) });
+    expect(reader.getClusters).not.toHaveBeenCalled();
+  });
+
+  it('maps NoReleasePublishedError to 503 no_release_published', async () => {
+    const res = await createApp(mockReader({ getClusters: throwing(new NoReleasePublishedError()) })).request('/api/clusters');
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: 'no_release_published', message: new NoReleasePublishedError().message });
+  });
+
+  it('maps ReleaseEvictedError to 409 release_evicted', async () => {
+    const reader = mockReader({ getClusters: throwing(new ReleaseEvictedError('rel-old', 'rel-new')) });
+    const res = await createApp(reader).request('/api/clusters?releaseId=rel-old');
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({
+      error: 'release_evicted',
+      requestedReleaseId: 'rel-old',
+      currentReleaseId: 'rel-new',
+      message: 'Release rel-old is no longer available.',
+    });
+  });
+});
+
+describe('GET /api/clusters/:clusterId', () => {
+  it('returns the cluster detail for a URL-encoded id with colons', async () => {
+    const reader = mockReader({ getClusterDetail: vi.fn(async () => CLUSTER_DETAIL_ENVELOPE) });
+    const res = await createApp(reader).request(`/api/clusters/${encodeURIComponent(CLUSTER.clusterId)}?releaseId=rel-a`);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual(CLUSTER_DETAIL_ENVELOPE);
+    expect(reader.getClusterDetail).toHaveBeenCalledWith(CLUSTER.clusterId, { releaseId: 'rel-a' });
+  });
+
+  it('returns 404 cluster_not_found when the reader has no such cluster', async () => {
+    const reader = mockReader();
+    const res = await createApp(reader).request('/api/clusters/0000000001%3A7d%3Anope');
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({
+      error: 'cluster_not_found',
+      clusterId: '0000000001:7d:nope',
+      message: 'Cluster 0000000001:7d:nope was not found in this snapshot.',
+    });
+    expect(reader.getClusterDetail).toHaveBeenCalledWith('0000000001:7d:nope', {});
+  });
+
+  it('rejects an invalid query with 400', async () => {
+    const reader = mockReader();
+    const res = await createApp(reader).request(`/api/clusters/${encodeURIComponent(CLUSTER.clusterId)}?releaseId=`);
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: 'invalid_query', issues: expect.any(Array) });
+    expect(reader.getClusterDetail).not.toHaveBeenCalled();
+  });
+
+  it('maps NoReleasePublishedError to 503', async () => {
+    const reader = mockReader({ getClusterDetail: throwing(new NoReleasePublishedError()) });
+    const res = await createApp(reader).request(`/api/clusters/${encodeURIComponent(CLUSTER.clusterId)}`);
+    expect(res.status).toBe(503);
+    expect(await res.json()).toMatchObject({ error: 'no_release_published' });
+  });
+
+  it('maps ReleaseEvictedError to 409', async () => {
+    const reader = mockReader({ getClusterDetail: throwing(new ReleaseEvictedError('rel-old', 'rel-new')) });
+    const res = await createApp(reader).request(`/api/clusters/${encodeURIComponent(CLUSTER.clusterId)}?releaseId=rel-old`);
     expect(res.status).toBe(409);
     expect(await res.json()).toMatchObject({ error: 'release_evicted', requestedReleaseId: 'rel-old', currentReleaseId: 'rel-new' });
   });
