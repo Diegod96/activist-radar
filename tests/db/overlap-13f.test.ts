@@ -1,0 +1,480 @@
+/**
+ * Phase 4 Form 13F overlap end to end: raw 13F bundle (+ 13D campaigns and Form 4 filings) →
+ * run13fPipeline → immutable radar.duckdb (`sql/30_13f/`) → SnapshotManager overlap, edge detail,
+ * manager holdings and three-pillar ticker pivot, plus `--from-manifest` replay. Offline: every
+ * fixture is committed, no SEC or LLM calls.
+ */
+import { DuckDBInstance } from '@duckdb/node-api';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  MANIFEST_FILE,
+  ManifestVerificationError,
+  RELEASE_DB_FILE,
+  SCHEMA_VERSION,
+  buildRelease,
+  isCompanyTickersInput,
+  isForm13fInput,
+  mergeForm13fBundles,
+  releasesDirFor,
+} from '../../src/db/builder.ts';
+import { SnapshotManager } from '../../src/db/snapshot-manager.ts';
+import { run13fPipeline } from '../../src/ingest/13f/index.ts';
+import {
+  ManagerHoldingsDetailSchema,
+  OverlapEdgeDetailSchema,
+  OverlapListDataSchema,
+  TickerPivotDataSchema,
+  type Form13fBundleInput,
+  type Form13fPosition,
+} from '../../src/shared/contracts.ts';
+
+const fixture = (name: string) => fileURLToPath(new URL(`../fixtures/${name}`, import.meta.url));
+const F13_PATH = fixture('phase4-13f.json');
+const BUNDLE: Form13fBundleInput = JSON.parse(await readFile(F13_PATH, 'utf8'));
+const EXPECTED = run13fPipeline(BUNDLE).cohort;
+const RAW_CUSIPS = [...new Set(BUNDLE.filings.flatMap((f) => f.holdings.map((h) => h.cusip!)))];
+
+const F13_REL = 'raw/13f/phase4-13f.json';
+const INPUTS: Array<[string, string]> = [
+  ['raw/13d/phase1-campaigns.json', fixture('phase1-campaigns.json')],
+  ['raw/form4/phase3-form4.json', fixture('phase3-form4.json')],
+  [F13_REL, F13_PATH],
+];
+
+const ELLIOTT = '0001791786';
+const STARBOARD = '0001517137';
+const SABA = '0001510281';
+const ICAHN = '0000921669';
+const ISSUER = { KVUE: '0001944048', ACMI: '0001900001', VRTX: '0001900002', BLDR: '0001900003', SPY: '0000884394' };
+const EDGE_ES = `2026Q3:${STARBOARD}:${ELLIOTT}`;
+
+const cleanups: Array<() => Promise<void>> = [];
+afterEach(async () => {
+  while (cleanups.length > 0) await cleanups.pop()!();
+});
+
+async function makeDataDir(): Promise<string> {
+  const dataDir = await mkdtemp(join(tmpdir(), 'ar-13f-'));
+  cleanups.push(() => rm(dataDir, { recursive: true, force: true }));
+  for (const [rel, src] of INPUTS) {
+    const dest = join(dataDir, ...rel.split('/'));
+    await mkdir(join(dest, '..'), { recursive: true });
+    await writeFile(dest, await readFile(src));
+  }
+  return dataDir;
+}
+
+async function startManager(dataDir: string): Promise<SnapshotManager> {
+  const manager = new SnapshotManager({ releasesDir: releasesDirFor(dataDir), pollIntervalMs: 60_000 });
+  cleanups.push(() => manager.close());
+  await manager.start();
+  return manager;
+}
+
+async function buildAndStart() {
+  const dataDir = await makeDataDir();
+  const manifest = await buildRelease({ dataDir, releaseId: 'rel-1', builtAt: '2026-12-07T12:00:00.000Z' });
+  return { dataDir, manifest, manager: await startManager(dataDir) };
+}
+
+const byTicker = (positions: Form13fPosition[], ticker: string) => positions.find((p) => p.ticker === ticker)!;
+
+describe('isForm13fInput', () => {
+  it('matches raw 13F bundles only', () => {
+    expect(isForm13fInput({ path: 'raw/13f/form13f-2026q3-abc.json', kind: 'raw' })).toBe(true);
+    expect(isForm13fInput({ path: 'raw/form13f-bulk.json', kind: 'raw' })).toBe(true);
+    expect(isForm13fInput({ path: 'raw/phase4-13f.json', kind: 'raw' })).toBe(true);
+    expect(isForm13fInput({ path: 'raw/13f/notes.txt', kind: 'raw' })).toBe(false);
+    expect(isForm13fInput({ path: 'raw/13f/x.json', kind: 'config' })).toBe(false);
+    expect(isForm13fInput({ path: 'raw/form4/form4-daily.json', kind: 'raw' })).toBe(false);
+  });
+});
+
+describe('Phase 4 13F overlap release', () => {
+  it('runs the fixture through real Gate A/B and the portfolio gate', () => {
+    const { evaluated, cohort } = run13fPipeline(BUNDLE);
+    const verifiedChains = [
+      [ELLIOTT, '2026Q2'],
+      [ELLIOTT, '2026Q3'],
+      [STARBOARD, '2026Q2'],
+      [STARBOARD, '2026Q3'],
+      [SABA, '2026Q3'],
+    ];
+    for (const [cik, quarter] of verifiedChains) {
+      const mq = evaluated.managerQuarters.find((m) => m.managerCik === cik && m.quarterLabel === quarter)!;
+      expect(mq.filings.map((f) => [f.unitStatus, f.denominatorStatus])).toEqual([['verified_anchored_1x', 'reconciled']]);
+      expect(cohort.managers.find((m) => m.managerCik === cik && m.quarterLabel === quarter)!.status).toBe('verified');
+    }
+    expect(cohort.managers.find((m) => m.managerCik === ICAHN)!.status).toBe('withheld_coverage');
+    // Non-option share rows key positions by securityId so q-1 → q match.
+    for (const mq of evaluated.managerQuarters) {
+      for (const h of mq.contributingHoldings) {
+        if (h.putCall === null && h.sshPrnamtType === 'SH') expect(h.positionKey).toBe(h.securityId);
+        else expect(h.positionKey).not.toBe(h.securityId);
+      }
+    }
+  });
+
+  it('persists 13F tables with no raw CUSIP column and no BIGINT/DECIMAL types', async () => {
+    const { dataDir, manifest } = await buildAndStart();
+    expect(SCHEMA_VERSION).toBe('phase4.0');
+    expect(manifest.schemaVersion).toBe('phase4.0');
+    expect(manifest.inputs.map((i) => i.path)).toEqual(INPUTS.map(([rel]) => rel).sort());
+    const dbPath = join(releasesDirFor(dataDir), 'rel-1', RELEASE_DB_FILE);
+    expect(existsSync(`${dbPath}.wal`)).toBe(false);
+
+    const instance = await DuckDBInstance.create(dbPath, { access_mode: 'READ_ONLY' });
+    try {
+      const conn = await instance.connect();
+      try {
+        const columns = (
+          await conn.runAndReadAll(
+            `SELECT table_name, column_name, data_type FROM duckdb_columns() WHERE table_name LIKE 'form13f_%'`,
+          )
+        ).getRowObjectsJson();
+        expect(new Set(columns.map((c) => c.table_name))).toEqual(
+          new Set(['form13f_managers', 'form13f_filings', 'form13f_positions', 'form13f_overlap_edges']),
+        );
+        const allColumns = (await conn.runAndReadAll('SELECT column_name FROM duckdb_columns()')).getRowObjectsJson();
+        expect(allColumns.filter((c) => String(c.column_name).toLowerCase().includes('cusip'))).toEqual([]);
+        expect(columns.filter((c) => /BIGINT|DECIMAL|HUGEINT/.test(String(c.data_type)))).toEqual([]);
+        const counts = (
+          await conn.runAndReadAll(`
+            SELECT
+              (SELECT CAST(COUNT(*) AS INTEGER) FROM form13f_managers) AS managers,
+              (SELECT CAST(COUNT(*) AS INTEGER) FROM form13f_filings) AS filings,
+              (SELECT CAST(COUNT(*) FILTER (WHERE NOT common_stock_only) AS INTEGER) FROM form13f_overlap_edges) AS edges_all,
+              (SELECT CAST(COUNT(*) FILTER (WHERE common_stock_only) AS INTEGER) FROM form13f_overlap_edges) AS edges_common`)
+        ).getRowObjectsJson()[0]!;
+        expect(counts).toEqual({
+          managers: EXPECTED.managers.length,
+          filings: 6,
+          edges_all: EXPECTED.edgesAll.length,
+          edges_common: EXPECTED.edgesCommonStock.length,
+        });
+      } finally {
+        conn.closeSync();
+      }
+    } finally {
+      instance.closeSync();
+    }
+  });
+
+  it('lists the latest quarter by default, switches quarter and keeps withheld managers out of edges', async () => {
+    const { manager } = await buildAndStart();
+    const latest = await manager.getOverlap();
+    expect(latest).toMatchObject({ releaseId: 'rel-1', builtAt: '2026-12-07T12:00:00.000Z' });
+    expect(OverlapListDataSchema.parse(JSON.parse(JSON.stringify(latest.data)))).toEqual(latest.data);
+    expect(latest.data.quarter).toBe('2026Q3');
+    expect(latest.data.availableQuarters).toEqual(['2026Q3', '2026Q2']);
+    expect(latest.data.commonStockOnly).toBe(false);
+    expect(latest.data.edges).toEqual(EXPECTED.edgesAll.filter((e) => e.quarterLabel === '2026Q3'));
+    expect(latest.data.edges.map((e) => e.edgeId)).toEqual([EDGE_ES, `2026Q3:${SABA}:${STARBOARD}`, `2026Q3:${SABA}:${ELLIOTT}`]);
+    expect(latest.data.managers.map((m) => [m.managerCik, m.status])).toEqual([
+      [ELLIOTT, 'verified'],
+      [SABA, 'verified'],
+      [STARBOARD, 'verified'],
+      [ICAHN, 'withheld_coverage'],
+    ]);
+    for (const e of latest.data.edges) expect([e.managerACik, e.managerBCik]).not.toContain(ICAHN);
+    expect(latest.data.summary).toEqual({
+      verifiedManagers: 3,
+      withheldManagers: 1,
+      overlapPairs: 3,
+      maxOverlapPct: latest.data.edges[0]!.overlapPct,
+      uniqueSharedSecurities: 5,
+    });
+
+    const q2 = (await manager.getOverlap({ quarter: '2026Q2' })).data;
+    expect(q2.quarter).toBe('2026Q2');
+    expect(q2.edges.map((e) => e.edgeId)).toEqual([`2026Q2:${STARBOARD}:${ELLIOTT}`]);
+    expect(q2.summary).toMatchObject({ verifiedManagers: 2, withheldManagers: 0, overlapPairs: 1, uniqueSharedSecurities: 4 });
+  });
+
+  it('Common Stock Only drops SPY but keeps every pinned weight and conviction score identical', async () => {
+    const { manager } = await buildAndStart();
+    const all = (await manager.getOverlap()).data;
+    const common = (await manager.getOverlap({ commonStockOnly: true })).data;
+    expect(common.commonStockOnly).toBe(true);
+    expect(common.edges).toEqual(EXPECTED.edgesCommonStock.filter((e) => e.quarterLabel === '2026Q3'));
+    expect(common.summary.uniqueSharedSecurities).toBe(4);
+    for (const edge of common.edges) {
+      expect(edge.sharedHoldings.map((h) => h.ticker)).not.toContain('SPY');
+      const full = all.edges.find((e) => e.edgeId === edge.edgeId)!;
+      expect(edge.managerADenominatorUsd).toBe(full.managerADenominatorUsd);
+      expect(edge.managerAPositionCountN).toBe(full.managerAPositionCountN);
+      for (const h of edge.sharedHoldings) {
+        expect(h).toEqual(full.sharedHoldings.find((x) => x.securityId === h.securityId));
+      }
+    }
+    expect(all.edges.find((e) => e.edgeId === EDGE_ES)!.sharedHoldings.map((h) => h.ticker)).toContain('SPY');
+
+    const fullHoldings = (await manager.getManagerHoldings(ELLIOTT))!.data;
+    const commonHoldings = (await manager.getManagerHoldings(ELLIOTT, { commonStockOnly: true }))!.data;
+    expect(commonHoldings.commonStockOnly).toBe(true);
+    expect(fullHoldings.positions.map((p) => p.ticker)).toContain('SPY');
+    expect(commonHoldings.positions.map((p) => p.ticker)).not.toContain('SPY');
+    expect(commonHoldings.positions.every((p) => p.securityType === 'common_stock')).toBe(true);
+    for (const p of commonHoldings.positions) {
+      const f = fullHoldings.positions.find((x) => x.positionKey === p.positionKey)!;
+      expect(p).toEqual(f); // weightPct, convictionScoreRaw/Rank, pinned denominator and N untouched
+      expect(p.pinnedDenominatorUsd).toBe(fullHoldings.manager.reportedNonOptionShareValue);
+      expect(p.pinnedPositionCountN).toBe(fullHoldings.manager.positionCountN);
+    }
+  });
+
+  it('filters by q (manager or holding) and by issuer CIK', async () => {
+    const { manager } = await buildAndStart();
+    const saba = (await manager.getOverlap({ q: 'SABA' })).data;
+    expect(saba.edges.map((e) => e.edgeId)).toEqual([`2026Q3:${SABA}:${STARBOARD}`, `2026Q3:${SABA}:${ELLIOTT}`]);
+    expect(saba.managers.map((m) => m.managerCik)).toEqual([SABA]);
+    expect(saba.summary).toMatchObject({ verifiedManagers: 1, withheldManagers: 0, overlapPairs: 2, uniqueSharedSecurities: 2 });
+
+    const luv = (await manager.getOverlap({ q: 'luv' })).data;
+    expect(luv.edges.map((e) => e.edgeId)).toEqual([EDGE_ES]);
+    expect(luv.managers.map((m) => m.managerCik)).toEqual([ELLIOTT, STARBOARD]);
+
+    const icahn = (await manager.getOverlap({ q: 'icahn' })).data;
+    expect(icahn.edges).toEqual([]);
+    expect(icahn.managers.map((m) => m.managerCik)).toEqual([ICAHN]);
+    expect(icahn.summary).toMatchObject({ verifiedManagers: 0, withheldManagers: 1, overlapPairs: 0, maxOverlapPct: null });
+
+    const vrtx = (await manager.getOverlap({ issuer: ISSUER.VRTX })).data;
+    expect(vrtx.edges.map((e) => e.edgeId)).toEqual([EDGE_ES]);
+    expect(vrtx.managers.map((m) => m.managerCik)).toEqual([ELLIOTT, STARBOARD]);
+
+    const acmi = (await manager.getOverlap({ issuer: ISSUER.ACMI })).data;
+    expect(acmi.edges).toHaveLength(3);
+    expect(acmi.managers.map((m) => m.managerCik)).toEqual([ELLIOTT, SABA, STARBOARD, ICAHN]);
+
+    const spyCommon = (await manager.getOverlap({ issuer: ISSUER.SPY, commonStockOnly: true })).data;
+    expect(spyCommon.edges).toEqual([]);
+    expect(spyCommon.managers).toEqual([]);
+  });
+
+  it('returns edge detail with both managers and filing audits, and null for unknown ids', async () => {
+    const { manager } = await buildAndStart();
+    const detail = (await manager.getOverlapEdgeDetail(EDGE_ES))!;
+    expect(OverlapEdgeDetailSchema.parse(JSON.parse(JSON.stringify(detail.data)))).toEqual(detail.data);
+    expect(detail.data.edge).toEqual(EXPECTED.edgesAll.find((e) => e.edgeId === EDGE_ES));
+    expect(detail.data.edge.sharedHoldings.map((h) => h.ticker)).toEqual(['KVUE', 'LUV', 'VRTX', 'ACMI', 'SPY']);
+    expect([detail.data.managerA.managerCik, detail.data.managerB.managerCik]).toEqual([STARBOARD, ELLIOTT]);
+    expect(detail.data.managerAFilings.map((f) => [f.accessionNumber, f.unitStatus, f.denominatorStatus, f.contributing])).toEqual([
+      ['0001517137-26-000012', 'verified_anchored_1x', 'reconciled', true],
+    ]);
+    expect(detail.data.managerBFilings.map((f) => f.accessionNumber)).toEqual(['0001791786-26-000012']);
+    expect(detail.data.comparisonPriorQuarter).toBe('2026Q2');
+
+    const common = (await manager.getOverlapEdgeDetail(EDGE_ES, { commonStockOnly: true }))!.data;
+    expect(common.edge.sharedHoldings.map((h) => h.ticker)).toEqual(['KVUE', 'LUV', 'VRTX', 'ACMI']);
+
+    expect((await manager.getOverlapEdgeDetail(`2026Q3:${SABA}:${ELLIOTT}`))!.data.comparisonPriorQuarter).toBeNull();
+    expect(await manager.getOverlapEdgeDetail('2026Q3:0000000001:0000000002')).toBeNull();
+  });
+
+  it('returns manager holdings with split-adjusted deltas, exits and withheld states', async () => {
+    const { manager } = await buildAndStart();
+    const elliott = (await manager.getManagerHoldings(ELLIOTT))!.data;
+    expect(ManagerHoldingsDetailSchema.parse(JSON.parse(JSON.stringify(elliott)))).toEqual(elliott);
+    expect(elliott.manager).toMatchObject({ quarterLabel: '2026Q3', status: 'verified', priorStatus: 'verified' });
+    expect(elliott.positions.map((p) => p.convictionRank)).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(elliott.filings).toHaveLength(1);
+    const vrtx = byTicker(elliott.positions, 'VRTX');
+    expect(vrtx).toMatchObject({ deltaStatus: 'held', splitFactorApplied: 2, comparisonPriorQuarter: '2026Q2' });
+    expect(vrtx.shareDeltaPct).toBeCloseTo(10, 9);
+
+    const starboard = (await manager.getManagerHoldings(STARBOARD))!.data;
+    const last = starboard.positions.at(-1)!;
+    expect(last).toMatchObject({ ticker: 'BLDR', deltaStatus: 'exited', shareDeltaPct: -100, weightPct: 0, convictionRank: null });
+    expect(byTicker(starboard.positions, 'VRTX')).toMatchObject({ deltaStatus: 'new_position', shareDeltaPct: null });
+    expect(starboard.positions.slice(0, -1).map((p) => p.convictionRank)).toEqual([1, 2, 3, 4, 5]);
+
+    const prior = (await manager.getManagerHoldings(STARBOARD, { quarter: '2026Q2' }))!.data;
+    expect(prior.manager.quarterLabel).toBe('2026Q2');
+    expect(byTicker(prior.positions, 'BLDR').deltaStatus).toBe('withheld_missing_or_partial_prior');
+
+    const saba = (await manager.getManagerHoldings(SABA))!.data;
+    expect(saba.manager.status).toBe('verified');
+    expect(new Set(saba.positions.map((p) => p.deltaStatus))).toEqual(new Set(['withheld_missing_or_partial_prior']));
+
+    const icahn = (await manager.getManagerHoldings(ICAHN))!.data;
+    expect(icahn.manager).toMatchObject({ status: 'withheld_coverage', coverageStatus: 'partial_confidential_omitted' });
+    expect(icahn.manager.withheldReason).toEqual(expect.any(String));
+    expect(icahn.positions.every((p) => p.weightPct === null && p.convictionScoreRaw === null)).toBe(true);
+
+    expect(await manager.getManagerHoldings('0000000001')).toBeNull();
+    expect(await manager.getManagerHoldings(SABA, { quarter: '2026Q2' })).toBeNull();
+  });
+
+  it('pivots one issuer across 13F holders, Form 4 clusters and 13D campaigns', async () => {
+    const { manager } = await buildAndStart();
+    const kvue = (await manager.getTickerPivot(ISSUER.KVUE))!.data;
+    expect(TickerPivotDataSchema.parse(JSON.parse(JSON.stringify(kvue)))).toEqual(kvue);
+    expect(kvue).toMatchObject({ issuerCik: ISSUER.KVUE, ticker: 'KVUE' });
+    expect(kvue.f13Holders.map((h) => [h.managerCik, h.quarterLabel, h.status])).toEqual([
+      [ELLIOTT, '2026Q3', 'verified'],
+      [STARBOARD, '2026Q3', 'verified'],
+      [SABA, '2026Q3', 'verified'],
+      [ICAHN, '2026Q3', 'withheld_coverage'],
+    ]);
+    expect(kvue.campaigns13d.map((c) => c.issuerCik)).toEqual([ISSUER.KVUE]);
+    expect(kvue.form4Clusters).toEqual([]);
+
+    const acmi = (await manager.getTickerPivot(ISSUER.ACMI))!.data;
+    expect(acmi.ticker).toBe('ACMI');
+    expect(acmi.f13Holders).toHaveLength(4);
+    expect(acmi.form4Clusters.map((c) => [c.window, c.status])).toEqual(
+      expect.arrayContaining([['14d', 'verified']]),
+    );
+    expect(acmi.form4Clusters.every((c) => c.issuerCik === ISSUER.ACMI)).toBe(true);
+    expect(acmi.campaigns13d).toEqual([]);
+
+    // Starboard exited BLDR in 2026Q3, so the default quarter is the latest one with an active holder.
+    const bldr = (await manager.getTickerPivot(ISSUER.BLDR))!.data;
+    expect(bldr.f13Holders.map((h) => [h.managerCik, h.quarterLabel])).toEqual([[STARBOARD, '2026Q2']]);
+    expect(bldr.form4Clusters.length).toBeGreaterThan(0);
+    const bldrQ3 = (await manager.getTickerPivot(ISSUER.BLDR, { quarter: '2026Q3' }))!.data;
+    expect(bldrQ3.f13Holders.map((h) => [h.managerCik, h.deltaStatus, h.weightPct])).toEqual([[STARBOARD, 'exited', 0]]);
+
+    const q2 = (await manager.getTickerPivot(ISSUER.KVUE, { quarter: '2026Q2' }))!.data;
+    expect(q2.f13Holders.map((h) => h.managerCik)).toEqual([ELLIOTT, STARBOARD]);
+
+    expect(await manager.getTickerPivot('0009999999')).toBeNull();
+  });
+
+  it('filters campaigns and clusters by issuer', async () => {
+    const { manager } = await buildAndStart();
+    expect((await manager.getCampaigns({ issuer: ISSUER.KVUE })).data.campaigns.map((c) => c.issuerCik)).toEqual([ISSUER.KVUE]);
+    expect((await manager.getCampaigns({ issuer: ISSUER.ACMI })).data.campaigns).toEqual([]);
+    expect((await manager.getClusters({ issuer: ISSUER.ACMI })).data.clusters.map((c) => c.ticker)).toEqual(['ACMI']);
+    expect((await manager.getClusters({ issuer: ISSUER.KVUE })).data.clusters).toEqual([]);
+  });
+
+  it('surfaces latest-quarter 13F edges and withheld managers on the Overview', async () => {
+    const { manager } = await buildAndStart();
+    const overview = (await manager.getOverview({ pillar: '13f' })).data;
+    expect(overview.summary.pillars.f13).toBe(4);
+    expect(overview.items.map((i) => [i.id, i.status]).sort()).toEqual(
+      [
+        [`13f:edge:${EDGE_ES}`, 'verified'],
+        [`13f:edge:2026Q3:${SABA}:${STARBOARD}`, 'verified'],
+        [`13f:edge:2026Q3:${SABA}:${ELLIOTT}`, 'verified'],
+        [`13f:manager:${ICAHN}:2026Q3`, 'withheld'],
+      ].sort(),
+    );
+    expect(overview.items.find((i) => i.id === `13f:manager:${ICAHN}:2026Q3`)!.withheldReason).toEqual(expect.any(String));
+  });
+
+  it('never exposes a raw CUSIP from the bundle in any 13F read', async () => {
+    const { manager } = await buildAndStart();
+    const payloads = await Promise.all([
+      manager.getOverlap(),
+      manager.getOverlap({ quarter: '2026Q2', commonStockOnly: true }),
+      manager.getOverlapEdgeDetail(EDGE_ES),
+      ...[ELLIOTT, STARBOARD, SABA, ICAHN].map((cik) => manager.getManagerHoldings(cik)),
+      ...Object.values(ISSUER).map((cik) => manager.getTickerPivot(cik)),
+      manager.getOverview(),
+    ]);
+    const json = JSON.stringify(payloads);
+    expect(RAW_CUSIPS.length).toBeGreaterThan(0);
+    for (const cusip of RAW_CUSIPS) expect(json).not.toContain(cusip);
+    expect(json).not.toMatch(/"cusip"/i);
+  });
+
+  it('--from-manifest replays 13F inputs identically and refuses a tampered bundle', async () => {
+    const { dataDir, manifest: release1, manager } = await buildAndStart();
+    const releasesDir = releasesDirFor(dataDir);
+    const original = {
+      overlap: (await manager.getOverlap()).data,
+      common: (await manager.getOverlap({ commonStockOnly: true })).data,
+      edge: (await manager.getOverlapEdgeDetail(EDGE_ES))!.data,
+      holdings: (await manager.getManagerHoldings(ELLIOTT))!.data,
+      pivot: (await manager.getTickerPivot(ISSUER.ACMI))!.data,
+    };
+
+    // A later 13F bundle must not leak into the replay.
+    await writeFile(join(dataDir, 'raw', '13f', 'later.json'), JSON.stringify({ filings: [] }));
+    const manifestPath = join(releasesDir, 'rel-1', MANIFEST_FILE);
+    const replay = await buildRelease({ dataDir, releaseId: 'rel-replay', fromManifestPath: manifestPath });
+    expect(replay.inputs).toEqual(release1.inputs);
+    expect(replay.stats).toEqual(release1.stats);
+    await manager.refresh();
+    expect((await manager.getOverlap()).releaseId).toBe('rel-replay');
+    expect({
+      overlap: (await manager.getOverlap()).data,
+      common: (await manager.getOverlap({ commonStockOnly: true })).data,
+      edge: (await manager.getOverlapEdgeDetail(EDGE_ES))!.data,
+      holdings: (await manager.getManagerHoldings(ELLIOTT))!.data,
+      pivot: (await manager.getTickerPivot(ISSUER.ACMI))!.data,
+    }).toEqual(original);
+
+    const bundlePath = join(dataDir, ...F13_REL.split('/'));
+    const bytes = await readFile(bundlePath);
+    bytes[bytes.indexOf('KENVUE')] = 'Q'.charCodeAt(0);
+    await writeFile(bundlePath, bytes);
+    const tampered = await buildRelease({ dataDir, releaseId: 'rel-tampered', fromManifestPath: manifestPath }).catch(
+      (error: unknown) => error,
+    );
+    expect(tampered).toBeInstanceOf(ManifestVerificationError);
+    expect((tampered as ManifestVerificationError).problems).toEqual([expect.stringMatching(/^raw\/13f\/phase4-13f\.json: sha256 /)]);
+    expect(existsSync(join(releasesDir, 'rel-tampered'))).toBe(false);
+  });
+
+  it('ignores raw/13f/submissions/ and loads company_tickers snapshots during buildRelease (S1 regression)', async () => {
+    expect(isForm13fInput({ path: 'raw/13f/submissions/CIK0001791786-abcd.json', kind: 'raw' })).toBe(false);
+    expect(isForm13fInput({ path: 'raw/13f/company_tickers.json', kind: 'raw' })).toBe(false);
+    expect(isForm13fInput({ path: `raw/13f/company_tickers-${'a'.repeat(64)}.json`, kind: 'raw' })).toBe(false);
+    expect(isCompanyTickersInput({ path: `raw/13f/company_tickers-${'a'.repeat(64)}.json`, kind: 'raw' })).toBe(true);
+
+    const dataDir = await makeDataDir();
+    await mkdir(join(dataDir, 'raw', '13f', 'submissions'), { recursive: true });
+    await writeFile(
+      join(dataDir, 'raw', '13f', 'submissions', `CIK${ELLIOTT}-${'b'.repeat(64)}.json`),
+      JSON.stringify({ cik: ELLIOTT, filings: { recent: { accessionNumber: [], acceptanceDateTime: [] } } }),
+    );
+    await writeFile(
+      join(dataDir, 'raw', '13f', `company_tickers-${'a'.repeat(64)}.json`),
+      JSON.stringify({ '0': { cik_str: 1944048, ticker: 'KVUE', title: 'Kenvue Inc.' } }),
+    );
+
+    const manifest = await buildRelease({ dataDir, releaseId: 'rel-ingest-layout' });
+    expect(manifest.inputs.some((i) => i.path.startsWith('raw/13f/submissions/'))).toBe(true);
+    expect(manifest.inputs.some((i) => i.path.includes('company_tickers-'))).toBe(true);
+
+    const manager = await startManager(dataDir);
+    expect((await manager.getOverlap()).data.edges.length).toBeGreaterThan(0);
+  });
+
+  it('preserves distinct same-day same-price Form 4 anchors within one bundle while deduping duplicate bundles (S4 regression)', () => {
+    const identicalAnchor = {
+      securityId: 'sec:test',
+      issuerCik: ISSUER.KVUE,
+      transDate: '2026-09-15',
+      transCode: 'P' as const,
+      pricePerShare: 22.5,
+    };
+    const bundleBuf = Buffer.from(
+      JSON.stringify({
+        schemaVersion: '1',
+        filings: [],
+        form4PriceAnchors: [identicalAnchor, identicalAnchor, identicalAnchor],
+      }),
+    );
+    const inputs = [
+      { path: 'raw/13f/form13f-a.json', kind: 'raw' as const, sha256: 'a'.repeat(64), bytes: bundleBuf.length },
+      { path: 'raw/13f/form13f-b.json', kind: 'raw' as const, sha256: 'b'.repeat(64), bytes: bundleBuf.length },
+    ];
+    const contents = new Map<string, Buffer>([
+      ['raw/13f/form13f-a.json', bundleBuf],
+      ['raw/13f/form13f-b.json', bundleBuf],
+    ]);
+
+    const merged = mergeForm13fBundles(inputs, contents);
+    expect(merged.form4PriceAnchors).toHaveLength(3);
+  });
+});

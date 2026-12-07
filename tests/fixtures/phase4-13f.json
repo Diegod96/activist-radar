@@ -1,0 +1,793 @@
+{
+  "schemaVersion": "1",
+  "filings": [
+    {
+      "accessionNumber": "0001791786-26-000011",
+      "managerCik": "0001791786",
+      "managerName": "Elliott Investment Management L.P.",
+      "formType": "13F-HR",
+      "reportType": "13F HOLDINGS REPORT",
+      "periodOfReport": "2026-06-30",
+      "filingDate": "2026-08-13",
+      "edgarAcceptanceTime": "2026-08-13T16:05:12-04:00",
+      "timestampPrecision": "acceptance_datetime",
+      "amendmentNo": null,
+      "amendmentType": null,
+      "isConfidentialOmitted": "N",
+      "tableEntryTotal": 6,
+      "tableValueTotal": 1965000000,
+      "sourceUrl": "https://www.sec.gov/Archives/edgar/data/1791786/000179178626000011/0001791786-26-000011-index.htm",
+      "isSeedCohort": true,
+      "holdings": [
+        {
+          "cusip": "49177J102",
+          "nameOfIssuer": "KENVUE INC",
+          "titleOfClass": "COM",
+          "value": 800000000,
+          "sshPrnamt": 40000000,
+          "sshPrnamtType": "SH",
+          "putCall": null,
+          "investmentDiscretion": "SOLE"
+        },
+        {
+          "cusip": "844741108",
+          "nameOfIssuer": "SOUTHWEST AIRLS CO",
+          "titleOfClass": "COM",
+          "value": 480000000,
+          "sshPrnamt": 15000000,
+          "sshPrnamtType": "SH",
+          "putCall": null,
+          "investmentDiscretion": "SOLE"
+        },
+        {
+          "cusip": "19000A101",
+          "nameOfIssuer": "ACME INDUSTRIAL CORP",
+          "titleOfClass": "COM",
+          "value": 180000000,
+          "sshPrnamt": 4000000,
+          "sshPrnamtType": "SH",
+          "putCall": null,
+          "investmentDiscretion": "SOLE"
+        },
+        {
+          "cusip": "19000B102",
+          "nameOfIssuer": "VERTEX COMPONENTS INC",
+          "titleOfClass": "COM",
+          "value": 240000000,
+          "sshPrnamt": 3000000,
+          "sshPrnamtType": "SH",
+          "putCall": null,
+          "investmentDiscretion": "SOLE"
+        },
+        {
+          "cusip": "78462F103",
+          "nameOfIssuer": "SPDR S&P 500 ETF TR",
+          "titleOfClass": "TR UNIT",
+          "value": 240000000,
+          "sshPrnamt": 400000,
+          "sshPrnamtType": "SH",
+          "putCall": null,
+          "investmentDiscretion": "SOLE"
+        },
+        {
+          "cusip": "99999Z109",
+          "nameOfIssuer": "HARBORVIEW PRIVATE HLDGS CL A",
+          "titleOfClass": "CL A",
+          "value": 25000000,
+          "sshPrnamt": 1000000,
+          "sshPrnamtType": "SH",
+          "putCall": null,
+          "investmentDiscretion": "SOLE"
+        }
+      ]
+    },
+    {
+      "accessionNumber": "0001517137-26-000011",
+      "managerCik": "0001517137",
+      "managerName": "Starboard Value LP",
+      "formType": "13F-HR",
+      "reportType": "13F HOLDINGS REPORT",
+      "periodOfReport": "2026-06-30",
+      "filingDate": "2026-08-13",
+      "edgarAcceptanceTime": "2026-08-13T16:05:12-04:00",
+      "timestampPrecision": "acceptance_datetime",
+      "amendmentNo": null,
+      "amendmentType": null,
+      "isConfidentialOmitted": "N",
+      "tableEntryTotal": 5,
+      "tableValueTotal": 756000000,
+      "sourceUrl": "https://www.sec.gov/Archives/edgar/data/1517137/000151713726000011/0001517137-26-000011-index.htm",
+      "isSeedCohort": true,
+      "holdings": [
+        {
+          "cusip": "49177J102",
+          "nameOfIssuer": "KENVUE INC",
+          "titleOfClass": "COM",
+          "value": 200000000,
+          "sshPrnamt": 10000000,
+          "sshPrnamtType": "SH",
+          "putCall": null,
+          "investmentDiscretion": "SOLE"
+        },
+        {
+          "cusip": "844741108",
+          "nameOfIssuer": "SOUTHWEST AIRLS CO",
+          "titleOfClass": "COM",
+          "value": 256000000,
+          "sshPrnamt": 8000000,
+          "sshPrnamtType": "SH",
+          "putCall": null,
+          "investmentDiscretion": "SOLE"
+        },
+        {
+          "cusip": "19000A101",
+          "nameOfIssuer": "ACME INDUSTRIAL CORP",
+          "titleOfClass": "COM",
+          "value": 90000000,
+          "sshPrnamt": 2000000,
+          "sshPrnamtType": "SH",
+          "putCall": null,
+          "investmentDiscretion": "SOLE"
+        },
+        {
+          "cusip": "78462F103",
+          "nameOfIssuer": "SPDR S&P 500 ETF TR",
+          "titleOfClass": "TR UNIT",
+          "value": 60000000,
+          "sshPrnamt": 100000,
+          "sshPrnamtType": "SH",
+          "putCall": null,
+          "investmentDiscretion": "SOLE"
+        },
+        {
+          "cusip": "19000C103",
+          "nameOfIssuer": "BEACON LOGISTICS CORP",
+          "titleOfClass": "COM",
+          "value": 150000000,
+          "sshPrnamt": 5000000,
+          "sshPrnamtType": "SH",
+          "putCall": null,
+          "investmentDiscretion": "SOLE"
+        }
+      ]
+    },
+    {
+      "accessionNumber": "0001791786-26-000012",
+      "managerCik": "0001791786",
+      "managerName": "Elliott Investment Management L.P.",
+      "formType": "13F-HR",
+      "reportType": "13F HOLDINGS REPORT",
+      "periodOfReport": "2026-09-30",
+      "filingDate": "2026-11-13",
+      "edgarAcceptanceTime": "2026-11-13T16:05:12-05:00",
+      "timestampPrecision": "acceptance_datetime",
+      "amendmentNo": null,
+      "amendmentType": null,
+      "isConfidentialOmitted": "N",
+      "tableEntryTotal": 8,
+      "tableValueTotal": 2277800000,
+      "sourceUrl": "https://www.sec.gov/Archives/edgar/data/1791786/000179178626000012/0001791786-26-000012-index.htm",
+      "isSeedCohort": true,
+      "holdings": [
+        {
+          "cusip": "49177J102",
+          "nameOfIssuer": "KENVUE INC",
+          "titleOfClass": "COM",
+          "value": 660000000,
+          "sshPrnamt": 30000000,
+          "sshPrnamtType": "SH",
+          "putCall": null,
+          "investmentDiscretion": "SOLE"
+        },
+        {
+          "cusip": "49177J102",
+          "nameOfIssuer": "KENVUE INC",
+          "titleOfClass": "COM",
+          "value": 264000000,
+          "sshPrnamt": 12000000,
+          "sshPrnamtType": "SH",
+          "putCall": null,
+          "investmentDiscretion": "DFND"
+        },
+        {
+          "cusip": "844741108",
+          "nameOfIssuer": "SOUTHWEST AIRLS CO",
+          "titleOfClass": "COM",
+          "value": 525000000,
+          "sshPrnamt": 15000000,
+          "sshPrnamtType": "SH",
+          "putCall": null,
+          "investmentDiscretion": "SOLE"
+        },
+        {
+          "cusip": "844741108",
+          "nameOfIssuer": "SOUTHWEST AIRLS CO",
+          "titleOfClass": "CALL",
+          "value": 70000000,
+          "sshPrnamt": 2000000,
+          "sshPrnamtType": "SH",
+          "putCall": "Call",
+          "investmentDiscretion": "SOLE"
+        },
+        {
+          "cusip": "19000A101",
+          "nameOfIssuer": "ACME INDUSTRIAL CORP",
+          "titleOfClass": "COM",
+          "value": 220000000,
+          "sshPrnamt": 4400000,
+          "sshPrnamtType": "SH",
+          "putCall": null,
+          "investmentDiscretion": "SOLE"
+        },
+        {
+          "cusip": "19000B102",
+          "nameOfIssuer": "VERTEX COMPONENTS INC",
+          "titleOfClass": "COM",
+          "value": 277200000,
+          "sshPrnamt": 6600000,
+          "sshPrnamtType": "SH",
+          "putCall": null,
+          "investmentDiscretion": "SOLE"
+        },
+        {
+          "cusip": "78462F103",
+          "nameOfIssuer": "SPDR S&P 500 ETF TR",
+          "titleOfClass": "TR UNIT",
+          "value": 235600000,
+          "sshPrnamt": 380000,
+          "sshPrnamtType": "SH",
+          "putCall": null,
+          "investmentDiscretion": "SOLE"
+        },
+        {
+          "cusip": "99999Z109",
+          "nameOfIssuer": "HARBORVIEW PRIVATE HLDGS CL A",
+          "titleOfClass": "CL A",
+          "value": 26000000,
+          "sshPrnamt": 1000000,
+          "sshPrnamtType": "SH",
+          "putCall": null,
+          "investmentDiscretion": "SOLE"
+        }
+      ]
+    },
+    {
+      "accessionNumber": "0001517137-26-000012",
+      "managerCik": "0001517137",
+      "managerName": "Starboard Value LP",
+      "formType": "13F-HR",
+      "reportType": "13F HOLDINGS REPORT",
+      "periodOfReport": "2026-09-30",
+      "filingDate": "2026-11-13",
+      "edgarAcceptanceTime": "2026-11-13T16:05:12-05:00",
+      "timestampPrecision": "acceptance_datetime",
+      "amendmentNo": null,
+      "amendmentType": null,
+      "isConfidentialOmitted": "N",
+      "tableEntryTotal": 5,
+      "tableValueTotal": 758000000,
+      "sourceUrl": "https://www.sec.gov/Archives/edgar/data/1517137/000151713726000012/0001517137-26-000012-index.htm",
+      "isSeedCohort": true,
+      "holdings": [
+        {
+          "cusip": "49177J102",
+          "nameOfIssuer": "KENVUE INC",
+          "titleOfClass": "COM",
+          "value": 242000000,
+          "sshPrnamt": 11000000,
+          "sshPrnamtType": "SH",
+          "putCall": null,
+          "investmentDiscretion": "SOLE"
+        },
+        {
+          "cusip": "844741108",
+          "nameOfIssuer": "SOUTHWEST AIRLS CO",
+          "titleOfClass": "COM",
+          "value": 245000000,
+          "sshPrnamt": 7000000,
+          "sshPrnamtType": "SH",
+          "putCall": null,
+          "investmentDiscretion": "SOLE"
+        },
+        {
+          "cusip": "19000A101",
+          "nameOfIssuer": "ACME INDUSTRIAL CORP",
+          "titleOfClass": "COM",
+          "value": 125000000,
+          "sshPrnamt": 2500000,
+          "sshPrnamtType": "SH",
+          "putCall": null,
+          "investmentDiscretion": "SOLE"
+        },
+        {
+          "cusip": "78462F103",
+          "nameOfIssuer": "SPDR S&P 500 ETF TR",
+          "titleOfClass": "TR UNIT",
+          "value": 62000000,
+          "sshPrnamt": 100000,
+          "sshPrnamtType": "SH",
+          "putCall": null,
+          "investmentDiscretion": "SOLE"
+        },
+        {
+          "cusip": "19000B102",
+          "nameOfIssuer": "VERTEX COMPONENTS INC",
+          "titleOfClass": "COM",
+          "value": 84000000,
+          "sshPrnamt": 2000000,
+          "sshPrnamtType": "SH",
+          "putCall": null,
+          "investmentDiscretion": "SOLE"
+        }
+      ]
+    },
+    {
+      "accessionNumber": "0001510281-26-000011",
+      "managerCik": "0001510281",
+      "managerName": "Saba Capital Management, L.P.",
+      "formType": "13F-HR",
+      "reportType": "13F HOLDINGS REPORT",
+      "periodOfReport": "2026-09-30",
+      "filingDate": "2026-11-13",
+      "edgarAcceptanceTime": "2026-11-13T16:05:12-05:00",
+      "timestampPrecision": "acceptance_datetime",
+      "amendmentNo": null,
+      "amendmentType": null,
+      "isConfidentialOmitted": "N",
+      "tableEntryTotal": 3,
+      "tableValueTotal": 320000000,
+      "sourceUrl": "https://www.sec.gov/Archives/edgar/data/1510281/000151028126000011/0001510281-26-000011-index.htm",
+      "isSeedCohort": true,
+      "holdings": [
+        {
+          "cusip": "19000E105",
+          "nameOfIssuer": "BLACKROCK ESG CAP ALLOCATION",
+          "titleOfClass": "COM SHS",
+          "value": 204000000,
+          "sshPrnamt": 12000000,
+          "sshPrnamtType": "SH",
+          "putCall": null,
+          "investmentDiscretion": "SOLE"
+        },
+        {
+          "cusip": "49177J102",
+          "nameOfIssuer": "KENVUE INC",
+          "titleOfClass": "COM",
+          "value": 66000000,
+          "sshPrnamt": 3000000,
+          "sshPrnamtType": "SH",
+          "putCall": null,
+          "investmentDiscretion": "SOLE"
+        },
+        {
+          "cusip": "19000A101",
+          "nameOfIssuer": "ACME INDUSTRIAL CORP",
+          "titleOfClass": "COM",
+          "value": 50000000,
+          "sshPrnamt": 1000000,
+          "sshPrnamtType": "SH",
+          "putCall": null,
+          "investmentDiscretion": "SOLE"
+        }
+      ]
+    },
+    {
+      "accessionNumber": "0000921669-26-000011",
+      "managerCik": "0000921669",
+      "managerName": "Carl C. Icahn",
+      "formType": "13F-HR",
+      "reportType": "13F HOLDINGS REPORT",
+      "periodOfReport": "2026-09-30",
+      "filingDate": "2026-11-13",
+      "edgarAcceptanceTime": "2026-11-13T16:05:12-05:00",
+      "timestampPrecision": "acceptance_datetime",
+      "amendmentNo": null,
+      "amendmentType": null,
+      "isConfidentialOmitted": "Y",
+      "tableEntryTotal": 2,
+      "tableValueTotal": 185000000,
+      "sourceUrl": "https://www.sec.gov/Archives/edgar/data/921669/000092166926000011/0000921669-26-000011-index.htm",
+      "isSeedCohort": true,
+      "holdings": [
+        {
+          "cusip": "49177J102",
+          "nameOfIssuer": "KENVUE INC",
+          "titleOfClass": "COM",
+          "value": 110000000,
+          "sshPrnamt": 5000000,
+          "sshPrnamtType": "SH",
+          "putCall": null,
+          "investmentDiscretion": "SOLE"
+        },
+        {
+          "cusip": "19000A101",
+          "nameOfIssuer": "ACME INDUSTRIAL CORP",
+          "titleOfClass": "COM",
+          "value": 75000000,
+          "sshPrnamt": 1500000,
+          "sshPrnamtType": "SH",
+          "putCall": null,
+          "investmentDiscretion": "SOLE"
+        }
+      ]
+    }
+  ],
+  "securityMappings": [
+    {
+      "cusip": "49177J102",
+      "securityId": "issuer:0001944048:common",
+      "issuerCik": "0001944048",
+      "ticker": "KVUE",
+      "issuerName": "Kenvue Inc.",
+      "securityType": "common_stock",
+      "source": "company_tickers",
+      "effectiveDate": "2026-06-30"
+    },
+    {
+      "cusip": "844741108",
+      "securityId": "issuer:0000092380:common",
+      "issuerCik": "0000092380",
+      "ticker": "LUV",
+      "issuerName": "Southwest Airlines Co.",
+      "securityType": "common_stock",
+      "source": "company_tickers",
+      "effectiveDate": "2026-06-30"
+    },
+    {
+      "cusip": "19000A101",
+      "securityId": "issuer:0001900001:common",
+      "issuerCik": "0001900001",
+      "ticker": "ACMI",
+      "issuerName": "Acme Industrial Corp",
+      "securityType": "common_stock",
+      "source": "company_tickers",
+      "effectiveDate": "2026-06-30"
+    },
+    {
+      "cusip": "19000B102",
+      "securityId": "issuer:0001900002:common",
+      "issuerCik": "0001900002",
+      "ticker": "VRTX",
+      "issuerName": "Vertex Components Inc",
+      "securityType": "common_stock",
+      "source": "company_tickers",
+      "effectiveDate": "2026-06-30"
+    },
+    {
+      "cusip": "19000C103",
+      "securityId": "issuer:0001900003:common",
+      "issuerCik": "0001900003",
+      "ticker": "BLDR",
+      "issuerName": "Beacon Logistics Corp",
+      "securityType": "common_stock",
+      "source": "company_tickers",
+      "effectiveDate": "2026-06-30"
+    },
+    {
+      "cusip": "78462F103",
+      "securityId": "issuer:0000884394:common",
+      "issuerCik": "0000884394",
+      "ticker": "SPY",
+      "issuerName": "SPDR S&P 500 ETF Trust",
+      "securityType": "etf",
+      "source": "company_tickers",
+      "effectiveDate": "2026-06-30"
+    },
+    {
+      "cusip": "19000E105",
+      "securityId": "issuer:0001864843:common",
+      "issuerCik": "0001864843",
+      "ticker": "ECAT",
+      "issuerName": "BlackRock ESG Capital Allocation Term Trust",
+      "securityType": "closed_end_fund",
+      "source": "company_tickers",
+      "effectiveDate": "2026-06-30"
+    }
+  ],
+  "splitEvents": [
+    {
+      "securityId": "issuer:0001900002:common",
+      "fromQuarter": "2026Q2",
+      "toQuarter": "2026Q3",
+      "splitFactor": 2,
+      "confirmedByManagers": 2,
+      "status": "verified"
+    }
+  ],
+  "form4PriceAnchors": [
+    {
+      "securityId": "issuer:0001944048:common",
+      "issuerCik": "0001944048",
+      "transDate": "2026-06-16",
+      "transCode": "P",
+      "pricePerShare": 19.8
+    },
+    {
+      "securityId": "issuer:0001944048:common",
+      "issuerCik": "0001944048",
+      "transDate": "2026-06-30",
+      "transCode": "S",
+      "pricePerShare": 20.0
+    },
+    {
+      "securityId": "issuer:0001944048:common",
+      "issuerCik": "0001944048",
+      "transDate": "2026-07-14",
+      "transCode": "P",
+      "pricePerShare": 20.2
+    },
+    {
+      "securityId": "issuer:0001944048:common",
+      "issuerCik": "0001944048",
+      "transDate": "2026-09-16",
+      "transCode": "P",
+      "pricePerShare": 21.78
+    },
+    {
+      "securityId": "issuer:0001944048:common",
+      "issuerCik": "0001944048",
+      "transDate": "2026-09-30",
+      "transCode": "S",
+      "pricePerShare": 22.0
+    },
+    {
+      "securityId": "issuer:0001944048:common",
+      "issuerCik": "0001944048",
+      "transDate": "2026-10-14",
+      "transCode": "P",
+      "pricePerShare": 22.22
+    },
+    {
+      "securityId": "issuer:0000092380:common",
+      "issuerCik": "0000092380",
+      "transDate": "2026-06-16",
+      "transCode": "P",
+      "pricePerShare": 31.68
+    },
+    {
+      "securityId": "issuer:0000092380:common",
+      "issuerCik": "0000092380",
+      "transDate": "2026-06-30",
+      "transCode": "S",
+      "pricePerShare": 32.0
+    },
+    {
+      "securityId": "issuer:0000092380:common",
+      "issuerCik": "0000092380",
+      "transDate": "2026-07-14",
+      "transCode": "P",
+      "pricePerShare": 32.32
+    },
+    {
+      "securityId": "issuer:0000092380:common",
+      "issuerCik": "0000092380",
+      "transDate": "2026-09-16",
+      "transCode": "P",
+      "pricePerShare": 34.65
+    },
+    {
+      "securityId": "issuer:0000092380:common",
+      "issuerCik": "0000092380",
+      "transDate": "2026-09-30",
+      "transCode": "S",
+      "pricePerShare": 35.0
+    },
+    {
+      "securityId": "issuer:0000092380:common",
+      "issuerCik": "0000092380",
+      "transDate": "2026-10-14",
+      "transCode": "P",
+      "pricePerShare": 35.35
+    },
+    {
+      "securityId": "issuer:0001900001:common",
+      "issuerCik": "0001900001",
+      "transDate": "2026-06-16",
+      "transCode": "P",
+      "pricePerShare": 44.55
+    },
+    {
+      "securityId": "issuer:0001900001:common",
+      "issuerCik": "0001900001",
+      "transDate": "2026-06-30",
+      "transCode": "S",
+      "pricePerShare": 45.0
+    },
+    {
+      "securityId": "issuer:0001900001:common",
+      "issuerCik": "0001900001",
+      "transDate": "2026-07-14",
+      "transCode": "P",
+      "pricePerShare": 45.45
+    },
+    {
+      "securityId": "issuer:0001900001:common",
+      "issuerCik": "0001900001",
+      "transDate": "2026-09-16",
+      "transCode": "P",
+      "pricePerShare": 49.5
+    },
+    {
+      "securityId": "issuer:0001900001:common",
+      "issuerCik": "0001900001",
+      "transDate": "2026-09-30",
+      "transCode": "S",
+      "pricePerShare": 50.0
+    },
+    {
+      "securityId": "issuer:0001900001:common",
+      "issuerCik": "0001900001",
+      "transDate": "2026-10-14",
+      "transCode": "P",
+      "pricePerShare": 50.5
+    },
+    {
+      "securityId": "issuer:0001900002:common",
+      "issuerCik": "0001900002",
+      "transDate": "2026-06-16",
+      "transCode": "P",
+      "pricePerShare": 79.2
+    },
+    {
+      "securityId": "issuer:0001900002:common",
+      "issuerCik": "0001900002",
+      "transDate": "2026-06-30",
+      "transCode": "S",
+      "pricePerShare": 80.0
+    },
+    {
+      "securityId": "issuer:0001900002:common",
+      "issuerCik": "0001900002",
+      "transDate": "2026-07-14",
+      "transCode": "P",
+      "pricePerShare": 80.8
+    },
+    {
+      "securityId": "issuer:0001900002:common",
+      "issuerCik": "0001900002",
+      "transDate": "2026-09-16",
+      "transCode": "P",
+      "pricePerShare": 41.58
+    },
+    {
+      "securityId": "issuer:0001900002:common",
+      "issuerCik": "0001900002",
+      "transDate": "2026-09-30",
+      "transCode": "S",
+      "pricePerShare": 42.0
+    },
+    {
+      "securityId": "issuer:0001900002:common",
+      "issuerCik": "0001900002",
+      "transDate": "2026-10-14",
+      "transCode": "P",
+      "pricePerShare": 42.42
+    },
+    {
+      "securityId": "issuer:0001900003:common",
+      "issuerCik": "0001900003",
+      "transDate": "2026-06-16",
+      "transCode": "P",
+      "pricePerShare": 29.7
+    },
+    {
+      "securityId": "issuer:0001900003:common",
+      "issuerCik": "0001900003",
+      "transDate": "2026-06-30",
+      "transCode": "S",
+      "pricePerShare": 30.0
+    },
+    {
+      "securityId": "issuer:0001900003:common",
+      "issuerCik": "0001900003",
+      "transDate": "2026-07-14",
+      "transCode": "P",
+      "pricePerShare": 30.3
+    },
+    {
+      "securityId": "issuer:0001900003:common",
+      "issuerCik": "0001900003",
+      "transDate": "2026-09-16",
+      "transCode": "P",
+      "pricePerShare": 27.72
+    },
+    {
+      "securityId": "issuer:0001900003:common",
+      "issuerCik": "0001900003",
+      "transDate": "2026-09-30",
+      "transCode": "S",
+      "pricePerShare": 28.0
+    },
+    {
+      "securityId": "issuer:0001900003:common",
+      "issuerCik": "0001900003",
+      "transDate": "2026-10-14",
+      "transCode": "P",
+      "pricePerShare": 28.28
+    },
+    {
+      "securityId": "issuer:0000884394:common",
+      "issuerCik": "0000884394",
+      "transDate": "2026-06-16",
+      "transCode": "P",
+      "pricePerShare": 594.0
+    },
+    {
+      "securityId": "issuer:0000884394:common",
+      "issuerCik": "0000884394",
+      "transDate": "2026-06-30",
+      "transCode": "S",
+      "pricePerShare": 600.0
+    },
+    {
+      "securityId": "issuer:0000884394:common",
+      "issuerCik": "0000884394",
+      "transDate": "2026-07-14",
+      "transCode": "P",
+      "pricePerShare": 606.0
+    },
+    {
+      "securityId": "issuer:0000884394:common",
+      "issuerCik": "0000884394",
+      "transDate": "2026-09-16",
+      "transCode": "P",
+      "pricePerShare": 613.8
+    },
+    {
+      "securityId": "issuer:0000884394:common",
+      "issuerCik": "0000884394",
+      "transDate": "2026-09-30",
+      "transCode": "S",
+      "pricePerShare": 620.0
+    },
+    {
+      "securityId": "issuer:0000884394:common",
+      "issuerCik": "0000884394",
+      "transDate": "2026-10-14",
+      "transCode": "P",
+      "pricePerShare": 626.2
+    },
+    {
+      "securityId": "issuer:0001864843:common",
+      "issuerCik": "0001864843",
+      "transDate": "2026-06-16",
+      "transCode": "P",
+      "pricePerShare": 15.84
+    },
+    {
+      "securityId": "issuer:0001864843:common",
+      "issuerCik": "0001864843",
+      "transDate": "2026-06-30",
+      "transCode": "S",
+      "pricePerShare": 16.0
+    },
+    {
+      "securityId": "issuer:0001864843:common",
+      "issuerCik": "0001864843",
+      "transDate": "2026-07-14",
+      "transCode": "P",
+      "pricePerShare": 16.16
+    },
+    {
+      "securityId": "issuer:0001864843:common",
+      "issuerCik": "0001864843",
+      "transDate": "2026-09-16",
+      "transCode": "P",
+      "pricePerShare": 16.83
+    },
+    {
+      "securityId": "issuer:0001864843:common",
+      "issuerCik": "0001864843",
+      "transDate": "2026-09-30",
+      "transCode": "S",
+      "pricePerShare": 17.0
+    },
+    {
+      "securityId": "issuer:0001864843:common",
+      "issuerCik": "0001864843",
+      "transDate": "2026-10-14",
+      "transCode": "P",
+      "pricePerShare": 17.17
+    }
+  ]
+}

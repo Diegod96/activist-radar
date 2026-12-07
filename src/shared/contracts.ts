@@ -126,7 +126,7 @@ export type OverviewQueryOptions = z.infer<typeof OverviewQueryOptionsSchema>;
 // Phase 1: seed activist cohort (config/seed-activists.json, reused by Phase 4)
 // ---------------------------------------------------------------------------
 
-const CikSchema = z
+export const CikSchema = z
   .string()
   .regex(/^\d{10}$/, 'expected a zero-padded 10-digit CIK')
   .refine((cik) => cik !== '0000000000', 'CIK must not be all zeros');
@@ -137,8 +137,16 @@ export const SeedActivistSchema = z.object({
   cik: CikSchema,
   name: z.string().min(1),
   aliases: z.array(z.string().min(1)).optional(),
+  /** CIK of a parent filer, when this entry is a subsidiary/affiliate manager. */
+  parentCik: CikSchema.optional(),
+  /** Manager family label; at most one entry per family so 13F overlap never pairs a firm with itself. */
+  affiliateGroup: z.string().min(1).optional(),
 });
 export type SeedActivist = z.infer<typeof SeedActivistSchema>;
+
+function normalizeAffiliateGroup(group: string): string {
+  return group.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+}
 
 export const SeedActivistsConfigSchema = z
   .object({
@@ -148,11 +156,51 @@ export const SeedActivistsConfigSchema = z
   })
   .superRefine((config, ctx) => {
     const seen = new Set<string>();
+    const ciks = new Set(config.activists.map((a) => a.cik));
+    const parentOwners = new Map<string, string>();
+    const groupOwners = new Map<string, string>();
     config.activists.forEach((activist, index) => {
       if (seen.has(activist.cik)) {
         ctx.addIssue({ code: 'custom', message: `duplicate CIK ${activist.cik}`, path: ['activists', index, 'cik'] });
       }
       seen.add(activist.cik);
+
+      const { parentCik, affiliateGroup } = activist;
+      if (parentCik !== undefined) {
+        const path = ['activists', index, 'parentCik'];
+        if (parentCik === activist.cik) {
+          ctx.addIssue({ code: 'custom', message: `parentCik ${parentCik} equals its own CIK`, path });
+        } else if (ciks.has(parentCik)) {
+          ctx.addIssue({
+            code: 'custom',
+            message: `parent/subsidiary overlap: ${activist.cik} has parentCik ${parentCik}, which is also a seed entry`,
+            path,
+          });
+        }
+        const sibling = parentOwners.get(parentCik);
+        if (sibling !== undefined) {
+          ctx.addIssue({
+            code: 'custom',
+            message: `parent/subsidiary overlap: ${activist.cik} and ${sibling} share parentCik ${parentCik}`,
+            path,
+          });
+        } else {
+          parentOwners.set(parentCik, activist.cik);
+        }
+      }
+      if (affiliateGroup !== undefined) {
+        const key = normalizeAffiliateGroup(affiliateGroup);
+        const owner = groupOwners.get(key);
+        if (owner !== undefined) {
+          ctx.addIssue({
+            code: 'custom',
+            message: `duplicate affiliateGroup "${affiliateGroup}" (${activist.cik} and ${owner})`,
+            path: ['activists', index, 'affiliateGroup'],
+          });
+        } else {
+          groupOwners.set(key, activist.cik);
+        }
+      }
     });
   });
 export type SeedActivistsConfig = z.infer<typeof SeedActivistsConfigSchema>;
@@ -481,6 +529,7 @@ export const CampaignsQueryOptionsSchema = z.object({
   uncertaintyState: CampaignUncertaintyStateSchema.optional(),
   hasExhibitWarning: z.enum(['true', 'false']).optional(),
   extractionStatus: CampaignExtractionStatusSchema.optional(),
+  issuer: CikSchema.optional(),
 });
 export type CampaignsQueryOptions = z.infer<typeof CampaignsQueryOptionsSchema>;
 
@@ -709,6 +758,7 @@ export const ClustersQueryOptionsSchema = z.object({
   q: z.string().optional(),
   title: z.string().optional(),
   status: ClusterStatusSchema.optional(),
+  issuer: CikSchema.optional(),
 });
 export type ClustersQueryOptions = z.infer<typeof ClustersQueryOptionsSchema>;
 
@@ -724,6 +774,418 @@ export const ClusterNotFoundResponseSchema = z.object({
   message: z.string(),
 });
 export type ClusterNotFoundResponse = z.infer<typeof ClusterNotFoundResponseSchema>;
+
+// ---------------------------------------------------------------------------
+// Phase 4: Form 13F holdings, conviction and manager overlap
+//
+// Hygiene rule: only the ETL raw input schemas below may carry a raw `cusip`, so ingestion
+// can resolve it to a `securityId` (or `unresolved:<hash>`). Every published/API schema
+// exposes `securityId` and never `cusip`.
+// ---------------------------------------------------------------------------
+
+/** Calendar-quarter label, e.g. `2025Q3`. */
+export const Form13fQuarterLabelSchema = z.string().regex(/^\d{4}Q[1-4]$/, 'expected a YYYYQn quarter label');
+export type Form13fQuarterLabel = z.infer<typeof Form13fQuarterLabelSchema>;
+
+const AccessionSchema = z.string().regex(/^\d{10}-\d{2}-\d{6}$/, 'expected a 0000000000-00-000000 accession');
+const PercentSchema = z.number().min(0).max(100);
+const NonNegativeNumberSchema = z.number().nonnegative();
+/** Query-string boolean: accepts `true`/`false` booleans or the strings `'true'`/`'false'`. */
+const QueryBooleanSchema = z.preprocess((v) => (v === 'true' ? true : v === 'false' ? false : v), z.boolean());
+
+export const Form13fFormTypeSchema = z.enum(['13F-HR', '13F-HR/A', '13F-NT', '13F-NT/A']);
+export type Form13fFormType = z.infer<typeof Form13fFormTypeSchema>;
+
+export const Form13fReportTypeSchema = z.enum(['13F HOLDINGS REPORT', '13F NOTICE', '13F COMBINATION REPORT']);
+export type Form13fReportType = z.infer<typeof Form13fReportTypeSchema>;
+
+/** Null on an initial (non-amendment) filing. */
+export const Form13fAmendmentTypeSchema = z.enum(['RESTATEMENT', 'NEW HOLDINGS']);
+export type Form13fAmendmentType = z.infer<typeof Form13fAmendmentTypeSchema>;
+
+export const Form13fConfidentialOmittedSchema = z.enum(['Y', 'N']);
+export type Form13fConfidentialOmitted = z.infer<typeof Form13fConfidentialOmittedSchema>;
+
+export const Form13fSecurityTypeSchema = z.enum([
+  'common_stock',
+  'etf',
+  'adr',
+  'closed_end_fund',
+  'preferred',
+  'other',
+]);
+export type Form13fSecurityType = z.infer<typeof Form13fSecurityTypeSchema>;
+
+export const Form13fCoverageStatusSchema = z.enum([
+  'full_eligible',
+  'partial_confidential_omitted',
+  'notice_no_holdings',
+  'partial_combination_report',
+  'partial_omission_flag_null',
+]);
+export type Form13fCoverageStatus = z.infer<typeof Form13fCoverageStatusSchema>;
+
+export const Form13fSequenceStatusSchema = z.enum(['verified', 'withheld_missing_or_ambiguous_amendment_chain']);
+export type Form13fSequenceStatus = z.infer<typeof Form13fSequenceStatusSchema>;
+
+export const Form13fUnitStatusSchema = z.enum([
+  'verified_anchored_1x',
+  'verified_anchored_1000x',
+  'verified_low_anchor_1x',
+  'withheld_mixed_unit_conflict',
+  'withheld_scale_conflict_or_unanchored',
+]);
+export type Form13fUnitStatus = z.infer<typeof Form13fUnitStatusSchema>;
+
+export const Form13fDenominatorStatusSchema = z.enum([
+  'reconciled',
+  'reconciled_empty',
+  'reconciled_zero_value_nonempty',
+  'withheld_invalid_row_value',
+  'withheld_missing_summary',
+  'withheld_summary_mismatch',
+]);
+export type Form13fDenominatorStatus = z.infer<typeof Form13fDenominatorStatusSchema>;
+
+export const Form13fPortfolioStatusSchema = z.enum([
+  'verified',
+  'withheld_coverage',
+  'withheld_missing_or_ambiguous_amendment_chain',
+  'withheld_unit_scale',
+  'withheld_denominator',
+  'withheld_zero_denominator',
+  'withheld_high_unmapped_weight',
+]);
+export type Form13fPortfolioStatus = z.infer<typeof Form13fPortfolioStatusSchema>;
+
+export const Form13fDeltaStatusSchema = z.enum([
+  'held',
+  'new_position',
+  'exited',
+  'withheld_missing_or_partial_prior',
+  'withheld_weak_split_consensus',
+]);
+export type Form13fDeltaStatus = z.infer<typeof Form13fDeltaStatusSchema>;
+
+export const Form13fReferencePriceSourceSchema = z.enum(['form4_primary', 'peer_13f_anchored']);
+export type Form13fReferencePriceSource = z.infer<typeof Form13fReferencePriceSourceSchema>;
+
+export const Form13fTimestampPrecisionSchema = z.enum(['acceptance_datetime', 'filing_date']);
+export type Form13fTimestampPrecision = z.infer<typeof Form13fTimestampPrecisionSchema>;
+
+// --- ETL raw bundle inputs (data/raw/13f/*.json and offline fixtures); the only place `cusip` may appear.
+
+export const Form13fHoldingRawInputSchema = z.object({
+  infotableSk: z.string().min(1).optional(),
+  cusip: z.string().min(1).optional(),
+  cusipHash: z.string().min(1).optional(),
+  figi: z.string().min(1).nullable().optional(),
+  nameOfIssuer: z.string().min(1),
+  titleOfClass: z.string(),
+  /** As reported (pre-unit-normalization); may be invalid, which the denominator check withholds. */
+  value: z.number().nullable(),
+  sshPrnamt: z.number(),
+  sshPrnamtType: z.string().min(1),
+  putCall: z.enum(['Put', 'Call']).nullable(),
+  investmentDiscretion: z.string().nullable().optional(),
+  securityType: Form13fSecurityTypeSchema.optional(),
+});
+export type Form13fHoldingRawInput = z.infer<typeof Form13fHoldingRawInputSchema>;
+
+export const Form13fFilingRawInputSchema = z.object({
+  accessionNumber: AccessionSchema,
+  managerCik: CikSchema,
+  managerName: z.string().min(1),
+  formType: Form13fFormTypeSchema,
+  reportType: Form13fReportTypeSchema,
+  periodOfReport: IsoDateSchema,
+  filingDate: IsoDateSchema,
+  edgarAcceptanceTime: IsoDateTimeSchema,
+  timestampPrecision: Form13fTimestampPrecisionSchema,
+  amendmentNo: NonNegativeIntSchema.nullable(),
+  amendmentType: Form13fAmendmentTypeSchema.nullable(),
+  isConfidentialOmitted: Form13fConfidentialOmittedSchema.nullable(),
+  tableEntryTotal: NonNegativeIntSchema.nullable(),
+  tableValueTotal: z.number().nullable(),
+  sourceUrl: z.url(),
+  isSeedCohort: z.boolean().default(true),
+  holdings: z.array(Form13fHoldingRawInputSchema),
+});
+export type Form13fFilingRawInput = z.infer<typeof Form13fFilingRawInputSchema>;
+
+export const Form13fSecurityMappingSourceSchema = z.enum([
+  '13d_xml',
+  'company_tickers',
+  'infotable_figi',
+  'openfigi',
+  'unresolved',
+]);
+export type Form13fSecurityMappingSource = z.infer<typeof Form13fSecurityMappingSourceSchema>;
+
+export const Form13fSecurityMappingInputSchema = z.object({
+  cusip: z.string().min(1).optional(),
+  cusipHash: z.string().min(1).optional(),
+  securityId: z.string().min(1),
+  issuerCik: CikSchema.nullable().optional(),
+  ticker: z.string().min(1).nullable().optional(),
+  issuerName: z.string().min(1),
+  securityType: Form13fSecurityTypeSchema,
+  shareClassFigi: z.string().min(1).nullable().optional(),
+  compositeFigi: z.string().min(1).nullable().optional(),
+  figi: z.string().min(1).nullable().optional(),
+  source: Form13fSecurityMappingSourceSchema,
+  effectiveDate: IsoDateSchema,
+});
+export type Form13fSecurityMappingInput = z.infer<typeof Form13fSecurityMappingInputSchema>;
+/** Alias matching the raw-input naming used by the ingestion pipeline. */
+export const Form13fSecurityMapRawInputSchema = Form13fSecurityMappingInputSchema;
+export type Form13fSecurityMapRawInput = Form13fSecurityMappingInput;
+
+export const Form13fSplitEventInputSchema = z.object({
+  securityId: z.string().min(1),
+  fromQuarter: Form13fQuarterLabelSchema,
+  toQuarter: Form13fQuarterLabelSchema,
+  splitFactor: z.number().positive(),
+  confirmedByManagers: NonNegativeIntSchema.optional(),
+  status: z.enum(['verified', 'weak_consensus']),
+});
+export type Form13fSplitEventInput = z.infer<typeof Form13fSplitEventInputSchema>;
+
+export const Form13fForm4PriceAnchorInputSchema = z.object({
+  securityId: z.string().min(1),
+  issuerCik: CikSchema.nullable().optional(),
+  transDate: IsoDateSchema,
+  transCode: z.enum(['P', 'S']),
+  pricePerShare: z.number().positive(),
+});
+export type Form13fForm4PriceAnchorInput = z.infer<typeof Form13fForm4PriceAnchorInputSchema>;
+
+export const Form13fBundleInputSchema = z.object({
+  schemaVersion: z.string().min(1).optional(),
+  filings: z.array(Form13fFilingRawInputSchema),
+  securityMappings: z.array(Form13fSecurityMappingInputSchema).optional(),
+  splitEvents: z.array(Form13fSplitEventInputSchema).optional(),
+  form4PriceAnchors: z.array(Form13fForm4PriceAnchorInputSchema).optional(),
+});
+export type Form13fBundleInput = z.infer<typeof Form13fBundleInputSchema>;
+
+// --- Published / API responses (no raw CUSIPs).
+
+export const Form13fFilingAuditSchema = z.object({
+  accessionNumber: AccessionSchema,
+  formType: Form13fFormTypeSchema,
+  reportType: Form13fReportTypeSchema,
+  amendmentNo: NonNegativeIntSchema.nullable(),
+  amendmentType: Form13fAmendmentTypeSchema.nullable(),
+  isConfidentialOmitted: Form13fConfidentialOmittedSchema.nullable(),
+  edgarAcceptanceTime: IsoDateTimeSchema,
+  timestampPrecision: Form13fTimestampPrecisionSchema,
+  unitStatus: Form13fUnitStatusSchema,
+  unitMultiplier: z.number().positive().nullable(),
+  denominatorStatus: Form13fDenominatorStatusSchema,
+  tableEntryTotal: NonNegativeIntSchema.nullable(),
+  tableValueTotal: z.number().nullable(),
+  rowCount: NonNegativeIntSchema,
+  contributing: z.boolean(),
+  sourceUrl: z.url(),
+});
+export type Form13fFilingAudit = z.infer<typeof Form13fFilingAuditSchema>;
+
+export const Form13fManagerSummarySchema = z.object({
+  managerCik: CikSchema,
+  managerName: z.string().min(1),
+  periodOfReport: IsoDateSchema,
+  quarterLabel: Form13fQuarterLabelSchema,
+  status: Form13fPortfolioStatusSchema,
+  coverageStatus: Form13fCoverageStatusSchema,
+  sequenceStatus: Form13fSequenceStatusSchema,
+  reportedNonOptionShareValue: NonNegativeNumberSchema.nullable(),
+  positionCountN: NonNegativeIntSchema.nullable(),
+  mappedPositionCount: NonNegativeIntSchema,
+  unmappedWeightPct: PercentSchema.nullable(),
+  latestAcceptanceTime: IsoDateTimeSchema,
+  latestSourceUrl: z.url(),
+  priorQuarterLabel: Form13fQuarterLabelSchema.nullable(),
+  priorStatus: Form13fPortfolioStatusSchema.nullable(),
+  withheldReason: z.string().nullable(),
+});
+export type Form13fManagerSummary = z.infer<typeof Form13fManagerSummarySchema>;
+
+export const Form13fPositionSchema = z.object({
+  positionKey: z.string().min(1),
+  securityId: z.string().min(1),
+  mapped: z.boolean(),
+  issuerCik: CikSchema.nullable(),
+  ticker: z.string().min(1).nullable(),
+  issuerName: z.string().min(1),
+  securityType: Form13fSecurityTypeSchema,
+  shares: NonNegativeNumberSchema.nullable(),
+  normalizedValueUsd: NonNegativeNumberSchema.nullable(),
+  weightPct: PercentSchema.nullable(),
+  pinnedDenominatorUsd: NonNegativeNumberSchema.nullable(),
+  pinnedPositionCountN: NonNegativeIntSchema.nullable(),
+  convictionScoreRaw: z.number().nullable(),
+  convictionRank: z.number().int().positive().nullable(),
+  deltaStatus: Form13fDeltaStatusSchema,
+  shareDeltaPct: z.number().nullable(),
+  weightDeltaBps: z.number().nullable(),
+  splitFactorApplied: z.number().positive().nullable(),
+  comparisonPriorQuarter: Form13fQuarterLabelSchema.nullable(),
+  latestSourceUrl: z.url(),
+});
+export type Form13fPosition = z.infer<typeof Form13fPositionSchema>;
+
+export const Form13fSharedHoldingSchema = z.object({
+  securityId: z.string().min(1),
+  issuerCik: CikSchema.nullable(),
+  ticker: z.string().min(1).nullable(),
+  issuerName: z.string().min(1),
+  securityType: Form13fSecurityTypeSchema,
+  managerAWeightPct: PercentSchema,
+  managerBWeightPct: PercentSchema,
+  minWeightPct: PercentSchema,
+  managerAConvictionScore: z.number(),
+  managerBConvictionScore: z.number(),
+  managerADeltaStatus: Form13fDeltaStatusSchema,
+  managerAShareDeltaPct: z.number().nullable(),
+  managerAWeightDeltaBps: z.number().nullable(),
+  managerBDeltaStatus: Form13fDeltaStatusSchema,
+  managerBShareDeltaPct: z.number().nullable(),
+  managerBWeightDeltaBps: z.number().nullable(),
+});
+export type Form13fSharedHolding = z.infer<typeof Form13fSharedHoldingSchema>;
+
+export const Form13fOverlapEdgeSummarySchema = z.object({
+  edgeId: z.string().min(1),
+  periodOfReport: IsoDateSchema,
+  quarterLabel: Form13fQuarterLabelSchema,
+  managerACik: CikSchema,
+  managerAName: z.string().min(1),
+  managerBCik: CikSchema,
+  managerBName: z.string().min(1),
+  overlapPct: PercentSchema,
+  sharedHoldingCount: NonNegativeIntSchema,
+  sharedHoldings: z.array(Form13fSharedHoldingSchema),
+  managerADenominatorUsd: NonNegativeNumberSchema,
+  managerBDenominatorUsd: NonNegativeNumberSchema,
+  managerAPositionCountN: NonNegativeIntSchema,
+  managerBPositionCountN: NonNegativeIntSchema,
+  managerASourceUrl: z.url(),
+  managerBSourceUrl: z.url(),
+});
+export type Form13fOverlapEdgeSummary = z.infer<typeof Form13fOverlapEdgeSummarySchema>;
+
+export const OverlapListDataSchema = z.object({
+  quarter: Form13fQuarterLabelSchema.nullable(),
+  availableQuarters: z.array(Form13fQuarterLabelSchema),
+  commonStockOnly: z.boolean(),
+  summary: z.object({
+    verifiedManagers: NonNegativeIntSchema,
+    withheldManagers: NonNegativeIntSchema,
+    overlapPairs: NonNegativeIntSchema,
+    maxOverlapPct: PercentSchema.nullable(),
+    uniqueSharedSecurities: NonNegativeIntSchema,
+  }),
+  edges: z.array(Form13fOverlapEdgeSummarySchema),
+  managers: z.array(Form13fManagerSummarySchema),
+});
+export type OverlapListData = z.infer<typeof OverlapListDataSchema>;
+
+export const OverlapEdgeDetailSchema = z.object({
+  edge: Form13fOverlapEdgeSummarySchema,
+  managerA: Form13fManagerSummarySchema,
+  managerB: Form13fManagerSummarySchema,
+  managerAFilings: z.array(Form13fFilingAuditSchema),
+  managerBFilings: z.array(Form13fFilingAuditSchema),
+  comparisonPriorQuarter: Form13fQuarterLabelSchema.nullable(),
+});
+export type OverlapEdgeDetail = z.infer<typeof OverlapEdgeDetailSchema>;
+
+export const ManagerHoldingsDetailSchema = z.object({
+  manager: Form13fManagerSummarySchema,
+  commonStockOnly: z.boolean(),
+  positions: z.array(Form13fPositionSchema),
+  filings: z.array(Form13fFilingAuditSchema),
+});
+export type ManagerHoldingsDetail = z.infer<typeof ManagerHoldingsDetailSchema>;
+
+export const TickerPivot13fHolderSchema = z.object({
+  managerCik: CikSchema,
+  managerName: z.string().min(1),
+  periodOfReport: IsoDateSchema,
+  quarterLabel: Form13fQuarterLabelSchema,
+  status: Form13fPortfolioStatusSchema,
+  weightPct: PercentSchema.nullable(),
+  convictionScoreRaw: z.number().nullable(),
+  deltaStatus: Form13fDeltaStatusSchema,
+  shareDeltaPct: z.number().nullable(),
+  weightDeltaBps: z.number().nullable(),
+  comparisonPriorQuarter: Form13fQuarterLabelSchema.nullable(),
+  latestSourceUrl: z.url(),
+});
+export type TickerPivot13fHolder = z.infer<typeof TickerPivot13fHolderSchema>;
+
+export const TickerPivotDataSchema = z.object({
+  issuerCik: CikSchema,
+  issuerName: z.string().min(1).nullable(),
+  ticker: z.string().min(1).nullable(),
+  f13Holders: z.array(TickerPivot13fHolderSchema),
+  form4Clusters: z.array(Form4ClusterSummarySchema),
+  campaigns13d: z.array(CampaignSummarySchema),
+});
+export type TickerPivotData = z.infer<typeof TickerPivotDataSchema>;
+
+export const OverlapQueryOptionsSchema = z.object({
+  releaseId: z.string().min(1).optional(),
+  quarter: Form13fQuarterLabelSchema.optional(),
+  commonStockOnly: QueryBooleanSchema.optional(),
+  q: z.string().optional(),
+  issuer: CikSchema.optional(),
+});
+export type OverlapQueryOptions = z.infer<typeof OverlapQueryOptionsSchema>;
+
+export const OverlapEdgeDetailQueryOptionsSchema = z.object({
+  releaseId: z.string().min(1).optional(),
+  commonStockOnly: QueryBooleanSchema.optional(),
+});
+export type OverlapEdgeDetailQueryOptions = z.infer<typeof OverlapEdgeDetailQueryOptionsSchema>;
+
+export const ManagerHoldingsQueryOptionsSchema = z.object({
+  releaseId: z.string().min(1).optional(),
+  quarter: Form13fQuarterLabelSchema.optional(),
+  commonStockOnly: QueryBooleanSchema.optional(),
+});
+export type ManagerHoldingsQueryOptions = z.infer<typeof ManagerHoldingsQueryOptionsSchema>;
+
+export const TickerPivotQueryOptionsSchema = z.object({
+  releaseId: z.string().min(1).optional(),
+  quarter: Form13fQuarterLabelSchema.optional(),
+});
+export type TickerPivotQueryOptions = z.infer<typeof TickerPivotQueryOptionsSchema>;
+
+/** HTTP 404 body: the overlap edge is not present in the selected release. */
+export const OverlapNotFoundResponseSchema = z.object({
+  error: z.literal('overlap_edge_not_found'),
+  edgeId: z.string().min(1),
+  message: z.string(),
+});
+export type OverlapNotFoundResponse = z.infer<typeof OverlapNotFoundResponseSchema>;
+
+/** HTTP 404 body: the 13F manager CIK is not present in the selected release. */
+export const ManagerNotFoundResponseSchema = z.object({
+  error: z.literal('manager_not_found'),
+  managerCik: z.string().min(1),
+  message: z.string(),
+});
+export type ManagerNotFoundResponse = z.infer<typeof ManagerNotFoundResponseSchema>;
+
+/** HTTP 404 body: the issuer CIK has no 13F, Form 4 or 13D evidence in the selected release. */
+export const TickerNotFoundResponseSchema = z.object({
+  error: z.literal('ticker_not_found'),
+  issuerCik: z.string().min(1),
+  message: z.string(),
+});
+export type TickerNotFoundResponse = z.infer<typeof TickerNotFoundResponseSchema>;
 
 // ---------------------------------------------------------------------------
 // Snapshot reader (implemented by the server's SnapshotManager, consumed by createApp)
@@ -764,6 +1226,20 @@ export interface SnapshotReaderInterface {
     clusterId: string,
     options?: ClusterDetailQueryOptions,
   ): Promise<ApiEnvelope<Form4ClusterDetail> | null>;
+  /** Lists 13F manager overlap edges for one quarter; same release selection and errors as `getOverview`. */
+  getOverlap(options?: OverlapQueryOptions): Promise<ApiEnvelope<OverlapListData>>;
+  /** One overlap edge with both managers' filing audits, or null when `edgeId` is not in the release. */
+  getOverlapEdgeDetail(
+    edgeId: string,
+    options?: OverlapEdgeDetailQueryOptions,
+  ): Promise<ApiEnvelope<OverlapEdgeDetail> | null>;
+  /** One manager's 13F positions and filing audits, or null when `managerCik` is not in the release. */
+  getManagerHoldings(
+    managerCik: string,
+    options?: ManagerHoldingsQueryOptions,
+  ): Promise<ApiEnvelope<ManagerHoldingsDetail> | null>;
+  /** 13F holders, Form 4 clusters and 13D campaigns for one issuer, or null when none exist. */
+  getTickerPivot(issuerCik: string, options?: TickerPivotQueryOptions): Promise<ApiEnvelope<TickerPivotData> | null>;
   close(): Promise<void>;
 }
 

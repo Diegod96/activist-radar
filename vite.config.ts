@@ -13,5 +13,18 @@ export default defineConfig({
   build: {
     outDir: 'dist/web',
     emptyOutDir: true,
+    rolldownOptions: {
+      output: {
+        // Stable vendor chunks keep every bundle under the 500 kB warning; Cytoscape stays out of the
+        // initial load because only the lazy overlap graph imports it.
+        codeSplitting: {
+          groups: [
+            { name: 'cytoscape', test: /[\\/]node_modules[\\/].*cytoscape/ },
+            { name: 'react-vendor', test: /[\\/]node_modules[\\/].*(?:react|react-dom|scheduler)[\\/]/ },
+            { name: 'tanstack', test: /[\\/]node_modules[\\/].*@tanstack[\\/]/ },
+          ],
+        },
+      },
+    },
   },
 });

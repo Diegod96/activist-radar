@@ -17,6 +17,7 @@ import { z } from 'zod';
 import {
   CampaignExtractionSidecarSchema,
   CurrentReleasePointerSchema,
+  Form13fBundleInputSchema,
   Form4FilingInputSchema,
   EvidenceStatusSchema,
   ExhibitBlockSchema,
@@ -30,6 +31,14 @@ import {
   type CampaignExtractionSidecar,
   type CurrentReleasePointer,
   type ExhibitParseQuality,
+  type Form13fBundleInput,
+  type Form13fFilingRawInput,
+  type Form13fForm4PriceAnchorInput,
+  type Form13fManagerSummary,
+  type Form13fOverlapEdgeSummary,
+  type Form13fSecurityMappingInput,
+  type Form13fSplitEventInput,
+  type Form4AttributedTrade,
   type Form4ClusterDetail,
   type Form4FilingInput,
   type Form4WithheldReason,
@@ -42,9 +51,11 @@ import { canonicalJson, sha256Buffer, sha256File } from '../shared/hash.ts';
 import { reconstructCampaignAndCacheKey, type ReconstructCampaignInput } from '../ingest/13d/state-machine.ts';
 import { CLUSTER_WINDOWS, buildForm4Clusters, type Form4ClusterBuild } from '../ingest/form4/clusters.ts';
 import { tryParsePinnedAiProfile } from '../shared/ai-profile.ts';
+import { managerQuarterKey, run13fPipeline, type Computed13fCohort } from '../ingest/13f/index.ts';
+import { parseCompanyTickersJson, type CompanyTickerEntry } from '../ingest/13f/bulk-tsv-parser.ts';
 import { acquireBuildLock } from './lock.ts';
 
-export const SCHEMA_VERSION = 'phase3.0';
+export const SCHEMA_VERSION = 'phase4.0';
 export const RELEASES_DIR_NAME = 'releases';
 export const CURRENT_POINTER_FILE = 'current.json';
 export const RELEASE_DB_FILE = 'radar.duckdb';
@@ -57,6 +68,7 @@ const RELEASE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const INIT_SQL_URL = new URL('../../sql/00_staging/01_init.sql', import.meta.url);
 const CAMPAIGNS_SQL_URL = new URL('../../sql/10_13d/01_campaigns.sql', import.meta.url);
 const FORM4_SQL_URL = new URL('../../sql/20_form4/01_clusters.sql', import.meta.url);
+const FORM13F_SQL_URL = new URL('../../sql/30_13f/01_overlap.sql', import.meta.url);
 
 /** Input roots scanned under the data directory, in manifest order. */
 const INPUT_ROOTS: ReadonlyArray<{ dir: string; kind: ManifestInputKind }> = [
@@ -177,7 +189,11 @@ export async function buildRelease(options: BuildReleaseOptions): Promise<Releas
       : await scanInputs(dataDir, options.activeAiProfile ?? null);
     const campaigns = deriveCampaigns(selection);
     const form4 = buildForm4Clusters(mergeForm4Filings(selection));
-    const items = deriveOverviewItems(selection, campaigns, form4);
+    const companyTickers = mergeCompanyTickers(selection.inputs, selection.contents);
+    const form13f = run13fPipeline(mergeForm13fBundles(selection.inputs, selection.contents, form4.trades), {
+      companyTickers,
+    }).cohort;
+    const items = deriveOverviewItems(selection, campaigns, form4, form13f);
 
     const releaseId = options.releaseId ?? defaultReleaseId(builtAt, selection);
     await reserveReleaseId(releasesDir, releaseId);
@@ -195,6 +211,7 @@ export async function buildRelease(options: BuildReleaseOptions): Promise<Releas
         items,
         campaigns,
         form4,
+        form13f,
       });
       manifest = ReleaseManifestSchema.parse({
         releaseId,
@@ -262,9 +279,35 @@ export function isForm4Input(input: Pick<ManifestInput, 'path' | 'kind'>): boole
   );
 }
 
+/** SEC `company_tickers[-<sha256>].json` snapshots parsed (and replay-verified) for 13F resolution. */
+export function isCompanyTickersInput(input: Pick<ManifestInput, 'path' | 'kind'>): boolean {
+  return (
+    input.kind === 'raw' &&
+    input.path.endsWith('.json') &&
+    /^company_tickers(?:-[0-9a-f]{64})?\.json$/.test(basename(input.path))
+  );
+}
+
+/**
+ * Raw Form 13F bundles (`raw/13f/*.json` excluding `submissions/` & `company_tickers*.json`,
+ * or `raw/form13f*.json` / `raw/phase4-13f*.json`) parsed (and replay-verified) by the build.
+ */
+export function isForm13fInput(input: Pick<ManifestInput, 'path' | 'kind'>): boolean {
+  if (input.kind !== 'raw' || !input.path.endsWith('.json')) return false;
+  if (input.path.startsWith('raw/13f/submissions/') || isCompanyTickersInput(input)) return false;
+  return input.path.startsWith('raw/13f/') || /^(form13f|phase4-13f).*\.json$/.test(basename(input.path));
+}
+
 /** Inputs whose bytes the build parses (not just inventories). */
 function isParsedInput(input: Pick<ManifestInput, 'path' | 'kind'>): boolean {
-  return input.kind === 'extraction' || isOverviewItemsInput(input) || isCampaign13dInput(input) || isForm4Input(input);
+  return (
+    input.kind === 'extraction' ||
+    isOverviewItemsInput(input) ||
+    isCampaign13dInput(input) ||
+    isForm4Input(input) ||
+    isForm13fInput(input) ||
+    isCompanyTickersInput(input)
+  );
 }
 
 function comparePaths(a: string, b: string): number {
@@ -334,7 +377,13 @@ async function scanInputs(dataDir: string, activeAiProfile: string | null): Prom
     const absPath = join(dataDir, ...candidate.path.split('/'));
     if (candidate.kind === 'extraction') {
       if (activeAiProfile !== null) extractionCandidates.push(candidate);
-    } else if (isOverviewItemsInput(candidate) || isCampaign13dInput(candidate) || isForm4Input(candidate)) {
+    } else if (
+      isOverviewItemsInput(candidate) ||
+      isCampaign13dInput(candidate) ||
+      isForm4Input(candidate) ||
+      isForm13fInput(candidate) ||
+      isCompanyTickersInput(candidate)
+    ) {
       const data = await readFile(absPath);
       contents.set(candidate.path, data);
       scanned.set(candidate.path, { ...candidate, sha256: sha256Buffer(data), bytes: data.length });
@@ -538,6 +587,114 @@ function mergeForm4Filings(selection: InputSelection): Form4FilingInput[] {
   return [...byAccession.values()].sort((a, b) => comparePaths(a.accession, b.accession));
 }
 
+/** Stable identity of a price anchor (bundle copies of the same anchor collapse to one). */
+function anchorKey(anchor: Form13fForm4PriceAnchorInput): string {
+  return canonicalJson({
+    securityId: anchor.securityId,
+    issuerCik: anchor.issuerCik ?? null,
+    transDate: anchor.transDate,
+    transCode: anchor.transCode,
+    pricePerShare: anchor.pricePerShare,
+  });
+}
+
+/** Merges any SEC `company_tickers*.json` snapshots in path order for 13F security resolution. */
+function mergeCompanyTickers(
+  inputs: ReadonlyArray<ManifestInput>,
+  contents: ReadonlyMap<string, Buffer>,
+): CompanyTickerEntry[] {
+  const byKey = new Map<string, CompanyTickerEntry>();
+  for (const input of inputs) {
+    if (!isCompanyTickersInput(input)) continue;
+    const data = contents.get(input.path);
+    if (!data) throw new Error(`Build input ${input.path} was not loaded`);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(data.toString('utf8'));
+    } catch (error) {
+      throw new Error(`Invalid JSON in ${input.path}: ${(error as Error).message}`);
+    }
+    for (const entry of parseCompanyTickersJson(parsed)) {
+      byKey.set(`${entry.cik}|${entry.ticker}`, entry);
+    }
+  }
+  return [...byKey.keys()].sort(comparePaths).map((k) => byKey.get(k)!);
+}
+
+/**
+ * Unions every raw 13F bundle (path order) into one deterministic `Form13fBundleInput`:
+ * filings by `accessionNumber` (later bundle wins), security mappings by
+ * `(cusip|cusipHash, securityId, source, effectiveDate)`, split events by
+ * `(securityId, fromQuarter, toQuarter)` and price anchors preserving distinct same-day/same-price
+ * observations within a bundle while deduplicating identical bundle copies. Open-market `P`/`S`
+ * trades from this release's Form 4 filings (not superseded, positive price) are added as
+ * extra anchors when their issuer maps to exactly one common-stock `securityId`.
+ */
+export function mergeForm13fBundles(
+  inputs: ReadonlyArray<ManifestInput>,
+  contents: ReadonlyMap<string, Buffer>,
+  form4AttributedTrades: ReadonlyArray<Form4AttributedTrade> = [],
+): Form13fBundleInput {
+  const filings = new Map<string, Form13fFilingRawInput>();
+  const mappings = new Map<string, Form13fSecurityMappingInput>();
+  const splits = new Map<string, Form13fSplitEventInput>();
+  const anchors = new Map<string, Form13fForm4PriceAnchorInput>();
+  for (const input of inputs) {
+    if (!isForm13fInput(input)) continue;
+    const data = contents.get(input.path);
+    if (!data) throw new Error(`Build input ${input.path} was not loaded`);
+    const bundle = parseJsonInput(input.path, data, Form13fBundleInputSchema);
+    for (const filing of bundle.filings) filings.set(filing.accessionNumber, filing);
+    for (const m of bundle.securityMappings ?? []) {
+      mappings.set(canonicalJson([m.cusip ?? null, m.cusipHash ?? null, m.securityId, m.source, m.effectiveDate]), m);
+    }
+    for (const e of bundle.splitEvents ?? []) splits.set(`${e.securityId}|${e.fromQuarter}|${e.toQuarter}`, e);
+    const seenInBundle = new Map<string, number>();
+    for (const a of bundle.form4PriceAnchors ?? []) {
+      const base = anchorKey(a);
+      const count = seenInBundle.get(base) ?? 0;
+      seenInBundle.set(base, count + 1);
+      anchors.set(`${base}#${count}`, a);
+    }
+  }
+
+  if (filings.size > 0 && form4AttributedTrades.length > 0) {
+    const commonByIssuer = new Map<string, Set<string>>();
+    for (const m of mappings.values()) {
+      if (!m.issuerCik || m.securityType !== 'common_stock') continue;
+      const set = commonByIssuer.get(m.issuerCik) ?? new Set<string>();
+      set.add(m.securityId);
+      commonByIssuer.set(m.issuerCik, set);
+    }
+    const harvested = [...form4AttributedTrades].sort((a, b) => comparePaths(a.tradeId, b.tradeId));
+    for (const t of harvested) {
+      if ((t.transCode !== 'P' && t.transCode !== 'S') || t.supersededByAccession !== null) continue;
+      if (t.pricePerShare === null || !(t.pricePerShare > 0)) continue;
+      const ids = commonByIssuer.get(t.issuerCik);
+      if (!ids || ids.size !== 1) continue;
+      const anchor: Form13fForm4PriceAnchorInput = {
+        securityId: [...ids][0]!,
+        issuerCik: t.issuerCik,
+        transDate: t.transDate,
+        transCode: t.transCode,
+        pricePerShare: t.pricePerShare,
+      };
+      const key = anchorKey(anchor);
+      // A bundle anchor with identical content already represents this trade.
+      if (!anchors.has(`${key}#0`)) anchors.set(`form4:${t.tradeId}`, anchor);
+    }
+  }
+
+  const sortedValues = <T>(map: Map<string, T>) => [...map.keys()].sort(comparePaths).map((key) => map.get(key)!);
+  return Form13fBundleInputSchema.parse({
+    schemaVersion: '1',
+    filings: sortedValues(filings),
+    securityMappings: sortedValues(mappings),
+    splitEvents: sortedValues(splits),
+    form4PriceAnchors: sortedValues(anchors),
+  });
+}
+
 /**
  * Replays every campaign through the deterministic amendment state machine (no LLM, no
  * network) and joins the active profile's extraction sidecar, if the selection holds one, by
@@ -701,10 +858,74 @@ export function form4ClusterOverviewItem(detail: Form4ClusterDetail): OverviewIt
   });
 }
 
+function shortManagerName(name: string): string {
+  return name.replace(/,?\s+(L\.?P\.?|LLC|Inc\.?|Ltd\.?|Management|Investment|Capital|Value|Co\.?)\b.*$/i, '').trim() || name;
+}
+
+function pct1(x: number): string {
+  return `${(Math.round(x * 10) / 10).toFixed(1)}%`;
+}
+
+/**
+ * The 13F rows a release contributes to `/`: one per verified overlap edge and one per withheld
+ * manager in the latest quarter. An edge row is filed under its largest shared holding's issuer.
+ */
+export function form13fOverviewItems(cohort: Computed13fCohort): OverviewItem[] {
+  const quarters = [...new Set(cohort.managers.map((m) => m.quarterLabel))].sort(comparePaths);
+  const latest = quarters[quarters.length - 1];
+  if (latest === undefined) return [];
+  const managersByCik = new Map<string, Form13fManagerSummary>(
+    cohort.managers.filter((m) => m.quarterLabel === latest).map((m) => [m.managerCik, m]),
+  );
+  const filedDate = (...ciks: string[]) =>
+    ciks
+      .map((cik) => managersByCik.get(cik)?.latestAcceptanceTime.slice(0, 10) ?? '')
+      .sort(comparePaths)
+      .at(-1)!;
+
+  const items: OverviewItem[] = [];
+  for (const edge of cohort.edgesAll.filter((e: Form13fOverlapEdgeSummary) => e.quarterLabel === latest)) {
+    const top = edge.sharedHoldings[0]!;
+    items.push(
+      OverviewItemSchema.parse({
+        id: `13f:edge:${edge.edgeId}`,
+        issuerCik: top.issuerCik ?? edge.managerACik,
+        ticker: top.ticker,
+        issuerName: top.issuerName,
+        pillar: '13f',
+        headline: `${shortManagerName(edge.managerAName)} and ${shortManagerName(edge.managerBName)} overlap ${pct1(edge.overlapPct)} across ${edge.sharedHoldingCount} shared holding${edge.sharedHoldingCount === 1 ? '' : 's'} (${latest} 13F)`,
+        filedAt: filedDate(edge.managerACik, edge.managerBCik),
+        status: 'verified',
+        withheldReason: null,
+        edgarUrl: edge.managerASourceUrl,
+      }),
+    );
+  }
+  for (const m of managersByCik.values()) {
+    if (m.status === 'verified') continue;
+    items.push(
+      OverviewItemSchema.parse({
+        id: `13f:manager:${m.managerCik}:${m.quarterLabel}`,
+        issuerCik: m.managerCik,
+        ticker: null,
+        issuerName: m.managerName,
+        pillar: '13f',
+        headline: `${m.managerName} ${m.quarterLabel} 13F portfolio withheld from overlap`,
+        filedAt: filedDate(m.managerCik),
+        status: 'withheld',
+        withheldReason: m.withheldReason,
+        edgarUrl: m.latestSourceUrl,
+      }),
+    );
+  }
+  return items;
+}
+
 function deriveOverviewItems(
   selection: InputSelection,
   campaigns: ReadonlyArray<CampaignDetail>,
   form4: Form4ClusterBuild,
+  form13f: Computed13fCohort,
 ): OverviewItem[] {
   const byId = new Map<string, OverviewItem>();
   // Inputs are path-sorted, so a later file deterministically overrides an earlier one.
@@ -722,6 +943,10 @@ function deriveOverviewItems(
   // The default 14d Form 4 clusters surface the same way.
   for (const detail of form4.clustersByWindow['14d']) {
     const item = form4ClusterOverviewItem(detail);
+    if (!byId.has(item.id)) byId.set(item.id, item);
+  }
+  // Latest-quarter 13F overlap edges and withheld managers surface the same way.
+  for (const item of form13fOverviewItems(form13f)) {
     if (!byId.has(item.id)) byId.set(item.id, item);
   }
   for (const input of selection.inputs) {
@@ -756,6 +981,7 @@ interface ReleaseDbContent {
   items: OverviewItem[];
   campaigns: CampaignDetail[];
   form4: Form4ClusterBuild;
+  form13f: Computed13fCohort;
 }
 
 async function insertRow(conn: DuckDBConnection, table: string, values: Array<string | number | boolean | null>): Promise<void> {
@@ -1000,10 +1226,112 @@ async function insertForm4(conn: DuckDBConnection, form4: Form4ClusterBuild): Pr
   }
 }
 
+async function insertForm13f(conn: DuckDBConnection, cohort: Computed13fCohort): Promise<void> {
+  for (const m of cohort.managers) {
+    const key = managerQuarterKey(m.managerCik, m.quarterLabel);
+    await insertRow(conn, 'form13f_managers', [
+      m.managerCik,
+      m.quarterLabel,
+      m.managerName,
+      m.periodOfReport,
+      m.status,
+      m.coverageStatus,
+      m.sequenceStatus,
+      m.reportedNonOptionShareValue,
+      m.positionCountN,
+      m.mappedPositionCount,
+      m.unmappedWeightPct,
+      m.latestAcceptanceTime,
+      m.latestSourceUrl,
+      m.priorQuarterLabel,
+      m.priorStatus,
+      m.withheldReason,
+    ]);
+    for (const [filingOrder, f] of (cohort.filingsByManagerQuarter.get(key) ?? []).entries()) {
+      await insertRow(conn, 'form13f_filings', [
+        m.managerCik,
+        m.quarterLabel,
+        f.accessionNumber,
+        filingOrder,
+        f.formType,
+        f.reportType,
+        f.amendmentNo,
+        f.amendmentType,
+        f.isConfidentialOmitted,
+        f.edgarAcceptanceTime,
+        f.timestampPrecision,
+        f.unitStatus,
+        f.unitMultiplier,
+        f.denominatorStatus,
+        f.tableEntryTotal,
+        f.tableValueTotal,
+        f.rowCount,
+        f.contributing,
+        f.sourceUrl,
+      ]);
+    }
+    for (const [positionOrder, p] of (cohort.positionsByManagerQuarter.get(key) ?? []).entries()) {
+      await insertRow(conn, 'form13f_positions', [
+        m.managerCik,
+        m.quarterLabel,
+        p.positionKey,
+        positionOrder,
+        p.securityId,
+        p.mapped,
+        p.issuerCik,
+        p.ticker,
+        p.issuerName,
+        p.securityType,
+        p.shares,
+        p.normalizedValueUsd,
+        p.weightPct,
+        p.pinnedDenominatorUsd,
+        p.pinnedPositionCountN,
+        p.convictionScoreRaw,
+        p.convictionRank,
+        p.deltaStatus,
+        p.shareDeltaPct,
+        p.weightDeltaBps,
+        p.splitFactorApplied,
+        p.comparisonPriorQuarter,
+        p.latestSourceUrl,
+      ]);
+    }
+  }
+  for (const [commonStockOnly, edges] of [
+    [false, cohort.edgesAll],
+    [true, cohort.edgesCommonStock],
+  ] as const) {
+    for (const [edgeOrder, e] of edges.entries()) {
+      await insertRow(conn, 'form13f_overlap_edges', [
+        e.edgeId,
+        commonStockOnly,
+        edgeOrder,
+        e.periodOfReport,
+        e.quarterLabel,
+        e.managerACik,
+        e.managerAName,
+        e.managerBCik,
+        e.managerBName,
+        e.overlapPct,
+        e.sharedHoldingCount,
+        JSON.stringify(e.sharedHoldings),
+        e.managerADenominatorUsd,
+        e.managerBDenominatorUsd,
+        e.managerAPositionCountN,
+        e.managerBPositionCountN,
+        e.managerASourceUrl,
+        e.managerBSourceUrl,
+      ]);
+    }
+  }
+}
+
 async function writeReleaseDatabase(dbPath: string, content: ReleaseDbContent): Promise<ReleaseManifest['stats']> {
   const initSql = await readFile(fileURLToPath(INIT_SQL_URL), 'utf8');
   const campaignsSql = await readFile(fileURLToPath(CAMPAIGNS_SQL_URL), 'utf8');
   const form4Sql = await readFile(fileURLToPath(FORM4_SQL_URL), 'utf8');
+  const form13fSql = await readFile(fileURLToPath(FORM13F_SQL_URL), 'utf8');
   const instance = await DuckDBInstance.create(dbPath);
   let stats: ReleaseManifest['stats'];
   try {
@@ -1012,9 +1340,11 @@ async function writeReleaseDatabase(dbPath: string, content: ReleaseDbContent): 
       await conn.run(initSql);
       await conn.run(campaignsSql);
       await conn.run(form4Sql);
+      await conn.run(form13fSql);
       await conn.run('BEGIN TRANSACTION');
       for (const detail of content.campaigns) await insertCampaign(conn, detail);
       await insertForm4(conn, content.form4);
+      await insertForm13f(conn, content.form13f);
       for (const item of content.items) {
         await conn.run('INSERT INTO overview_items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [
           item.id,

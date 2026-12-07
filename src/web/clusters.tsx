@@ -52,6 +52,7 @@ import {
   formatUsd,
   shortReleaseId,
 } from './format.ts';
+import { PivotIssuerButton, TickerPivotBar } from './pivot-bar.tsx';
 import { usePinnedRelease, type WorkspaceSearch } from './state.ts';
 
 const rootApi = getRouteApi('__root__');
@@ -194,6 +195,7 @@ export function ClustersWorkspace(): ReactElement {
     q: search.q,
     title: search.title,
     status: search.status,
+    issuer: search.issuer,
   };
   const clusters = useQuery({
     queryKey: ['clusters', params],
@@ -256,6 +258,16 @@ export function ClustersWorkspace(): ReactElement {
             open-market executions verified in filing footnotes are badged separately.
           </p>
         </section>
+
+        {search.issuer && (
+          <TickerPivotBar
+            issuerCik={search.issuer}
+            activePillar="form4"
+            releaseId={urlReleaseId ?? capturedReleaseId ?? undefined}
+            returnTo={search.returnTo}
+            onClear={() => setSearch({ issuer: undefined, returnTo: undefined, cluster: undefined })}
+          />
+        )}
 
         {conflict && (
           <div className="banner banner--warning" role="alert" data-testid="banner-release-expired">
@@ -347,6 +359,14 @@ export function ClustersWorkspace(): ReactElement {
               />
             ) : hasFilters ? (
               <NoMatches search={search} onReset={resetFilters} />
+            ) : search.issuer ? (
+              <div className="empty-card" data-testid="empty-issuer">
+                <h2>No officer purchase clusters for this issuer</h2>
+                <p>
+                  This snapshot has no reported officer purchase clusters for this issuer within{' '}
+                  {CLUSTER_WINDOW_LABEL[activeWindow]}. Try a longer window or another pillar above.
+                </p>
+              </div>
             ) : (
               <div className="empty-card" data-testid="empty-no-clusters">
                 <h2>No officer purchase clusters in this window</h2>
@@ -502,7 +522,8 @@ function IssuerCell({ cluster }: { cluster: Form4ClusterSummary }) {
     <>
       <div className="issuer">{cluster.issuerName}</div>
       <div className="subtle mono">
-        {cluster.ticker ? `${cluster.ticker} · ` : ''}CIK {cluster.issuerCik}
+        {cluster.ticker ? `${cluster.ticker} · ` : ''}CIK {cluster.issuerCik}{' '}
+        <PivotIssuerButton pathname="/clusters" issuerCik={cluster.issuerCik} label={cluster.ticker ?? cluster.issuerName} />
       </div>
       {cluster.officerTitles.length > 0 && (
         <div className="officer-titles subtle" data-testid="cluster-officer-titles">

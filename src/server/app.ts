@@ -5,14 +5,20 @@
  */
 import { Hono } from 'hono';
 import { validator } from 'hono/validator';
+import { z } from 'zod';
 import {
   CampaignDetailQueryOptionsSchema,
   CampaignsQueryOptionsSchema,
   ClusterDetailQueryOptionsSchema,
   ClustersQueryOptionsSchema,
+  CikSchema,
+  ManagerHoldingsQueryOptionsSchema,
   NoReleasePublishedError,
+  OverlapEdgeDetailQueryOptionsSchema,
+  OverlapQueryOptionsSchema,
   OverviewQueryOptionsSchema,
   ReleaseEvictedError,
+  TickerPivotQueryOptionsSchema,
   type ApiEnvelope,
   type CampaignDetail,
   type CampaignNotFoundResponse,
@@ -20,11 +26,18 @@ import {
   type ClusterNotFoundResponse,
   type ClustersListData,
   type Form4ClusterDetail,
+  type ManagerHoldingsDetail,
+  type ManagerNotFoundResponse,
   type NoReleaseResponse,
+  type OverlapEdgeDetail,
+  type OverlapListData,
+  type OverlapNotFoundResponse,
   type OverviewData,
   type ReleaseConflictResponse,
   type ReleaseManifest,
   type SnapshotReaderInterface,
+  type TickerNotFoundResponse,
+  type TickerPivotData,
 } from '../shared/contracts.ts';
 
 export interface InvalidQueryResponse {
@@ -50,6 +63,17 @@ const NO_RELEASE_MESSAGE = 'No filing snapshot has been published yet. Run `pnpm
 function noRelease(message = NO_RELEASE_MESSAGE): NoReleaseResponse {
   return { error: 'no_release_published', message };
 }
+
+function invalidQuery(issues: z.core.$ZodIssue[]): InvalidQueryResponse {
+  return {
+    error: 'invalid_query',
+    message: 'One or more query parameters are invalid.',
+    issues: issues.map((issue) => ({ path: issue.path.join('.'), message: issue.message })),
+  };
+}
+
+const ManagerCikParamSchema = z.object({ managerCik: CikSchema });
+const IssuerCikParamSchema = z.object({ issuerCik: CikSchema });
 
 export function createApp(snapshotReader: SnapshotReaderInterface) {
   return new Hono()
@@ -243,6 +267,154 @@ export function createApp(snapshotReader: SnapshotReaderInterface) {
               error: 'cluster_not_found',
               clusterId,
               message: `Cluster ${clusterId} was not found in this snapshot.`,
+            };
+            return c.json(body, 404);
+          }
+          return c.json(envelope, 200);
+        } catch (err) {
+          if (err instanceof NoReleasePublishedError) return c.json(noRelease(err.message), 503);
+          if (err instanceof ReleaseEvictedError) {
+            const body: ReleaseConflictResponse = {
+              error: 'release_evicted',
+              requestedReleaseId: err.requestedReleaseId,
+              currentReleaseId: err.currentReleaseId,
+              message: err.message,
+            };
+            return c.json(body, 409);
+          }
+          throw err;
+        }
+      },
+    )
+    .get(
+      '/api/overlap',
+      validator('query', (value, c) => {
+        const parsed = OverlapQueryOptionsSchema.safeParse(value);
+        if (!parsed.success) return c.json(invalidQuery(parsed.error.issues), 400);
+        return parsed.data;
+      }),
+      async (c) => {
+        const query = c.req.valid('query');
+        try {
+          const envelope: ApiEnvelope<OverlapListData> = await snapshotReader.getOverlap(query);
+          return c.json(envelope, 200);
+        } catch (err) {
+          if (err instanceof NoReleasePublishedError) return c.json(noRelease(err.message), 503);
+          if (err instanceof ReleaseEvictedError) {
+            const body: ReleaseConflictResponse = {
+              error: 'release_evicted',
+              requestedReleaseId: err.requestedReleaseId,
+              currentReleaseId: err.currentReleaseId,
+              message: err.message,
+            };
+            return c.json(body, 409);
+          }
+          throw err;
+        }
+      },
+    )
+    .get(
+      '/api/overlap/edges/:edgeId',
+      validator('query', (value, c) => {
+        const parsed = OverlapEdgeDetailQueryOptionsSchema.safeParse(value);
+        if (!parsed.success) return c.json(invalidQuery(parsed.error.issues), 400);
+        return parsed.data;
+      }),
+      async (c) => {
+        const edgeId = c.req.param('edgeId');
+        const query = c.req.valid('query');
+        try {
+          const envelope: ApiEnvelope<OverlapEdgeDetail> | null = await snapshotReader.getOverlapEdgeDetail(edgeId, query);
+          if (!envelope) {
+            const body: OverlapNotFoundResponse = {
+              error: 'overlap_edge_not_found',
+              edgeId,
+              message: `Overlap edge ${edgeId} was not found in this snapshot.`,
+            };
+            return c.json(body, 404);
+          }
+          return c.json(envelope, 200);
+        } catch (err) {
+          if (err instanceof NoReleasePublishedError) return c.json(noRelease(err.message), 503);
+          if (err instanceof ReleaseEvictedError) {
+            const body: ReleaseConflictResponse = {
+              error: 'release_evicted',
+              requestedReleaseId: err.requestedReleaseId,
+              currentReleaseId: err.currentReleaseId,
+              message: err.message,
+            };
+            return c.json(body, 409);
+          }
+          throw err;
+        }
+      },
+    )
+    .get(
+      '/api/overlap/managers/:managerCik',
+      validator('param', (value, c) => {
+        const parsed = ManagerCikParamSchema.safeParse(value);
+        if (!parsed.success) return c.json(invalidQuery(parsed.error.issues), 400);
+        return parsed.data;
+      }),
+      validator('query', (value, c) => {
+        const parsed = ManagerHoldingsQueryOptionsSchema.safeParse(value);
+        if (!parsed.success) return c.json(invalidQuery(parsed.error.issues), 400);
+        return parsed.data;
+      }),
+      async (c) => {
+        const { managerCik } = c.req.valid('param');
+        const query = c.req.valid('query');
+        try {
+          const envelope: ApiEnvelope<ManagerHoldingsDetail> | null = await snapshotReader.getManagerHoldings(
+            managerCik,
+            query,
+          );
+          if (!envelope) {
+            const body: ManagerNotFoundResponse = {
+              error: 'manager_not_found',
+              managerCik,
+              message: `13F manager ${managerCik} was not found in this snapshot.`,
+            };
+            return c.json(body, 404);
+          }
+          return c.json(envelope, 200);
+        } catch (err) {
+          if (err instanceof NoReleasePublishedError) return c.json(noRelease(err.message), 503);
+          if (err instanceof ReleaseEvictedError) {
+            const body: ReleaseConflictResponse = {
+              error: 'release_evicted',
+              requestedReleaseId: err.requestedReleaseId,
+              currentReleaseId: err.currentReleaseId,
+              message: err.message,
+            };
+            return c.json(body, 409);
+          }
+          throw err;
+        }
+      },
+    )
+    .get(
+      '/api/tickers/:issuerCik/pivot',
+      validator('param', (value, c) => {
+        const parsed = IssuerCikParamSchema.safeParse(value);
+        if (!parsed.success) return c.json(invalidQuery(parsed.error.issues), 400);
+        return parsed.data;
+      }),
+      validator('query', (value, c) => {
+        const parsed = TickerPivotQueryOptionsSchema.safeParse(value);
+        if (!parsed.success) return c.json(invalidQuery(parsed.error.issues), 400);
+        return parsed.data;
+      }),
+      async (c) => {
+        const { issuerCik } = c.req.valid('param');
+        const query = c.req.valid('query');
+        try {
+          const envelope: ApiEnvelope<TickerPivotData> | null = await snapshotReader.getTickerPivot(issuerCik, query);
+          if (!envelope) {
+            const body: TickerNotFoundResponse = {
+              error: 'ticker_not_found',
+              issuerCik,
+              message: `Issuer ${issuerCik} has no 13F, Form 4 or 13D evidence in this snapshot.`,
             };
             return c.json(body, 404);
           }

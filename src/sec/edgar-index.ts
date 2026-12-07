@@ -16,6 +16,12 @@ export const SCHEDULE_13D_FORMS: ReadonlySet<string> = new Set(['SCHEDULE 13D', 
 /** Form 4 and its amendment, as written in `master.idx`. */
 export const FORM4_FORMS: ReadonlySet<string> = new Set(['4', '4/A']);
 
+/** Form 13F filing types, as written in `master.idx`. */
+export const FORM13F_FORMS: ReadonlySet<string> = new Set(['13F-HR', '13F-HR/A', '13F-NT', '13F-NT/A']);
+
+/** First day of the structured (XML-era, current Form 13F data set) window Phase 4 ingests. */
+export const FORM13F_POST_2023_CUTOFF = '2023-01-03';
+
 /** Form 4 gained the Rule 10b5-1(c) checkbox (`AFF10B5ONE`) for filings on or after this date. */
 export const AFF10B5ONE_MANDATE_DATE = '2023-04-01';
 
@@ -288,6 +294,44 @@ export function buildForm345BulkZipUrl(year: number, quarter: 1 | 2 | 3 | 4): st
   if (!Number.isInteger(year) || year < 2003) throw new Error(`Invalid Form 3/4/5 data set year: ${year}`);
   if (![1, 2, 3, 4].includes(quarter)) throw new Error(`Invalid quarter: ${quarter}`);
   return `https://www.sec.gov/files/structureddata/data/insider-transactions-data-sets/${year}q${quarter}_form345.zip`;
+}
+
+// ---------------------------------------------------------------------------
+// Form 13F discovery and snapshot inputs
+// ---------------------------------------------------------------------------
+
+/** EDGAR submissions JSON for one filer: `https://data.sec.gov/submissions/CIK##########.json`. */
+export function buildSubmissionsUrl(cik: string): string {
+  return `https://data.sec.gov/submissions/CIK${normalizeCik(cik)}.json`;
+}
+
+/** SEC's ticker → CIK map. */
+export function buildCompanyTickersUrl(): string {
+  return 'https://www.sec.gov/files/company_tickers.json';
+}
+
+/** SEC's quarterly Form 13F bulk data set ZIP (2023 onward only). */
+export function buildForm13fBulkZipUrl(year: number, quarter: 1 | 2 | 3 | 4): string {
+  if (!Number.isInteger(year) || year < 2023) throw new Error(`Invalid Form 13F data set year (must be >= 2023): ${year}`);
+  if (![1, 2, 3, 4].includes(quarter)) throw new Error(`Invalid quarter: ${quarter}`);
+  return `https://www.sec.gov/files/structureddata/data/form-13f-data-sets/${year}q${quarter}_form13f.zip`;
+}
+
+/**
+ * Fetches one `master.idx` and keeps 13F-HR / 13F-NT rows (and amendments) filed on or after
+ * `minDateFiled` (default `FORM13F_POST_2023_CUTOFF`). Pass `allowedCiks` to scope by manager CIK.
+ */
+export async function discover13fFromMasterIdx(
+  fetcher: SecFetcher,
+  url: string,
+  options?: Omit<MasterIdxOptions, 'forms' | 'formsOnly13d'>,
+): Promise<MasterIdxEntry[]> {
+  const response = await fetcher.fetch(url);
+  return parseMasterIdx(await response.text(), {
+    ...options,
+    forms: FORM13F_FORMS,
+    minDateFiled: options?.minDateFiled ?? FORM13F_POST_2023_CUTOFF,
+  });
 }
 
 // ---------------------------------------------------------------------------

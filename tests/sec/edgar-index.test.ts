@@ -6,6 +6,8 @@ import { SecFetcher } from '../../src/sec/fetcher.ts';
 import {
   AFF10B5ONE_MANDATE_DATE,
   EftsTruncatedResultError,
+  FORM13F_FORMS,
+  FORM13F_POST_2023_CUTOFF,
   FORM4_FORMS,
   SCHEDULE_13D_FORMS,
   XML_13D_MANDATE_DATE,
@@ -14,13 +16,17 @@ import {
   buildEfts13dSearchUrl,
   buildFilingDocumentUrl,
   buildFilingIndexUrl,
+  buildCompanyTickersUrl,
+  buildForm13fBulkZipUrl,
   buildForm345BulkZipUrl,
   buildQuarterlyMasterIdxUrl,
   buildSeedActivistMap,
+  buildSubmissionsUrl,
   cikNumericPath,
   compareFilingOrder,
   computeCampaignKey,
   discover13dFromMasterIdx,
+  discover13fFromMasterIdx,
   discoverForm4FromMasterIdx,
   normalizeCik,
   parseMasterIdx,
@@ -217,6 +223,74 @@ describe('Form 4 discovery', () => {
       '0001910003-26-000105',
       '0001910001-23-000001',
     ]);
+  });
+});
+
+const FORM13F_IDX = `CIK|Company Name|Form Type|Date Filed|Filename
+--------------------------------------------------------------------------------
+1517137|Starboard Value LP|13F-HR|2026-11-14|edgar/data/1517137/0001517137-26-000010.txt
+1517137|Starboard Value LP|13F-HR/A|2026-11-20|edgar/data/1517137/0001517137-26-000011.txt
+1791786|Elliott Investment Management L.P.|13F-HR|2026-11-14|edgar/data/1791786/0001791786-26-000020.txt
+1336528|Pershing Square Capital Management, L.P.|13F-NT|2026-11-14|edgar/data/1336528/0001336528-26-000030.txt
+1336528|Pershing Square Capital Management, L.P.|13F-NT/A|2026-11-15|edgar/data/1336528/0001336528-26-000031.txt
+1517137|Starboard Value LP|13F-HR|2023-01-02|edgar/data/1517137/0001517137-23-000001.txt
+1517137|Starboard Value LP|13F-HR|2023-01-03|edgar/data/1517137/0001517137-23-000002.txt
+1517137|Starboard Value LP|SCHEDULE 13D|2026-11-14|edgar/data/1517137/0000921895-26-000123.txt
+1900001|Example Corp|4|2026-11-14|edgar/data/1900001/0001910001-26-000101.txt
+1234567|Some Random Fund LP|13F-HR|2026-11-14|edgar/data/1234567/0001234567-26-000001.txt
+`;
+
+describe('Form 13F discovery and snapshot URLs', () => {
+  it('exposes 13F constants', () => {
+    expect([...FORM13F_FORMS]).toEqual(['13F-HR', '13F-HR/A', '13F-NT', '13F-NT/A']);
+    expect(FORM13F_POST_2023_CUTOFF).toBe('2023-01-03');
+  });
+
+  it('builds submissions and company tickers URLs', () => {
+    expect(buildSubmissionsUrl('1517137')).toBe('https://data.sec.gov/submissions/CIK0001517137.json');
+    expect(buildSubmissionsUrl('0001791786')).toBe('https://data.sec.gov/submissions/CIK0001791786.json');
+    expect(() => buildSubmissionsUrl('0000000000')).toThrow();
+    expect(buildCompanyTickersUrl()).toBe('https://www.sec.gov/files/company_tickers.json');
+  });
+
+  it('builds the quarterly Form 13F bulk data set URL and rejects pre-2023 years or bad quarters', () => {
+    expect(buildForm13fBulkZipUrl(2026, 3)).toBe(
+      'https://www.sec.gov/files/structureddata/data/form-13f-data-sets/2026q3_form13f.zip',
+    );
+    expect(buildForm13fBulkZipUrl(2023, 1)).toBe(
+      'https://www.sec.gov/files/structureddata/data/form-13f-data-sets/2023q1_form13f.zip',
+    );
+    expect(() => buildForm13fBulkZipUrl(2022, 4)).toThrow(/>= 2023/);
+    expect(() => buildForm13fBulkZipUrl(2013, 1)).toThrow();
+    expect(() => buildForm13fBulkZipUrl(2024.5, 1)).toThrow();
+    expect(() => buildForm13fBulkZipUrl(2026, 5 as 4)).toThrow();
+    expect(() => buildForm13fBulkZipUrl(2026, 0 as 1)).toThrow();
+  });
+
+  it('discover13fFromMasterIdx keeps 13F forms on or after the 2023 cutoff through SecFetcher', async () => {
+    const url = buildQuarterlyMasterIdxUrl(2026, 4);
+    const { fetcher, requests } = fakeFetcher({ [url]: { body: FORM13F_IDX } });
+    const entries = await discover13fFromMasterIdx(fetcher, url);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.headers.get('user-agent')).toBe('ActivistRadarTest/0.1 test@example.org');
+    expect(entries.map((e) => `${e.formType}|${e.accession}`)).toEqual([
+      '13F-HR|0001517137-26-000010',
+      '13F-HR/A|0001517137-26-000011',
+      '13F-HR|0001791786-26-000020',
+      '13F-NT|0001336528-26-000030',
+      '13F-NT/A|0001336528-26-000031',
+      '13F-HR|0001517137-23-000002',
+      '13F-HR|0001234567-26-000001',
+    ]);
+    expect(entries[0]).toMatchObject({
+      cik: '0001517137',
+      dateFiled: '2026-11-14',
+      filingIndexUrl:
+        'https://www.sec.gov/Archives/edgar/data/1517137/000151713726000010/0001517137-26-000010-index.htm',
+    });
+
+    const scoped = await discover13fFromMasterIdx(fetcher, url, { allowedCiks: seedCiks, minDateFiled: '2026-11-15' });
+    expect(scoped.map((e) => `${e.formType}|${e.cik}`)).toEqual(['13F-HR/A|0001517137', '13F-NT/A|0001336528']);
   });
 });
 
