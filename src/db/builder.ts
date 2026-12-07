@@ -7,7 +7,7 @@
  * release + 1 prior. Nothing before the swap touches `current.json` or older releases.
  * No LLM calls happen here: extraction sidecars are read as data.
  */
-import { DuckDBInstance } from '@duckdb/node-api';
+import { DuckDBInstance, type DuckDBConnection } from '@duckdb/node-api';
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, open, readdir, readFile, rename, rm, stat } from 'node:fs/promises';
@@ -17,18 +17,25 @@ import { z } from 'zod';
 import {
   CurrentReleasePointerSchema,
   EvidenceStatusSchema,
+  ExhibitBlockSchema,
+  FilingExhibitSchema,
   OverviewItemSchema,
   ReleaseManifestSchema,
+  ReportingPersonSchema,
+  Schedule13dFormTypeSchema,
+  type CampaignDetail,
   type CurrentReleasePointer,
+  type ExhibitParseQuality,
   type ManifestInput,
   type ManifestInputKind,
   type OverviewItem,
   type ReleaseManifest,
 } from '../shared/contracts.ts';
 import { canonicalJson, sha256Buffer, sha256File } from '../shared/hash.ts';
+import { reconstructCampaign, type ReconstructCampaignInput } from '../ingest/13d/state-machine.ts';
 import { acquireBuildLock } from './lock.ts';
 
-export const SCHEMA_VERSION = 'phase0.1';
+export const SCHEMA_VERSION = 'phase1.0';
 export const RELEASES_DIR_NAME = 'releases';
 export const CURRENT_POINTER_FILE = 'current.json';
 export const RELEASE_DB_FILE = 'radar.duckdb';
@@ -39,6 +46,7 @@ export const RETAINED_RELEASE_COUNT = 2;
 
 const RELEASE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const INIT_SQL_URL = new URL('../../sql/00_staging/01_init.sql', import.meta.url);
+const CAMPAIGNS_SQL_URL = new URL('../../sql/10_13d/01_campaigns.sql', import.meta.url);
 
 /** Input roots scanned under the data directory, in manifest order. */
 const INPUT_ROOTS: ReadonlyArray<{ dir: string; kind: ManifestInputKind }> = [
@@ -60,6 +68,40 @@ export const ExtractionSidecarSchema = z.object({
   withheldReason: z.string().nullable().optional(),
 });
 export type ExtractionSidecar = z.infer<typeof ExtractionSidecarSchema>;
+
+const IsoDateSchema = z.iso.date();
+const IsoDateTimeSchema = z.iso.datetime({ offset: true });
+
+/** One filing of a raw 13D campaign bundle; mirrors `ReconstructFilingInput`. */
+export const RawCampaignFilingSchema = z.object({
+  accession: z.string().min(1),
+  formType: Schedule13dFormTypeSchema,
+  amendmentNo: z.number().int().nonnegative(),
+  filingDate: IsoDateSchema,
+  edgarAcceptanceTime: IsoDateTimeSchema,
+  previouslyFiledFlag: z.boolean(),
+  item4Text: z.string(),
+  item4Blocks: z.array(z.string()),
+  reportingPersons: z.array(ReportingPersonSchema),
+  exhibits: z.array(FilingExhibitSchema),
+  exhibitBlocks: z.array(ExhibitBlockSchema),
+  edgarUrl: z.url(),
+});
+
+/** One campaign of a raw 13D campaign bundle; mirrors `ReconstructCampaignInput`. */
+export const RawCampaignInputSchema = z.object({
+  campaignKey: z.string().min(1),
+  issuerCik: z.string().regex(/^\d{10}$/),
+  ticker: z.string().min(1).nullable(),
+  issuerName: z.string().min(1),
+  leadReportingGroupKey: z.string().min(1),
+  leadActivistName: z.string().min(1),
+  has13gSwitch: z.boolean().optional(),
+  filings: z.array(RawCampaignFilingSchema).min(1),
+});
+
+/** A raw 13D campaign bundle file (`raw/13d/*.json` or `raw/campaigns-13d*.json`) written by `pnpm ingest`. */
+export const RawCampaignBundleSchema = z.array(RawCampaignInputSchema);
 
 export interface BuildReleaseOptions {
   dataDir: string;
@@ -123,7 +165,8 @@ export async function buildRelease(options: BuildReleaseOptions): Promise<Releas
     const selection = options.fromManifestPath
       ? await verifyManifestSelection(dataDir, options.fromManifestPath)
       : await scanInputs(dataDir, options.activeAiProfile ?? null);
-    const items = deriveOverviewItems(selection);
+    const campaigns = deriveCampaigns(selection);
+    const items = deriveOverviewItems(selection, campaigns);
 
     const releaseId = options.releaseId ?? defaultReleaseId(builtAt, selection);
     await reserveReleaseId(releasesDir, releaseId);
@@ -139,6 +182,7 @@ export async function buildRelease(options: BuildReleaseOptions): Promise<Releas
         builtAt,
         activeAiProfile: selection.activeAiProfile,
         items,
+        campaigns,
       });
       manifest = ReleaseManifestSchema.parse({
         releaseId,
@@ -186,6 +230,20 @@ interface InputSelection {
 
 function isOverviewItemsInput(input: Pick<ManifestInput, 'path' | 'kind'>): boolean {
   return (input.kind === 'raw' || input.kind === 'config') && /^overview-items.*\.json$/.test(basename(input.path));
+}
+
+/** Raw Schedule 13D campaign bundles parsed (and replay-verified) by the build. */
+export function isCampaign13dInput(input: Pick<ManifestInput, 'path' | 'kind'>): boolean {
+  return (
+    input.kind === 'raw' &&
+    input.path.endsWith('.json') &&
+    (input.path.startsWith('raw/13d/') || /^campaigns-13d.*\.json$/.test(basename(input.path)))
+  );
+}
+
+/** Inputs whose bytes the build parses (not just inventories). */
+function isParsedInput(input: Pick<ManifestInput, 'path' | 'kind'>): boolean {
+  return input.kind === 'extraction' || isOverviewItemsInput(input) || isCampaign13dInput(input);
 }
 
 function comparePaths(a: string, b: string): number {
@@ -247,7 +305,7 @@ async function scanInputs(dataDir: string, activeAiProfile: string | null): Prom
       if (!sidecarMatchesProfile(candidate.path, data, activeAiProfile)) continue;
       contents.set(candidate.path, data);
       inputs.push({ ...candidate, sha256: sha256Buffer(data), bytes: data.length });
-    } else if (isOverviewItemsInput(candidate)) {
+    } else if (isOverviewItemsInput(candidate) || isCampaign13dInput(candidate)) {
       const data = await readFile(absPath);
       contents.set(candidate.path, data);
       inputs.push({ ...candidate, sha256: sha256Buffer(data), bytes: data.length });
@@ -306,7 +364,7 @@ async function verifyManifestSelection(dataDir: string, manifestPath: string): P
 
   const contents = new Map<string, Buffer>();
   for (const input of manifest.inputs) {
-    if (input.kind !== 'extraction' && !isOverviewItemsInput(input)) continue;
+    if (!isParsedInput(input)) continue;
     const data = await readFile(join(dataDir, ...input.path.split('/')));
     if (sha256Buffer(data) !== input.sha256) {
       throw new ManifestVerificationError(manifestPath, [`${input.path}: changed during verification`]);
@@ -345,7 +403,104 @@ function compareItems(a: OverviewItem, b: OverviewItem): number {
   return comparePaths(a.id, b.id);
 }
 
-function deriveOverviewItems(selection: InputSelection): OverviewItem[] {
+/** Exhibit qualities that keep a campaign's overview row withheld (nothing citable from them). */
+const BLOCKING_EXHIBIT_QUALITIES: ReadonlySet<ExhibitParseQuality> = new Set<ExhibitParseQuality>([
+  'unresolved_scanned_page',
+  'unresolved_image_only_exhibit',
+  'withheld_exhibit_too_large',
+  'withheld_exhibit_too_many_pages',
+  'withheld_exhibit_parse_failed',
+  'rejected_cloud_4xx',
+]);
+
+function compareCampaigns(a: CampaignDetail, b: CampaignDetail): number {
+  const ta = Date.parse(a.campaign.latestAcceptanceTime);
+  const tb = Date.parse(b.campaign.latestAcceptanceTime);
+  if (ta !== tb) return tb - ta;
+  return comparePaths(a.campaign.campaignKey, b.campaign.campaignKey);
+}
+
+function compareFilingHealth(
+  existing: ReconstructCampaignInput['filings'][number],
+  candidate: ReconstructCampaignInput['filings'][number],
+): number {
+  const degradedCount = (f: ReconstructCampaignInput['filings'][number]) =>
+    f.exhibits.filter((e) => e.parseState === 'degraded_cloud_failed').length;
+  const cleanCount = (f: ReconstructCampaignInput['filings'][number]) =>
+    f.exhibits.filter((e) => e.parseState === 'clean').length;
+  // Prefer fewer degraded exhibits, then more clean exhibits, then more extracted exhibit blocks.
+  return (
+    degradedCount(existing) - degradedCount(candidate) ||
+    cleanCount(candidate) - cleanCount(existing) ||
+    candidate.exhibitBlocks.length - existing.exhibitBlocks.length
+  );
+}
+
+/**
+ * Replays every raw 13D campaign bundle through the deterministic amendment state machine
+ * (no LLM, no network). Several bundles may carry the same campaign (one per ingest run):
+ * their filings are unioned by accession. For a repeated accession, cleaner exhibit parses
+ * beat degraded ones regardless of content-addressed filename order, with later path order
+ * breaking ties; non-null descriptive fields (like `ticker`) are never wiped by `null`.
+ */
+function deriveCampaigns(selection: InputSelection): CampaignDetail[] {
+  const byKey = new Map<string, { campaign: ReconstructCampaignInput; filings: Map<string, ReconstructCampaignInput['filings'][number]> }>();
+  for (const input of selection.inputs) {
+    if (!isCampaign13dInput(input)) continue;
+    const data = selection.contents.get(input.path);
+    if (!data) throw new Error(`Build input ${input.path} was not loaded`);
+    for (const campaign of parseJsonInput(input.path, data, RawCampaignBundleSchema)) {
+      const entry = byKey.get(campaign.campaignKey);
+      const filings = entry?.filings ?? new Map();
+      for (const filing of campaign.filings) {
+        const prev = filings.get(filing.accession);
+        if (!prev || compareFilingHealth(prev, filing) >= 0) filings.set(filing.accession, filing);
+      }
+      const has13gSwitch = (entry?.campaign.has13gSwitch ?? false) || (campaign.has13gSwitch ?? false);
+      const ticker = campaign.ticker ?? entry?.campaign.ticker ?? null;
+      byKey.set(campaign.campaignKey, { campaign: { ...campaign, ticker, has13gSwitch }, filings });
+    }
+  }
+  return [...byKey.values()]
+    .map(({ campaign, filings }) => reconstructCampaign({ ...campaign, filings: [...filings.values()] }))
+    .sort(compareCampaigns);
+}
+
+/** The overview row a built 13D campaign contributes to `/`. */
+export function campaignOverviewItem(detail: CampaignDetail): OverviewItem {
+  const c = detail.campaign;
+  const form = c.latestAmendmentNo > 0 ? `Schedule 13D/A Amendment No. ${c.latestAmendmentNo}` : 'an initial Schedule 13D';
+  const blockedExhibits = detail.filings
+    .flatMap((f) => f.exhibits)
+    .filter((e) => BLOCKING_EXHIBIT_QUALITIES.has(e.parseQuality)).length;
+  const reasons: string[] = [];
+  if (c.uncertaintyState !== 'certain') {
+    reasons.push(
+      c.preXmlLegacyBase
+        ? 'No XML-era initial Schedule 13D or full restatement establishes the base Item 4, so only incremental amendment text is shown.'
+        : 'An amendment replaced Item 4 text without a resolvable target paragraph, so the current Item 4 state is uncertain and only verified incremental text is shown.',
+    );
+  }
+  if (blockedExhibits > 0) {
+    reasons.push(
+      `${blockedExhibits} exhibit${blockedExhibits === 1 ? '' : 's'} could not be fully read (scanned, image-only, oversized or failed to parse); open ${blockedExhibits === 1 ? 'it' : 'them'} on EDGAR.`,
+    );
+  }
+  return OverviewItemSchema.parse({
+    id: `campaign-${c.campaignKey}`,
+    issuerCik: c.issuerCik,
+    ticker: c.ticker,
+    issuerName: c.issuerName,
+    pillar: '13d',
+    headline: `${c.leadActivistName} filed ${form} on ${c.issuerName}`,
+    filedAt: c.latestFilingDate,
+    status: reasons.length === 0 ? 'verified' : 'withheld',
+    withheldReason: reasons.length === 0 ? null : reasons.join(' '),
+    edgarUrl: c.latestEdgarUrl,
+  });
+}
+
+function deriveOverviewItems(selection: InputSelection, campaigns: ReadonlyArray<CampaignDetail>): OverviewItem[] {
   const byId = new Map<string, OverviewItem>();
   // Inputs are path-sorted, so a later file deterministically overrides an earlier one.
   for (const input of selection.inputs) {
@@ -353,6 +508,11 @@ function deriveOverviewItems(selection: InputSelection): OverviewItem[] {
     const data = selection.contents.get(input.path);
     if (!data) throw new Error(`Build input ${input.path} was not loaded`);
     for (const item of parseJsonInput(input.path, data, z.array(OverviewItemSchema))) byId.set(item.id, item);
+  }
+  // Built campaigns surface on the Overview unless an overview-items file already curates that id.
+  for (const detail of campaigns) {
+    const item = campaignOverviewItem(detail);
+    if (!byId.has(item.id)) byId.set(item.id, item);
   }
   for (const input of selection.inputs) {
     if (input.kind !== 'extraction') continue;
@@ -382,17 +542,143 @@ interface ReleaseDbContent {
   builtAt: string;
   activeAiProfile: string | null;
   items: OverviewItem[];
+  campaigns: CampaignDetail[];
+}
+
+async function insertRow(conn: DuckDBConnection, table: string, values: Array<string | number | boolean | null>): Promise<void> {
+  await conn.run(`INSERT INTO ${table} VALUES (${values.map(() => '?').join(', ')})`, values);
+}
+
+async function insertCampaign(conn: DuckDBConnection, detail: CampaignDetail): Promise<void> {
+  const c = detail.campaign;
+  const key = c.campaignKey;
+  await insertRow(conn, 'campaigns_13d', [
+    key,
+    c.issuerCik,
+    c.ticker,
+    c.issuerName,
+    c.leadReportingGroupKey,
+    c.leadActivistName,
+    c.latestFormType,
+    c.latestAmendmentNo,
+    c.latestFilingDate,
+    c.latestAcceptanceTime,
+    c.filingCount,
+    c.exhibitCount,
+    c.has13gSwitch,
+    c.preXmlLegacyBase,
+    c.uncertaintyState,
+    c.extractionScope,
+    JSON.stringify(c.exhibitWarnings),
+    detail.resolvedExhibitsDigest,
+    c.latestEdgarUrl,
+  ]);
+  for (const [filingOrder, f] of detail.filings.entries()) {
+    await insertRow(conn, 'campaign_filings_13d', [
+      key,
+      f.accession,
+      filingOrder,
+      f.formType,
+      f.amendmentNo,
+      f.filingDate,
+      f.edgarAcceptanceTime,
+      f.previouslyFiledFlag,
+      f.item4Text,
+      f.classificationBranch,
+      f.classificationReason,
+      f.resolvedTargetParagraphId,
+      f.uncertaintyStateAfter,
+      f.extractionScopeAfter,
+      f.edgarUrl,
+    ]);
+    for (const [rowIndex, p] of f.reportingPersons.entries()) {
+      await insertRow(conn, 'campaign_reporting_persons_13d', [
+        key,
+        f.accession,
+        rowIndex,
+        p.name,
+        p.cik,
+        p.aggregateAmountBeneficiallyOwned,
+        p.percentOfClass,
+        p.soleVotingPower,
+        p.sharedVotingPower,
+        p.soleDispositivePower,
+        p.sharedDispositivePower,
+        JSON.stringify(p.typeOfReportingPerson),
+      ]);
+    }
+    for (const [exhibitIndex, e] of f.exhibits.entries()) {
+      await insertRow(conn, 'campaign_exhibits_13d', [
+        key,
+        f.accession,
+        exhibitIndex,
+        e.sequence,
+        e.docType,
+        e.filename,
+        e.description,
+        e.edgarUrl,
+        e.kind,
+        e.parseQuality,
+        e.parseState,
+        e.totalPages,
+        JSON.stringify(e.unresolvedScannedPages),
+        JSON.stringify(e.complexFallbackPages),
+        e.blockCount,
+        e.errorMessage,
+      ]);
+    }
+  }
+  for (const [historyOrder, p] of detail.historyParagraphs.entries()) {
+    await insertRow(conn, 'campaign_paragraphs_13d', [
+      p.id,
+      key,
+      p.filingAccession,
+      historyOrder,
+      p.exhibitSeq,
+      p.pageNum,
+      p.blockIndex,
+      p.sourceKind,
+      p.text,
+      p.textSha256,
+      p.state,
+      p.supersededByAccession,
+      p.parseQuality,
+      p.edgarUrl,
+    ]);
+  }
+  for (const [transitionOrder, t] of detail.transitions.entries()) {
+    await insertRow(conn, 'campaign_transitions_13d', [
+      key,
+      transitionOrder,
+      t.accession,
+      t.formType,
+      t.amendmentNo,
+      t.filingDate,
+      t.edgarAcceptanceTime,
+      t.classificationBranch,
+      t.classificationReason,
+      t.resolvedTargetParagraphId,
+      t.uncertaintyStateBefore,
+      t.uncertaintyStateAfter,
+      t.extractionScopeAfter,
+      JSON.stringify(t.addedParagraphIds),
+      JSON.stringify(t.supersededParagraphIds),
+    ]);
+  }
 }
 
 async function writeReleaseDatabase(dbPath: string, content: ReleaseDbContent): Promise<ReleaseManifest['stats']> {
   const initSql = await readFile(fileURLToPath(INIT_SQL_URL), 'utf8');
+  const campaignsSql = await readFile(fileURLToPath(CAMPAIGNS_SQL_URL), 'utf8');
   const instance = await DuckDBInstance.create(dbPath);
   let stats: ReleaseManifest['stats'];
   try {
     const conn = await instance.connect();
     try {
       await conn.run(initSql);
+      await conn.run(campaignsSql);
       await conn.run('BEGIN TRANSACTION');
+      for (const detail of content.campaigns) await insertCampaign(conn, detail);
       for (const item of content.items) {
         await conn.run('INSERT INTO overview_items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [
           item.id,

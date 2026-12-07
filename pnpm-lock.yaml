@@ -14,12 +14,24 @@ importers:
       '@hono/node-server':
         specifier: ^2.1.11
         version: 2.1.11(hono@4.13.23)
+      '@llamaindex/liteparse':
+        specifier: 2.22.0
+        version: 2.22.0
+      '@llamaindex/llama-cloud':
+        specifier: 2.20.0
+        version: 2.20.0
       '@tanstack/react-query':
         specifier: ^5.108.6
         version: 5.108.6(@types/react@19.3.3)(react@19.3.1)
       '@tanstack/react-router':
         specifier: ^1.171.0
         version: 1.171.0(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      diff:
+        specifier: 9.0.0
+        version: 9.0.0
+      fast-xml-parser:
+        specifier: ^5.12.1
+        version: 5.12.1
       hono:
         specifier: ^4.13.23
         version: 4.13.23
@@ -366,6 +378,55 @@ packages:
 
   '@jridgewell/trace-mapping@0.3.31':
     resolution: {integrity: sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw==}
+
+  '@llamaindex/liteparse-darwin-arm64@2.22.0':
+    resolution: {integrity: sha512-jHBEWS5edHzbTwhisa2saOMKO0lomdx72LSuB9TptEdtCZr9CO9bxWB2Z/6MerKN2WaJ2tBD7FsNom/hKnyFSw==}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@llamaindex/liteparse-darwin-x64@2.22.0':
+    resolution: {integrity: sha512-093HwTdRaKqOEAdZabw9EcfvKWDiClgjQ8+xWXVQ9N3IogBwqTnBNWJbYeklu9jbUo4SG2uVlKlwBF8Dwg4Y+Q==}
+    cpu: [x64]
+    os: [darwin]
+
+  '@llamaindex/liteparse-linux-arm64-gnu@2.22.0':
+    resolution: {integrity: sha512-UXi2Ax9JBAsZF24v2YVOP3HIagG3TvdTc/LUQ+FpG1HgQdrQe4frOeMRPEm2fwQDf/Gbgqbsxno5eAVIuiYMFw==}
+    cpu: [arm64]
+    os: [linux]
+    libc: [glibc]
+
+  '@llamaindex/liteparse-linux-x64-gnu@2.22.0':
+    resolution: {integrity: sha512-/mnZx2zfqlYBrxwE5b62oww6JgzK9f01ps4aZ24KgbfKttGkmxjdSiJcR5ok+h/bXll4djxtck/gMui+P3AiBA==}
+    cpu: [x64]
+    os: [linux]
+    libc: [glibc]
+
+  '@llamaindex/liteparse-linux-x64-musl@2.22.0':
+    resolution: {integrity: sha512-9GHBpQREaxbegLrh9qqJS28E7IiKjEAlgp+R2Sy0miyPqZsS4PC0d2iyJGsgAiE5M7Ken2hnHOrbSdBLXfjdqA==}
+    cpu: [x64]
+    os: [linux]
+    libc: [musl]
+
+  '@llamaindex/liteparse-win32-arm64-msvc@2.22.0':
+    resolution: {integrity: sha512-pAa97nDt2VtDKK1nOTd+fOX2gv/jN9xUsHfnC8FUglCeKuEumUUmQs5x9lKfpowOg3BYFDpesJB1FhKhjqLSGg==}
+    cpu: [arm64]
+    os: [win32]
+
+  '@llamaindex/liteparse-win32-x64-msvc@2.22.0':
+    resolution: {integrity: sha512-ja5PL6bnUHqArNRE7GfmH0qvf4kWhplj+9MxjtIyGSBwmbfyG4ithxBvomoYTMYmfnPzqtmYqgWwPGlFFvE7Yg==}
+    cpu: [x64]
+    os: [win32]
+
+  '@llamaindex/liteparse@2.22.0':
+    resolution: {integrity: sha512-ChtCAESy0kDxjJEKCj+9BK/7xfjLPhJunM31l/pjIfjvXYUD6Xmr323a7xDcalP+2nfXyBL0SE3zZctdGEK5RQ==}
+    engines: {node: '>=18.0.0'}
+    hasBin: true
+
+  '@llamaindex/llama-cloud@2.20.0':
+    resolution: {integrity: sha512-El2aDcFKmkqBLE/7wpGLbnvSPOvCv35W42qUeQcHLO5AmTZ/zT1JldbR2xa67hrmqmlGVGK5PdnegcsJa43LRA==}
+
+  '@nodable/entities@3.1.0':
+    resolution: {integrity: sha512-LsS/DjHr+uDM647Gru/cA8+J3a3HfhttwCKLyuoyN7yXTFCxKBtSgMQBvrW9yNPa2/zDRUNuGPaH5QUFoa4arQ==}
 
   '@oxc-project/types@0.160.0':
     resolution: {integrity: sha512-gw4k9syEmnckbOgw2A2FU1TBDdX9hfwV9jEn/uio65pguPzwWiXQS3OIJDMEhv9m06tj9XiEe6RoD0YA+LgreA==}
@@ -714,6 +775,9 @@ packages:
     resolution: {integrity: sha512-Cxwpt2SfTzTtXcfOlzGEee8O+c+MmUgGrNiBcXnuWxuFJHe6a5Hz7qwhwe5OgaSYI0IJvkLqWX1ASG+cJOkEiA==}
     engines: {node: '>=10'}
 
+  anynum@1.0.1:
+    resolution: {integrity: sha512-N6//FLET/tXYNM/F6ABca1oH6fWB+KlTt909Le28WMDBk8oaT4vY17DCrwg2MvmuqUKt3Ni4N5dGJ/EoBgcO6A==}
+
   aria-query@5.3.0:
     resolution: {integrity: sha512-b0P0sZPKtyu8HkeRAfCq0IfURZK+SuwMjY1UXGBU27wpAiTwQAIlq56IbIO+ytk/JjS1fMR14ee5WBBfKi5J6A==}
 
@@ -726,6 +790,10 @@ packages:
 
   chai@6.3.0:
     resolution: {integrity: sha512-XWAtwJ6OHO+tj0EKCs0Y2UamnyOxseZWltU4x2U2wh8g4AigdjwvtUjvLP2tqkA/avxHEtzxNaqGq/YGNwckKg==}
+    engines: {node: '>=18'}
+
+  commander@12.1.0:
+    resolution: {integrity: sha512-Vw8qHK3bZM9y/P10u3Vib8o/DdkvA2OtPtZvD871QKjy74Wj1WSKFILMPRPSdUSx5RFK1arlJzEtA4PkFgnbuA==}
     engines: {node: '>=18'}
 
   cookie-es@3.1.1:
@@ -753,6 +821,10 @@ packages:
     resolution: {integrity: sha512-Btj2BOOO83o3WyH59e8MgXsxEQVcarkUOpEYrubB0urwnN10yQ364rsiByU11nZlqWYZm05i/of7io4mzihBtQ==}
     engines: {node: '>=8'}
 
+  diff@9.0.0:
+    resolution: {integrity: sha512-svtcdpS8CgJyqAjEQIXdb3OjhFVVYjzGAPO8WGCmRbrml64SPw/jJD4GoE98aR7r25A0XcgrK3F02yw9R/vhQw==}
+    engines: {node: '>=0.3.1'}
+
   dom-accessibility-api@0.5.16:
     resolution: {integrity: sha512-X7BJ2yElsnOJ30pZF4uIIDfBEVgF4XEBxL9Bxhy6dnrm5hkzqmsWHGTiHqRiITNhMyFLyAiWndIJP7Z1NTteDg==}
 
@@ -774,6 +846,13 @@ packages:
   expect-type@1.4.0:
     resolution: {integrity: sha512-KfYbmpRm0VbLjEvVa9yGwCi9GI34xvi7A/HXYWQO65CSD2u3MczUJSuwXKFIxlGsgBQizV9q5J9NHj4VG0n+pA==}
     engines: {node: '>=12.0.0'}
+
+  fast-xml-builder@1.3.2:
+    resolution: {integrity: sha512-OX91VSlShLPDgRZV7tk/YQ4l8tT75QziF5Ixg8g4PFbCVPjuTWwN+yQfAxLJ0dufJpprdOd6HlM74Jhd39TcBQ==}
+
+  fast-xml-parser@5.12.1:
+    resolution: {integrity: sha512-wR8dO/fx+z8C5exuem1e7BKOWvjsuzvjS/tvA/Xu3Z1zQqJGcXrPzXbcAiaMgp2KjreEROcTkmnnisrcmJ2hYQ==}
+    hasBin: true
 
   fdir@6.5.0:
     resolution: {integrity: sha512-tIbYtZbucOs0BRGqPJkshJUYdL+SDH7dVM8gjy+ERp3WAUjLEFJE+02kanyHtwjWOnwrKYBiwAmM0p4kLJAnXg==}
@@ -799,6 +878,9 @@ packages:
 
   is-potential-custom-element-name@1.0.1:
     resolution: {integrity: sha512-bCYeRA2rVibKZd+s2625gGnGF/t7DSqDs4dP7CrLA1m7jKWz6pps0LpYLJN8Q64HtmPKJ1hrN3nzPNKFEKOUiQ==}
+
+  is-unsafe@2.0.3:
+    resolution: {integrity: sha512-ZBllczCCO267vgdFb6Tq3pv+LhHaCiGMdr+ZsuL+OopruAg7S+3ZDs1vD0RPC0uSrkjzbraxaGjtX1YBxjPeFQ==}
 
   isbot@5.2.5:
     resolution: {integrity: sha512-gspMa/NLiRYqjwiqbvtnUdqNTkeERrELY3L8ZmVmpqiX0k28zyu9mrMYNNQACbhUhIVaD4kVlTmoCIb0/9FUFA==}
@@ -922,6 +1004,10 @@ packages:
   parse5@8.1.1:
     resolution: {integrity: sha512-EcR/6WDcU7b2N3vQSxKALCk9lXGtUMQxXio008OEMBE0kavu/7JLfBEeFPzi43nMqVDSbEn3QCK+BMCc9zO//w==}
 
+  path-expression-matcher@1.6.2:
+    resolution: {integrity: sha512-enSlaiat05iasnzmgNxRj8reFdj3puY2QpNgP1aPIaVfT6nn9ICuPoFlKHk8EN22HcwewshO+mN2DGbkCEOtqQ==}
+    engines: {node: '>=14.0.0'}
+
   picocolors@1.1.1:
     resolution: {integrity: sha512-xceH2snhtb5M9liqDsmEw56le376mTZkEX/jEb/RxNFyegNul7eNslCXP9FDj/Lcu0X8KEyMceP2ntpaHrDEVA==}
 
@@ -985,6 +1071,9 @@ packages:
 
   std-env@4.3.0:
     resolution: {integrity: sha512-OtU/EgQ1kIm5KwqQpBC6ZEMXrZRui11w8zgfTWp8cdO9B8OaPsbA8bTHO2P+HNo1VlUTGMVBwPhydu6poeXiag==}
+
+  strnum@2.5.1:
+    resolution: {integrity: sha512-UM4nTLWzQiDBseVxUGxN0wJzIk0UU89Qi7pKXz9qISo+lhviJikTuikBsK/oFRlpvYHvSdz0TVoLyQ+sEpYwxA==}
 
   symbol-tree@3.2.4:
     resolution: {integrity: sha512-9QNk5KwDF+Bvz+PyObkmSYjI5ksVUYtjW7AU22r2NKcfLJcXp96hkDWU3+XndOsUb+AQ9QhfzfCT2O+CNWT5Tw==}
@@ -1146,6 +1235,10 @@ packages:
   xml-name-validator@5.0.0:
     resolution: {integrity: sha512-EvGK8EJ3DhaHfbRlETOWAS5pO9MZITeauHKJyb8wyajUfQUenkIg2MvLDTZ4T/TgIcm3HU0TFBgWWboAZ30UHg==}
     engines: {node: '>=18'}
+
+  xml-naming@0.3.1:
+    resolution: {integrity: sha512-EJ9yNAfjrIz2z7chbVlj4CD3HkPxXNPD6U6LzhKEfIFlRmEHtl7CN6C0qdPGL4hplTuj2wePPgIZN8aklE/2Og==}
+    engines: {node: '>=16.0.0'}
 
   xmlchars@2.2.0:
     resolution: {integrity: sha512-JZnDKK8B0RCDw84FNdDAIpZK+JuJw+s7Lz8nksI7SIuU3UXJJslUthsi+uWBUYOwPFwW7W7PRLRfUKpxjtjFCw==}
@@ -1346,6 +1439,43 @@ snapshots:
     dependencies:
       '@jridgewell/resolve-uri': 3.1.3
       '@jridgewell/sourcemap-codec': 1.6.0
+
+  '@llamaindex/liteparse-darwin-arm64@2.22.0':
+    optional: true
+
+  '@llamaindex/liteparse-darwin-x64@2.22.0':
+    optional: true
+
+  '@llamaindex/liteparse-linux-arm64-gnu@2.22.0':
+    optional: true
+
+  '@llamaindex/liteparse-linux-x64-gnu@2.22.0':
+    optional: true
+
+  '@llamaindex/liteparse-linux-x64-musl@2.22.0':
+    optional: true
+
+  '@llamaindex/liteparse-win32-arm64-msvc@2.22.0':
+    optional: true
+
+  '@llamaindex/liteparse-win32-x64-msvc@2.22.0':
+    optional: true
+
+  '@llamaindex/liteparse@2.22.0':
+    dependencies:
+      commander: 12.1.0
+    optionalDependencies:
+      '@llamaindex/liteparse-darwin-arm64': 2.22.0
+      '@llamaindex/liteparse-darwin-x64': 2.22.0
+      '@llamaindex/liteparse-linux-arm64-gnu': 2.22.0
+      '@llamaindex/liteparse-linux-x64-gnu': 2.22.0
+      '@llamaindex/liteparse-linux-x64-musl': 2.22.0
+      '@llamaindex/liteparse-win32-arm64-msvc': 2.22.0
+      '@llamaindex/liteparse-win32-x64-msvc': 2.22.0
+
+  '@llamaindex/llama-cloud@2.20.0': {}
+
+  '@nodable/entities@3.1.0': {}
 
   '@oxc-project/types@0.160.0': {}
 
@@ -1565,6 +1695,8 @@ snapshots:
 
   ansi-styles@5.2.0: {}
 
+  anynum@1.0.1: {}
+
   aria-query@5.3.0:
     dependencies:
       dequal: 2.0.3
@@ -1576,6 +1708,8 @@ snapshots:
       require-from-string: 2.0.2
 
   chai@6.3.0: {}
+
+  commander@12.1.0: {}
 
   cookie-es@3.1.1: {}
 
@@ -1598,6 +1732,8 @@ snapshots:
   dequal@2.0.3: {}
 
   detect-libc@2.1.2: {}
+
+  diff@9.0.0: {}
 
   dom-accessibility-api@0.5.16: {}
 
@@ -1640,6 +1776,20 @@ snapshots:
 
   expect-type@1.4.0: {}
 
+  fast-xml-builder@1.3.2:
+    dependencies:
+      path-expression-matcher: 1.6.2
+      xml-naming: 0.3.1
+
+  fast-xml-parser@5.12.1:
+    dependencies:
+      '@nodable/entities': 3.1.0
+      fast-xml-builder: 1.3.2
+      is-unsafe: 2.0.3
+      path-expression-matcher: 1.6.2
+      strnum: 2.5.1
+      xml-naming: 0.3.1
+
   fdir@6.5.0(picomatch@4.0.7):
     optionalDependencies:
       picomatch: 4.0.7
@@ -1656,6 +1806,8 @@ snapshots:
       - '@noble/hashes'
 
   is-potential-custom-element-name@1.0.1: {}
+
+  is-unsafe@2.0.3: {}
 
   isbot@5.2.5: {}
 
@@ -1757,6 +1909,8 @@ snapshots:
     dependencies:
       entities: 9.0.0
 
+  path-expression-matcher@1.6.2: {}
+
   picocolors@1.1.1: {}
 
   picomatch@4.0.7: {}
@@ -1823,6 +1977,10 @@ snapshots:
   source-map-js@1.3.0: {}
 
   std-env@4.3.0: {}
+
+  strnum@2.5.1:
+    dependencies:
+      anynum: 1.0.1
 
   symbol-tree@3.2.4: {}
 
@@ -1941,6 +2099,8 @@ snapshots:
   why-is-node-running@3.2.1: {}
 
   xml-name-validator@5.0.0: {}
+
+  xml-naming@0.3.1: {}
 
   xmlchars@2.2.0: {}
 

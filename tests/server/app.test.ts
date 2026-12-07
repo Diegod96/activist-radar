@@ -1,9 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../src/server/app.ts';
+import { readFile } from 'node:fs/promises';
+import { reconstructCampaign, type ReconstructCampaignInput } from '../../src/ingest/13d/state-machine.ts';
 import {
   NoReleasePublishedError,
   ReleaseEvictedError,
   type ApiEnvelope,
+  type CampaignDetail,
+  type CampaignsListData,
   type OverviewData,
   type ReleaseManifest,
   type SnapshotHandleInfo,
@@ -46,6 +50,22 @@ function mockReader(overrides: Partial<SnapshotReaderInterface> = {}) {
   const reader = {
     getCurrentInfo: vi.fn<SnapshotReaderInterface['getCurrentInfo']>(() => INFO),
     getOverview: vi.fn<SnapshotReaderInterface['getOverview']>(async () => ENVELOPE),
+    getCampaigns: vi.fn<SnapshotReaderInterface['getCampaigns']>(async () => ({
+      releaseId: MANIFEST.releaseId,
+      builtAt: MANIFEST.builtAt,
+      data: {
+        summary: {
+          totalCampaigns: 0,
+          certainCount: 0,
+          uncertainCount: 0,
+          preXmlLegacyCount: 0,
+          withExhibitWarningsCount: 0,
+          switchFrom13gCount: 0,
+        },
+        campaigns: [],
+      },
+    })),
+    getCampaignDetail: vi.fn<SnapshotReaderInterface['getCampaignDetail']>(async () => null),
     close: vi.fn<SnapshotReaderInterface['close']>(async () => {}),
     ...overrides,
   };
@@ -149,5 +169,140 @@ describe('GET /api/overview', () => {
     expect(res.status).toBe(500);
     expect(await res.json()).toEqual({ error: 'internal_error', message: 'Unexpected server error.' });
     expect(error).toHaveBeenCalled();
+  });
+});
+
+const CAMPAIGN_FIXTURE: ReconstructCampaignInput[] = JSON.parse(
+  await readFile(new URL('../fixtures/phase1-campaigns.json', import.meta.url), 'utf8'),
+);
+const STARBOARD_DETAIL: CampaignDetail = reconstructCampaign(CAMPAIGN_FIXTURE[0]!);
+const STARBOARD_KEY = STARBOARD_DETAIL.campaign.campaignKey; // '0001944048:0001517137'
+const CAMPAIGNS_ENVELOPE: ApiEnvelope<CampaignsListData> = {
+  releaseId: MANIFEST.releaseId,
+  builtAt: MANIFEST.builtAt,
+  data: {
+    summary: {
+      totalCampaigns: 1,
+      certainCount: 1,
+      uncertainCount: 0,
+      preXmlLegacyCount: 0,
+      withExhibitWarningsCount: 1,
+      switchFrom13gCount: 1,
+    },
+    campaigns: [STARBOARD_DETAIL.campaign],
+  },
+};
+const DETAIL_ENVELOPE: ApiEnvelope<CampaignDetail> = {
+  releaseId: MANIFEST.releaseId,
+  builtAt: MANIFEST.builtAt,
+  data: STARBOARD_DETAIL,
+};
+
+const throwing = (error: Error) => async () => {
+  throw error;
+};
+
+describe('GET /api/campaigns', () => {
+  it('returns the release envelope', async () => {
+    const reader = mockReader({ getCampaigns: vi.fn(async () => CAMPAIGNS_ENVELOPE) });
+    const res = await createApp(reader).request('/api/campaigns');
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual(CAMPAIGNS_ENVELOPE);
+    expect(reader.getCampaigns).toHaveBeenCalledWith({});
+  });
+
+  it('forwards validated filter params to the snapshot reader', async () => {
+    const reader = mockReader();
+    const res = await createApp(reader).request(
+      '/api/campaigns?releaseId=rel-a&q=kvue&uncertaintyState=uncertain_amendment_target&hasExhibitWarning=false',
+    );
+    expect(res.status).toBe(200);
+    expect(reader.getCampaigns).toHaveBeenCalledWith({
+      releaseId: 'rel-a',
+      q: 'kvue',
+      uncertaintyState: 'uncertain_amendment_target',
+      hasExhibitWarning: 'false',
+    });
+  });
+
+  it.each([
+    ['uncertaintyState', 'uncertaintyState=maybe'],
+    ['hasExhibitWarning', 'hasExhibitWarning=yes'],
+    ['repeated uncertaintyState', 'uncertaintyState=certain&uncertaintyState=certain'],
+    ['empty releaseId', 'releaseId='],
+  ])('rejects an invalid %s with 400', async (_label, qs) => {
+    const reader = mockReader();
+    const res = await createApp(reader).request(`/api/campaigns?${qs}`);
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: 'invalid_query', issues: expect.any(Array) });
+    expect(reader.getCampaigns).not.toHaveBeenCalled();
+  });
+
+  it('maps NoReleasePublishedError to 503 no_release_published', async () => {
+    const res = await createApp(mockReader({ getCampaigns: throwing(new NoReleasePublishedError()) })).request('/api/campaigns');
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: 'no_release_published', message: new NoReleasePublishedError().message });
+  });
+
+  it('maps ReleaseEvictedError to 409 release_evicted', async () => {
+    const reader = mockReader({ getCampaigns: throwing(new ReleaseEvictedError('rel-old', 'rel-new')) });
+    const res = await createApp(reader).request('/api/campaigns?releaseId=rel-old');
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({
+      error: 'release_evicted',
+      requestedReleaseId: 'rel-old',
+      currentReleaseId: 'rel-new',
+      message: 'Release rel-old is no longer available.',
+    });
+  });
+});
+
+describe('GET /api/campaigns/:campaignKey', () => {
+  it('returns the campaign detail for a URL-encoded key with a colon', async () => {
+    const reader = mockReader({ getCampaignDetail: vi.fn(async () => DETAIL_ENVELOPE) });
+    const res = await createApp(reader).request(`/api/campaigns/${encodeURIComponent(STARBOARD_KEY)}?releaseId=rel-a`);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual(DETAIL_ENVELOPE);
+    expect(reader.getCampaignDetail).toHaveBeenCalledWith(STARBOARD_KEY, { releaseId: 'rel-a' });
+  });
+
+  it('accepts %3A explicitly and a raw colon', async () => {
+    const reader = mockReader({ getCampaignDetail: vi.fn(async () => DETAIL_ENVELOPE) });
+    expect((await createApp(reader).request('/api/campaigns/0001944048%3A0001517137')).status).toBe(200);
+    expect((await createApp(reader).request('/api/campaigns/0001944048:0001517137')).status).toBe(200);
+    expect(reader.getCampaignDetail).toHaveBeenNthCalledWith(1, STARBOARD_KEY, {});
+    expect(reader.getCampaignDetail).toHaveBeenNthCalledWith(2, STARBOARD_KEY, {});
+  });
+
+  it('returns 404 campaign_not_found when the reader has no such campaign', async () => {
+    const res = await createApp(mockReader()).request('/api/campaigns/0000000001%3Anope');
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({
+      error: 'campaign_not_found',
+      campaignKey: '0000000001:nope',
+      message: 'Campaign 0000000001:nope was not found in this snapshot.',
+    });
+  });
+
+  it('rejects an invalid query with 400', async () => {
+    const reader = mockReader();
+    const res = await createApp(reader).request(`/api/campaigns/${encodeURIComponent(STARBOARD_KEY)}?releaseId=`);
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: 'invalid_query', issues: expect.any(Array) });
+    expect(reader.getCampaignDetail).not.toHaveBeenCalled();
+  });
+
+  it('maps NoReleasePublishedError to 503', async () => {
+    const reader = mockReader({ getCampaignDetail: throwing(new NoReleasePublishedError()) });
+    const res = await createApp(reader).request(`/api/campaigns/${encodeURIComponent(STARBOARD_KEY)}`);
+    expect(res.status).toBe(503);
+    expect(await res.json()).toMatchObject({ error: 'no_release_published' });
+  });
+
+  it('maps ReleaseEvictedError to 409', async () => {
+    const reader = mockReader({ getCampaignDetail: throwing(new ReleaseEvictedError('rel-old', 'rel-new')) });
+    const res = await createApp(reader).request(`/api/campaigns/${encodeURIComponent(STARBOARD_KEY)}?releaseId=rel-old`);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ error: 'release_evicted', requestedReleaseId: 'rel-old', currentReleaseId: 'rel-new' });
   });
 });

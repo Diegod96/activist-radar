@@ -8,6 +8,7 @@
   "include": [
     "src/shared/**/*.ts",
     "src/sec/**/*.ts",
+    "src/ingest/**/*.ts",
     "src/db/**/*.ts",
     "src/cli/**/*.ts",
     "src/server/**/*.ts",

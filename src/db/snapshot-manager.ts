@@ -6,20 +6,37 @@
  * It watches the releases *directory* (a watch on current.json itself would follow the old
  * inode after the builder's rename on macOS) and also polls current.json as a fallback.
  */
-import { DuckDBInstance, type DuckDBValue } from '@duckdb/node-api';
+import { DuckDBInstance, type DuckDBConnection, type DuckDBValue } from '@duckdb/node-api';
 import { watch, type FSWatcher } from 'node:fs';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
+  AmendmentTransitionSchema,
+  CampaignDetailSchema,
+  CampaignParagraphSchema,
+  CampaignSummarySchema,
+  CampaignsListDataSchema,
+  FilingExhibitSchema,
   NoReleasePublishedError,
   OverviewItemSchema,
+  ReportingPersonSchema,
   ReleaseEvictedError,
   ReleaseManifestSchema,
+  type AmendmentTransition,
   type ApiEnvelope,
+  type CampaignDetail,
+  type CampaignFiling,
+  type CampaignParagraph,
+  type CampaignSummary,
+  type CampaignDetailQueryOptions,
+  type CampaignsListData,
+  type CampaignsQueryOptions,
+  type FilingExhibit,
   type OverviewData,
   type OverviewItem,
   type OverviewQueryOptions,
   type ReleaseManifest,
+  type ReportingPerson,
   type SnapshotHandleInfo,
   type SnapshotReaderInterface,
 } from '../shared/contracts.ts';
@@ -132,6 +149,24 @@ export class SnapshotManager implements SnapshotReaderInterface {
     }
   }
 
+  async getCampaigns(options?: CampaignsQueryOptions): Promise<ApiEnvelope<CampaignsListData>> {
+    return this.withHandle(options?.releaseId, async (handle) => ({
+      releaseId: handle.releaseId,
+      builtAt: handle.builtAt,
+      data: await queryCampaigns(handle, options),
+    }));
+  }
+
+  async getCampaignDetail(
+    campaignKey: string,
+    options?: CampaignDetailQueryOptions,
+  ): Promise<ApiEnvelope<CampaignDetail> | null> {
+    return this.withHandle(options?.releaseId, async (handle) => {
+      const data = await queryCampaignDetail(handle, campaignKey);
+      return data ? { releaseId: handle.releaseId, builtAt: handle.builtAt, data } : null;
+    });
+  }
+
   getRetainedReleaseIds(): string[] {
     return this.handles.map((h) => h.releaseId);
   }
@@ -155,6 +190,28 @@ export class SnapshotManager implements SnapshotReaderInterface {
   }
 
   // -------------------------------------------------------------------------
+
+  private selectHandle(releaseId: string | undefined): ReleaseHandle {
+    if (this.closed) throw new Error('SnapshotManager is closed');
+    const current = this.handles[0];
+    if (!current) throw new NoReleasePublishedError();
+    const handle = releaseId ? this.handles.find((h) => h.releaseId === releaseId) : current;
+    if (!handle) throw new ReleaseEvictedError(releaseId!, current.releaseId);
+    return handle;
+  }
+
+  /** Selects a handle and holds a ref-count on it for the whole query, closing it if it drained. */
+  private async withHandle<T>(releaseId: string | undefined, run: (handle: ReleaseHandle) => Promise<T>): Promise<T> {
+    const handle = this.selectHandle(releaseId);
+    handle.inFlight++; // synchronously after selection, so eviction cannot close it under us
+    try {
+      await this.onBeforeQuery?.(handle.releaseId);
+      return await run(handle);
+    } finally {
+      handle.inFlight--;
+      if (handle.draining && handle.inFlight === 0) this.closeHandle(handle);
+    }
+  }
 
   private backgroundRefresh(): void {
     if (this.closed) return;
@@ -311,5 +368,264 @@ function rowToItem(row: Record<string, unknown>): OverviewItem {
     status: row.status,
     withheldReason: row.withheld_reason,
     edgarUrl: row.edgar_url,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Phase 1: Schedule 13D campaigns
+// ---------------------------------------------------------------------------
+
+const HAS_EXHIBIT_WARNING_SQL = `(exhibit_warnings_json <> '[]')`;
+
+const CAMPAIGNS_SUMMARY_SQL = `
+  SELECT
+    CAST(COUNT(*) AS INTEGER) AS total_campaigns,
+    CAST(COUNT(*) FILTER (WHERE uncertainty_state = 'certain') AS INTEGER) AS certain_count,
+    CAST(COUNT(*) FILTER (WHERE uncertainty_state = 'uncertain_amendment_target') AS INTEGER) AS uncertain_count,
+    CAST(COUNT(*) FILTER (WHERE pre_xml_legacy_base) AS INTEGER) AS pre_xml_legacy_count,
+    CAST(COUNT(*) FILTER (WHERE ${HAS_EXHIBIT_WARNING_SQL}) AS INTEGER) AS with_exhibit_warnings_count,
+    CAST(COUNT(*) FILTER (WHERE has_13g_switch) AS INTEGER) AS switch_from_13g_count
+  FROM campaigns_13d`;
+
+const CAMPAIGN_COLUMNS = `campaign_key, issuer_cik, ticker, issuer_name, lead_reporting_group_key, lead_activist_name,
+  latest_form_type, latest_amendment_no, latest_filing_date, latest_acceptance_time, filing_count, exhibit_count,
+  has_13g_switch, pre_xml_legacy_base, uncertainty_state, extraction_scope, exhibit_warnings_json,
+  resolved_exhibits_digest, latest_edgar_url`;
+
+type Row = Record<string, unknown>;
+
+async function withConnection<T>(handle: ReleaseHandle, run: (conn: DuckDBConnection) => Promise<T>): Promise<T> {
+  const conn = await handle.instance.connect();
+  try {
+    return await run(conn);
+  } finally {
+    conn.closeSync();
+  }
+}
+
+async function readRows(conn: DuckDBConnection, sql: string, params: DuckDBValue[] = []): Promise<Row[]> {
+  return (await conn.runAndReadAll(sql, params)).getRowObjectsJson() as Row[];
+}
+
+function jsonArray(value: unknown): unknown[] {
+  const parsed: unknown = JSON.parse(String(value ?? '[]'));
+  return Array.isArray(parsed) ? parsed : [];
+}
+
+function nullableNumber(value: unknown): number | null {
+  return value === null || value === undefined ? null : Number(value);
+}
+
+async function queryCampaigns(handle: ReleaseHandle, options: CampaignsQueryOptions | undefined): Promise<CampaignsListData> {
+  const where: string[] = [];
+  const params: DuckDBValue[] = [];
+  const q = options?.q?.trim().toLowerCase();
+  if (q) {
+    where.push(
+      `(contains(lower(coalesce(ticker, '')), ?) OR contains(lower(issuer_name), ?) OR contains(lower(issuer_cik), ?)` +
+        ` OR contains(lower(lead_activist_name), ?) OR contains(lower(campaign_key), ?))`,
+    );
+    params.push(q, q, q, q, q);
+  }
+  if (options?.uncertaintyState) {
+    where.push('uncertainty_state = ?');
+    params.push(options.uncertaintyState);
+  }
+  if (options?.hasExhibitWarning === 'true') where.push(HAS_EXHIBIT_WARNING_SQL);
+  if (options?.hasExhibitWarning === 'false') where.push(`NOT ${HAS_EXHIBIT_WARNING_SQL}`);
+  const listSql = `SELECT ${CAMPAIGN_COLUMNS} FROM campaigns_13d${
+    where.length > 0 ? ` WHERE ${where.join(' AND ')}` : ''
+  } ORDER BY CAST(latest_acceptance_time AS TIMESTAMPTZ) DESC, campaign_key ASC`;
+
+  return withConnection(handle, async (conn) => {
+    // Summary always reflects the whole release so KPIs stay stable when filters match nothing.
+    const s = (await readRows(conn, CAMPAIGNS_SUMMARY_SQL))[0] ?? {};
+    const rows = await readRows(conn, listSql, params);
+    return CampaignsListDataSchema.parse({
+      summary: {
+        totalCampaigns: Number(s.total_campaigns ?? 0),
+        certainCount: Number(s.certain_count ?? 0),
+        uncertainCount: Number(s.uncertain_count ?? 0),
+        preXmlLegacyCount: Number(s.pre_xml_legacy_count ?? 0),
+        withExhibitWarningsCount: Number(s.with_exhibit_warnings_count ?? 0),
+        switchFrom13gCount: Number(s.switch_from_13g_count ?? 0),
+      },
+      campaigns: rows.map(rowToCampaignSummary),
+    });
+  });
+}
+
+async function queryCampaignDetail(handle: ReleaseHandle, campaignKey: string): Promise<CampaignDetail | null> {
+  return withConnection(handle, async (conn) => {
+    const campaignRow = (
+      await readRows(conn, `SELECT ${CAMPAIGN_COLUMNS} FROM campaigns_13d WHERE campaign_key = ?`, [campaignKey])
+    )[0];
+    if (!campaignRow) return null;
+    const campaign = rowToCampaignSummary(campaignRow);
+
+    const filingRows = await readRows(
+      conn,
+      'SELECT * FROM campaign_filings_13d WHERE campaign_key = ? ORDER BY filing_order ASC',
+      [campaignKey],
+    );
+    const personRows = await readRows(
+      conn,
+      'SELECT * FROM campaign_reporting_persons_13d WHERE campaign_key = ? ORDER BY accession ASC, row_index ASC',
+      [campaignKey],
+    );
+    const exhibitRows = await readRows(
+      conn,
+      'SELECT * FROM campaign_exhibits_13d WHERE campaign_key = ? ORDER BY accession ASC, exhibit_index ASC',
+      [campaignKey],
+    );
+    const paragraphRows = await readRows(
+      conn,
+      'SELECT * FROM campaign_paragraphs_13d WHERE campaign_key = ? ORDER BY history_order ASC',
+      [campaignKey],
+    );
+    const transitionRows = await readRows(
+      conn,
+      'SELECT * FROM campaign_transitions_13d WHERE campaign_key = ? ORDER BY transition_order ASC',
+      [campaignKey],
+    );
+
+    const personsByAccession = groupBy(personRows.map((r) => [String(r.accession), rowToReportingPerson(r)] as const));
+    const exhibitsByAccession = groupBy(exhibitRows.map((r) => [String(r.accession), rowToExhibit(r)] as const));
+    const filings = filingRows.map((r) =>
+      rowToFiling(r, personsByAccession.get(String(r.accession)) ?? [], exhibitsByAccession.get(String(r.accession)) ?? []),
+    );
+    const historyParagraphs = paragraphRows.map(rowToParagraph);
+    const currentState = campaign.uncertaintyState === 'certain' ? 'active' : 'verified_incremental';
+
+    return CampaignDetailSchema.parse({
+      campaign,
+      resolvedExhibitsDigest: campaignRow.resolved_exhibits_digest,
+      filings,
+      currentActiveEvidence: historyParagraphs.filter((p) => p.state === currentState),
+      historyParagraphs,
+      transitions: transitionRows.map(rowToTransition),
+    });
+  });
+}
+
+function groupBy<T>(entries: ReadonlyArray<readonly [string, T]>): Map<string, T[]> {
+  const out = new Map<string, T[]>();
+  for (const [key, value] of entries) {
+    const list = out.get(key);
+    if (list) list.push(value);
+    else out.set(key, [value]);
+  }
+  return out;
+}
+
+function rowToCampaignSummary(row: Row): CampaignSummary {
+  return CampaignSummarySchema.parse({
+    campaignKey: row.campaign_key,
+    issuerCik: row.issuer_cik,
+    ticker: row.ticker,
+    issuerName: row.issuer_name,
+    leadReportingGroupKey: row.lead_reporting_group_key,
+    leadActivistName: row.lead_activist_name,
+    latestFormType: row.latest_form_type,
+    latestAmendmentNo: Number(row.latest_amendment_no),
+    latestFilingDate: row.latest_filing_date,
+    latestAcceptanceTime: row.latest_acceptance_time,
+    filingCount: Number(row.filing_count),
+    exhibitCount: Number(row.exhibit_count),
+    has13gSwitch: row.has_13g_switch,
+    preXmlLegacyBase: row.pre_xml_legacy_base,
+    uncertaintyState: row.uncertainty_state,
+    extractionScope: row.extraction_scope,
+    exhibitWarnings: jsonArray(row.exhibit_warnings_json),
+    latestEdgarUrl: row.latest_edgar_url,
+  });
+}
+
+function rowToReportingPerson(row: Row): ReportingPerson {
+  return ReportingPersonSchema.parse({
+    name: row.name,
+    cik: row.cik,
+    aggregateAmountBeneficiallyOwned: nullableNumber(row.aggregate_amount_beneficially_owned),
+    percentOfClass: nullableNumber(row.percent_of_class),
+    soleVotingPower: nullableNumber(row.sole_voting_power),
+    sharedVotingPower: nullableNumber(row.shared_voting_power),
+    soleDispositivePower: nullableNumber(row.sole_dispositive_power),
+    sharedDispositivePower: nullableNumber(row.shared_dispositive_power),
+    typeOfReportingPerson: jsonArray(row.type_of_reporting_person_json),
+  });
+}
+
+function rowToExhibit(row: Row): FilingExhibit {
+  return FilingExhibitSchema.parse({
+    accession: row.accession,
+    sequence: row.sequence,
+    docType: row.doc_type,
+    filename: row.filename,
+    description: row.description,
+    edgarUrl: row.edgar_url,
+    kind: row.kind,
+    parseQuality: row.parse_quality,
+    parseState: row.parse_state,
+    totalPages: nullableNumber(row.total_pages),
+    unresolvedScannedPages: jsonArray(row.unresolved_scanned_pages_json),
+    complexFallbackPages: jsonArray(row.complex_fallback_pages_json),
+    blockCount: Number(row.block_count),
+    errorMessage: row.error_message,
+  });
+}
+
+function rowToFiling(row: Row, reportingPersons: ReportingPerson[], exhibits: FilingExhibit[]): CampaignFiling {
+  return {
+    accession: String(row.accession),
+    formType: row.form_type as CampaignFiling['formType'],
+    amendmentNo: Number(row.amendment_no),
+    filingDate: String(row.filing_date),
+    edgarAcceptanceTime: String(row.edgar_acceptance_time),
+    previouslyFiledFlag: Boolean(row.previously_filed_flag),
+    item4Text: String(row.item4_text),
+    classificationBranch: row.classification_branch as CampaignFiling['classificationBranch'],
+    classificationReason: String(row.classification_reason),
+    resolvedTargetParagraphId: (row.resolved_target_paragraph_id as string | null) ?? null,
+    uncertaintyStateAfter: row.uncertainty_state_after as CampaignFiling['uncertaintyStateAfter'],
+    extractionScopeAfter: row.extraction_scope_after as CampaignFiling['extractionScopeAfter'],
+    reportingPersons,
+    exhibits,
+    edgarUrl: String(row.edgar_url),
+  }; // validated by CampaignDetailSchema.parse in the caller
+}
+
+function rowToParagraph(row: Row): CampaignParagraph {
+  return CampaignParagraphSchema.parse({
+    id: row.id,
+    campaignKey: row.campaign_key,
+    filingAccession: row.filing_accession,
+    exhibitSeq: row.exhibit_seq,
+    pageNum: Number(row.page_num),
+    blockIndex: Number(row.block_index),
+    sourceKind: row.source_kind,
+    text: row.text,
+    textSha256: row.text_sha256,
+    state: row.state,
+    supersededByAccession: row.superseded_by_accession,
+    parseQuality: row.parse_quality,
+    edgarUrl: row.edgar_url,
+  });
+}
+
+function rowToTransition(row: Row): AmendmentTransition {
+  return AmendmentTransitionSchema.parse({
+    accession: row.accession,
+    formType: row.form_type,
+    amendmentNo: Number(row.amendment_no),
+    filingDate: row.filing_date,
+    edgarAcceptanceTime: row.edgar_acceptance_time,
+    classificationBranch: row.classification_branch,
+    classificationReason: row.classification_reason,
+    resolvedTargetParagraphId: row.resolved_target_paragraph_id,
+    uncertaintyStateBefore: row.uncertainty_state_before,
+    uncertaintyStateAfter: row.uncertainty_state_after,
+    extractionScopeAfter: row.extraction_scope_after,
+    addedParagraphIds: jsonArray(row.added_paragraph_ids_json),
+    supersededParagraphIds: jsonArray(row.superseded_paragraph_ids_json),
   });
 }
