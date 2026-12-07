@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type KeyboardEvent, type ReactElement, typ
 import type {
   ApiEnvelope,
   CampaignDetail,
+  CampaignExtractionStatus,
   CampaignFiling,
   CampaignParagraph,
   CampaignsListData,
@@ -12,18 +13,25 @@ import type {
   CampaignUncertaintyState,
   ExhibitParseQuality,
   FilingExhibit,
+  ThesisCatalyst,
 } from '../shared/contracts.ts';
 import { fetchCampaignDetail, fetchCampaigns, type CampaignsResult } from './api/client.ts';
 import { Item4DiffView } from './diff-view.tsx';
 import {
+  ACTION_STANCE_LABEL,
   AMENDMENT_BRANCH_LABEL,
+  CATALYST_TYPE_LABEL,
   EXHIBIT_QUALITY_LABEL,
   EXHIBIT_QUALITY_TONE,
+  EXTRACTION_STATUS_LABEL,
+  EXTRACTION_STATUS_TONE,
+  EXTRACTION_WITHHELD_FALLBACK,
   formatCount,
   formatDateTime,
   formatFiledDate,
   formatFormLabel,
   formatPages,
+  formatParagraphCitation,
   formatPercent,
   formatShares,
   isCleanExhibitQuality,
@@ -54,6 +62,23 @@ const EXHIBIT_WARNING_LABEL: Record<ExhibitWarningFilter, string> = {
   true: 'With warnings',
   false: 'Clean exhibits',
 };
+
+/** Filter pills name each withheld reason, since the list filter matches one status at a time. */
+const THESIS_FILTER_LABEL: Record<CampaignExtractionStatus, string> = {
+  citations_valid: 'Verified',
+  pending_extraction: 'Pending review',
+  withheld_extraction_failed: 'Withheld: unverified',
+  withheld_input_too_large: 'Withheld: too long',
+  skipped_empty_scope: 'No text in scope',
+};
+
+const THESIS_OPTIONS: { value: CampaignExtractionStatus | undefined; label: string }[] = [
+  { value: undefined, label: 'All' },
+  ...(Object.keys(THESIS_FILTER_LABEL) as CampaignExtractionStatus[]).map((value) => ({
+    value,
+    label: THESIS_FILTER_LABEL[value],
+  })),
+];
 
 /** Filings in disclosure order: SEC acceptance instant, then amendment number, then accession. */
 export function sortFilings(filings: readonly CampaignFiling[]): CampaignFiling[] {
@@ -105,6 +130,7 @@ export function CampaignsWorkspace(): ReactElement {
     q: search.q,
     uncertaintyState: search.uncertainty,
     hasExhibitWarning: search.exhibitWarning,
+    extractionStatus: search.thesis,
   };
   const campaigns = useQuery({
     queryKey: ['campaigns', params],
@@ -142,11 +168,11 @@ export function CampaignsWorkspace(): ReactElement {
     void queryClient.invalidateQueries({ queryKey: ['release', 'current'] });
   };
 
-  const hasFilters = Boolean(search.q || search.uncertainty || search.exhibitWarning);
+  const hasFilters = Boolean(search.q || search.uncertainty || search.exhibitWarning || search.thesis);
   const resetFilters = () => {
     setDraft('');
     pushedQ.current = undefined;
-    setSearch({ q: undefined, uncertainty: undefined, exhibitWarning: undefined });
+    setSearch({ q: undefined, uncertainty: undefined, exhibitWarning: undefined, thesis: undefined });
   };
 
   // --- Render ------------------------------------------------------------------
@@ -205,6 +231,12 @@ export function CampaignsWorkspace(): ReactElement {
             options={EXHIBIT_WARNING_OPTIONS}
             value={search.exhibitWarning}
             onChange={(value) => setSearch({ exhibitWarning: value })}
+          />
+          <FilterGroup
+            label="Thesis"
+            options={THESIS_OPTIONS}
+            value={search.thesis}
+            onChange={(value) => setSearch({ thesis: value })}
           />
           {urlReleaseId && (
             <div className="pinned" data-testid="pinned-release">
@@ -367,6 +399,23 @@ function SwitchBadge({ children = '13G → 13D' }: { children?: ReactNode }) {
   );
 }
 
+function ExtractionStatusBadge({ status }: { status: CampaignExtractionStatus }) {
+  return (
+    <span
+      className={`badge badge--extraction badge--extraction-${EXTRACTION_STATUS_TONE[status]}`}
+      data-testid="badge-thesis"
+      data-extraction-status={status}
+    >
+      {EXTRACTION_STATUS_LABEL[status]}
+    </span>
+  );
+}
+
+function catalystCountLabel(count: number): string {
+  if (count === 0) return 'No catalysts stated';
+  return `${formatCount(count)} ${count === 1 ? 'catalyst' : 'catalysts'}`;
+}
+
 function CampaignKpis({ summary }: { summary: CampaignsListData['summary'] }) {
   const cells = [
     { label: 'Total campaigns', value: summary.totalCampaigns },
@@ -419,6 +468,7 @@ function CampaignTable({
             <th scope="col">Filings</th>
             <th scope="col">Evidence scope</th>
             <th scope="col">Exhibits</th>
+            <th scope="col">Thesis</th>
             <th scope="col">
               <span className="visually-hidden">Source</span>
             </th>
@@ -476,6 +526,12 @@ function CampaignTable({
                     </div>
                   )}
                 </td>
+                <td data-testid="campaign-thesis-cell">
+                  <ExtractionStatusBadge status={campaign.extractionStatus} />
+                  {campaign.extractionStatus === 'citations_valid' && (
+                    <div className="subtle nowrap catalyst-count">{catalystCountLabel(campaign.catalystCount)}</div>
+                  )}
+                </td>
                 <td className="nowrap">
                   <EdgarLink url={campaign.latestEdgarUrl} label="SEC EDGAR ↗" />
                 </td>
@@ -493,6 +549,7 @@ function NoMatches({ search, onReset }: { search: WorkspaceSearch; onReset: () =
   if (search.q) active.push(`Search “${search.q}”`);
   if (search.uncertainty) active.push(`Evidence scope: ${UNCERTAINTY_LABEL[search.uncertainty]}`);
   if (search.exhibitWarning) active.push(`Exhibits: ${EXHIBIT_WARNING_LABEL[search.exhibitWarning]}`);
+  if (search.thesis) active.push(`Thesis: ${THESIS_FILTER_LABEL[search.thesis]}`);
   return (
     <div className="empty-card" data-testid="empty-no-matches">
       <h2>No campaigns match these filters</h2>
@@ -624,6 +681,12 @@ function CampaignDetailBody({ detail, onClose }: { detail: CampaignDetail; onClo
   const filings = sortFilings(detail.filings);
   const exhibitCount = filings.reduce((total, filing) => total + filing.exhibits.length, 0);
   const [tab, setTab] = useState<DetailTab>('diff');
+  const [highlightedId, setHighlightedId] = useState<string | null>(null);
+
+  const inspectParagraph = (paragraphId: string) => {
+    setHighlightedId(paragraphId);
+    setTab('evidence');
+  };
 
   const tabs: { id: DetailTab; label: string }[] = [
     { id: 'diff', label: 'Item 4 changes' },
@@ -674,6 +737,8 @@ function CampaignDetailBody({ detail, onClose }: { detail: CampaignDetail; onClo
         <UncertaintyCallout campaign={campaign} filings={filings} />
       )}
 
+      <ThesisPanel detail={detail} onInspect={inspectParagraph} />
+
       <div className="detail-tabs" role="tablist" aria-label="Campaign sections">
         {tabs.map((item) => (
           <button
@@ -700,7 +765,7 @@ function CampaignDetailBody({ detail, onClose }: { detail: CampaignDetail; onClo
         aria-labelledby={`campaign-tab-${tab}`}
       >
         {tab === 'diff' && <Item4DiffView filings={filings} />}
-        {tab === 'evidence' && <EvidenceScope detail={detail} filings={filings} />}
+        {tab === 'evidence' && <EvidenceScope detail={detail} filings={filings} highlightedId={highlightedId} />}
         {tab === 'filings' && <FilingTimeline filings={filings} />}
         {tab === 'exhibits' && <ExhibitList filings={filings} />}
       </div>
@@ -748,6 +813,127 @@ function UncertaintyCallout({ campaign, filings }: { campaign: CampaignSummary; 
   );
 }
 
+// --- Extracted thesis ------------------------------------------------------------
+
+const EMPTY_SCOPE_MESSAGE = 'No verified Item 4 or exhibit text was available to summarize for this campaign.';
+const PENDING_MESSAGE =
+  'Automated catalyst extraction has not been run for this campaign yet. Review Item 4 changes and filing evidence below.';
+const NO_CATALYSTS_MESSAGE = 'No specific activist catalysts or proposals were stated in the verified filing text.';
+const INCREMENTAL_NOTE =
+  'Extracted strictly from verified incremental amendment text; unverified prior baseline paragraphs were excluded.';
+
+function ThesisPanel({ detail, onInspect }: { detail: CampaignDetail; onInspect: (paragraphId: string) => void }) {
+  const { extraction, campaign } = detail;
+  const { status } = extraction;
+  const paragraphs = new Map<string, CampaignParagraph>();
+  for (const paragraph of [...detail.historyParagraphs, ...detail.currentActiveEvidence]) paragraphs.set(paragraph.id, paragraph);
+
+  let body: ReactNode;
+  if (status === 'citations_valid') {
+    body = (
+      <>
+        {campaign.extractionScope === 'incremental_amendment_only' && (
+          <p className="thesis-panel__note" data-testid="thesis-incremental-note">
+            {INCREMENTAL_NOTE}
+          </p>
+        )}
+        {extraction.catalysts.length > 0 ? (
+          <ol className="catalyst-list">
+            {extraction.catalysts.map((catalyst, index) => (
+              <CatalystCard key={index} catalyst={catalyst} paragraphs={paragraphs} onInspect={onInspect} />
+            ))}
+          </ol>
+        ) : (
+          <p className="thesis-panel__message">{NO_CATALYSTS_MESSAGE}</p>
+        )}
+      </>
+    );
+  } else if (status === 'pending_extraction') {
+    body = <p className="thesis-panel__message">{PENDING_MESSAGE}</p>;
+  } else if (status === 'skipped_empty_scope') {
+    body = <p className="thesis-panel__message">{EMPTY_SCOPE_MESSAGE}</p>;
+  } else {
+    body = (
+      <p className="thesis-panel__message">{extraction.withheldReason?.trim() || EXTRACTION_WITHHELD_FALLBACK[status]}</p>
+    );
+  }
+
+  return (
+    <section
+      className={`thesis-panel thesis-panel--${EXTRACTION_STATUS_TONE[status]}`}
+      aria-labelledby="thesis-panel-title"
+      data-testid="campaign-thesis"
+    >
+      <div className="thesis-panel__head">
+        <h3 id="thesis-panel-title">Thesis &amp; catalysts</h3>
+        <ExtractionStatusBadge status={status} />
+        {status === 'citations_valid' && (
+          <span className="thesis-panel__meta subtle">
+            {catalystCountLabel(extraction.catalysts.length)}
+            {extraction.extractedAt && <> · Extracted {formatDateTime(extraction.extractedAt)}</>}
+          </span>
+        )}
+      </div>
+      {body}
+    </section>
+  );
+}
+
+function CatalystCard({
+  catalyst,
+  paragraphs,
+  onInspect,
+}: {
+  catalyst: ThesisCatalyst;
+  paragraphs: ReadonlyMap<string, CampaignParagraph>;
+  onInspect: (paragraphId: string) => void;
+}) {
+  return (
+    <li className="catalyst-card" data-testid="catalyst-card">
+      <div className="catalyst-card__labels">
+        <span className="badge badge--catalyst" data-testid="catalyst-type">
+          {CATALYST_TYPE_LABEL[catalyst.catalystType]}
+        </span>
+        <span className={`badge badge--stance badge--stance-${catalyst.actionStance}`} data-testid="catalyst-stance">
+          {ACTION_STANCE_LABEL[catalyst.actionStance]}
+        </span>
+      </div>
+      <p className="catalyst-card__summary">{catalyst.summary}</p>
+      <ul className="citation-chips" aria-label="Cited filing text">
+        {catalyst.paragraphIds.map((paragraphId) => {
+          const paragraph = paragraphs.get(paragraphId);
+          const label = formatParagraphCitation(paragraph, paragraphId);
+          return (
+            <li key={paragraphId} className="citation-chip" data-testid="catalyst-citation">
+              {paragraph ? (
+                <button
+                  type="button"
+                  className="citation-chip__inspect"
+                  title={`${snippet(paragraph.text)}\n\nCitation ${paragraphId}`}
+                  aria-label={`Show cited text: ${label}`}
+                  onClick={() => onInspect(paragraphId)}
+                >
+                  {label}
+                </button>
+              ) : (
+                <span className="citation-chip__label" title={`Citation ${paragraphId}`}>
+                  {label}
+                </span>
+              )}
+              {paragraph?.edgarUrl && <EdgarLink url={paragraph.edgarUrl} label="SEC EDGAR ↗" />}
+            </li>
+          );
+        })}
+      </ul>
+    </li>
+  );
+}
+
+function snippet(text: string, max = 220): string {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+}
+
 // --- Evidence: current vs history -------------------------------------------
 
 function sortParagraphs(paragraphs: readonly CampaignParagraph[], filings: CampaignFiling[]): CampaignParagraph[] {
@@ -762,10 +948,24 @@ function sortParagraphs(paragraphs: readonly CampaignParagraph[], filings: Campa
   );
 }
 
-function EvidenceScope({ detail, filings }: { detail: CampaignDetail; filings: CampaignFiling[] }) {
+function EvidenceScope({
+  detail,
+  filings,
+  highlightedId,
+}: {
+  detail: CampaignDetail;
+  filings: CampaignFiling[];
+  highlightedId: string | null;
+}) {
   const uncertain = detail.campaign.uncertaintyState === 'uncertain_amendment_target';
   const current = sortParagraphs(detail.currentActiveEvidence, filings);
   const history = sortParagraphs(detail.historyParagraphs, filings);
+  const currentIds = new Set(current.map((paragraph) => paragraph.id));
+
+  useEffect(() => {
+    if (!highlightedId) return;
+    document.getElementById(paragraphAnchorId(highlightedId))?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+  }, [highlightedId]);
   return (
     <div className="evidence-scope" data-testid="evidence-scope-section">
       <section className="evidence-scope__panel" data-testid="current-evidence" aria-labelledby="current-evidence-title">
@@ -779,7 +979,13 @@ function EvidenceScope({ detail, filings }: { detail: CampaignDetail; filings: C
         {current.length > 0 ? (
           <ol className="paragraph-list">
             {current.map((paragraph) => (
-              <ParagraphCard key={paragraph.id} paragraph={paragraph} showState={false} />
+              <ParagraphCard
+                key={paragraph.id}
+                paragraph={paragraph}
+                showState={false}
+                anchor
+                highlighted={paragraph.id === highlightedId}
+              />
             ))}
           </ol>
         ) : (
@@ -794,7 +1000,13 @@ function EvidenceScope({ detail, filings }: { detail: CampaignDetail; filings: C
         {history.length > 0 ? (
           <ol className="paragraph-list">
             {history.map((paragraph) => (
-              <ParagraphCard key={paragraph.id} paragraph={paragraph} showState />
+              <ParagraphCard
+                key={paragraph.id}
+                paragraph={paragraph}
+                showState
+                anchor={!currentIds.has(paragraph.id)}
+                highlighted={paragraph.id === highlightedId}
+              />
             ))}
           </ol>
         ) : (
@@ -805,9 +1017,30 @@ function EvidenceScope({ detail, filings }: { detail: CampaignDetail; filings: C
   );
 }
 
-function ParagraphCard({ paragraph, showState }: { paragraph: CampaignParagraph; showState: boolean }) {
+/** DOM id of a paragraph card; a paragraph listed twice is anchored once (current evidence first). */
+function paragraphAnchorId(paragraphId: string): string {
+  return `evidence-para-${paragraphId}`;
+}
+
+function ParagraphCard({
+  paragraph,
+  showState,
+  anchor = false,
+  highlighted = false,
+}: {
+  paragraph: CampaignParagraph;
+  showState: boolean;
+  anchor?: boolean;
+  highlighted?: boolean;
+}) {
   return (
-    <li className={`paragraph paragraph--${paragraph.state}`} data-testid="evidence-paragraph" data-state={paragraph.state}>
+    <li
+      id={anchor ? paragraphAnchorId(paragraph.id) : undefined}
+      className={`paragraph paragraph--${paragraph.state}${highlighted ? ' paragraph--highlighted' : ''}`}
+      data-testid="evidence-paragraph"
+      data-state={paragraph.state}
+      data-highlighted={highlighted || undefined}
+    >
       <div className="paragraph__meta">
         <span className="mono" title="Citation ID">
           {paragraph.id}

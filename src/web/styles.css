@@ -1062,6 +1062,195 @@ code {
   line-height: 1.6;
 }
 
+/* Extracted thesis */
+
+.badge--extraction-verified {
+  color: var(--verified);
+  background: var(--verified-soft);
+  border-color: #bbf7d0;
+}
+
+.badge--extraction-pending {
+  color: var(--pending);
+  background: var(--pending-soft);
+  border-color: var(--hairline);
+}
+
+.badge--extraction-withheld {
+  color: var(--withheld);
+  background: var(--withheld-soft);
+  border-color: #fed7aa;
+}
+
+.badge--extraction-neutral {
+  color: var(--ink-3);
+  background: var(--paper);
+  border-color: var(--hairline-strong);
+}
+
+.catalyst-count {
+  margin-top: 4px;
+  font-size: 12px;
+}
+
+.thesis-panel {
+  padding: 16px 18px;
+  background: var(--canvas);
+  border: 1px solid var(--hairline);
+  border-left: 4px solid var(--hairline-strong);
+  border-radius: var(--radius);
+}
+
+.thesis-panel--verified {
+  border-left-color: var(--verified);
+}
+
+.thesis-panel--withheld {
+  border-left-color: var(--withheld);
+}
+
+.thesis-panel__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+
+.thesis-panel__head h3 {
+  font-family: var(--font-serif);
+  font-size: 16px;
+}
+
+.thesis-panel__meta {
+  font-size: 12px;
+}
+
+.thesis-panel__message {
+  margin: 10px 0 0;
+  color: var(--ink-2);
+}
+
+.thesis-panel__note {
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  font-size: 12px;
+  color: var(--withheld);
+  background: var(--withheld-soft);
+  border-radius: 4px;
+}
+
+.catalyst-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 10px;
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+}
+
+.catalyst-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  background: var(--paper);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius);
+}
+
+.catalyst-card__labels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.catalyst-card__summary {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+.badge--catalyst {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: #c7d6ea;
+}
+
+.badge--stance {
+  color: var(--ink-2);
+  background: var(--pending-soft);
+  border-color: var(--hairline);
+}
+
+.badge--stance-demanding,
+.badge--stance-opposing {
+  color: #991b1b;
+  background: #fef2f2;
+  border-color: #fecaca;
+}
+
+.badge--stance-proposing {
+  color: var(--withheld);
+  background: var(--withheld-soft);
+  border-color: #fed7aa;
+}
+
+.badge--stance-supporting {
+  color: var(--verified);
+  background: var(--verified-soft);
+  border-color: #bbf7d0;
+}
+
+.citation-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  list-style: none;
+  margin: auto 0 0;
+  padding: 0;
+}
+
+.citation-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 4px 2px 10px;
+  font-size: 12px;
+  background: var(--pending-soft);
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
+}
+
+.citation-chip .edgar-link {
+  padding-right: 6px;
+  font-size: 11px;
+}
+
+.citation-chip__inspect {
+  border: 0;
+  background: none;
+  padding: 0;
+  color: var(--ink);
+  font-size: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.citation-chip__inspect:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.citation-chip__label {
+  color: var(--ink-3);
+}
+
+.paragraph--highlighted {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
 /* Filing timeline */
 
 .timeline {

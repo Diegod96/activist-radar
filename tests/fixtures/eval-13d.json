@@ -1,0 +1,1064 @@
+{
+  "datasetVersion": "1",
+  "description": "Hand-labeled, fully synthetic Schedule 13D / 13D-A extraction eval cases (fictional issuers and activists, modeled on public-filing language). Graded by deterministic exact match only.",
+  "cases": [
+    {
+      "caseId": "board-demand-slate",
+      "description": "Initial 13D demanding the Board accept four nominees; single catalyst.",
+      "tags": [
+        "single_catalyst",
+        "item4"
+      ],
+      "campaign": {
+        "campaignKey": "0007000111:0007500111",
+        "issuerCik": "0007000111",
+        "ticker": "NWIH",
+        "issuerName": "Northwind Industrial Holdings, Inc.",
+        "leadReportingGroupKey": "0007500111",
+        "leadActivistName": "Harborline Capital Partners LP",
+        "filings": [
+          {
+            "accession": "0009000111-25-000101",
+            "formType": "SCHEDULE 13D",
+            "amendmentNo": 0,
+            "filingDate": "2025-03-04",
+            "edgarAcceptanceTime": "2025-03-04T16:30:00-05:00",
+            "previouslyFiledFlag": false,
+            "item4Text": "The Reporting Persons purchased the Shares based on their belief that the Shares, when purchased, were undervalued and represented an attractive investment opportunity.\n\nThe Reporting Persons have delivered a letter to the Issuer demanding that the Board immediately add the four director candidates nominated by the Reporting Persons, and they intend to solicit proxies to elect those nominees at the 2025 annual meeting if the Board does not do so.\n\nExcept as set forth herein, no Reporting Person has any present plan or proposal that would relate to or result in any of the matters set forth in subparagraphs (a) through (j) of Item 4 of Schedule 13D.",
+            "item4Blocks": [
+              "The Reporting Persons purchased the Shares based on their belief that the Shares, when purchased, were undervalued and represented an attractive investment opportunity.",
+              "The Reporting Persons have delivered a letter to the Issuer demanding that the Board immediately add the four director candidates nominated by the Reporting Persons, and they intend to solicit proxies to elect those nominees at the 2025 annual meeting if the Board does not do so.",
+              "Except as set forth herein, no Reporting Person has any present plan or proposal that would relate to or result in any of the matters set forth in subparagraphs (a) through (j) of Item 4 of Schedule 13D."
+            ],
+            "reportingPersons": [],
+            "exhibits": [],
+            "exhibitBlocks": [],
+            "edgarUrl": "https://www.sec.gov/Archives/edgar/data/7000111/000900011125000101.txt"
+          }
+        ]
+      },
+      "expectedCatalysts": [
+        {
+          "catalystType": "board_representation",
+          "actionStance": "demanding",
+          "requiredParagraphIds": [
+            "0009000111-25-000101:item4:1"
+          ]
+        }
+      ]
+    },
+    {
+      "caseId": "strategic-review-demand",
+      "description": "Initial 13D calling for an immediate sale process.",
+      "tags": [
+        "single_catalyst",
+        "item4"
+      ],
+      "campaign": {
+        "campaignKey": "0007000122:0007500122",
+        "issuerCik": "0007000122",
+        "ticker": "CBSC",
+        "issuerName": "Calder Bay Software Corp.",
+        "leadReportingGroupKey": "0007500122",
+        "leadActivistName": "Ironvale Partners LP",
+        "filings": [
+          {
+            "accession": "0009000122-25-000102",
+            "formType": "SCHEDULE 13D",
+            "amendmentNo": 0,
+            "filingDate": "2025-04-10",
+            "edgarAcceptanceTime": "2025-04-10T16:30:00-05:00",
+            "previouslyFiledFlag": false,
+            "item4Text": "The Reporting Persons purchased the Shares based on their belief that the Shares, when purchased, were undervalued and represented an attractive investment opportunity.\n\nThe Reporting Persons have called on the Board to immediately commence a formal review of strategic alternatives, including a sale of the Issuer, and to retain an independent financial advisor to run that process.\n\nExcept as set forth herein, no Reporting Person has any present plan or proposal that would relate to or result in any of the matters set forth in subparagraphs (a) through (j) of Item 4 of Schedule 13D.",
+            "item4Blocks": [
+              "The Reporting Persons purchased the Shares based on their belief that the Shares, when purchased, were undervalued and represented an attractive investment opportunity.",
+              "The Reporting Persons have called on the Board to immediately commence a formal review of strategic alternatives, including a sale of the Issuer, and to retain an independent financial advisor to run that process.",
+              "Except as set forth herein, no Reporting Person has any present plan or proposal that would relate to or result in any of the matters set forth in subparagraphs (a) through (j) of Item 4 of Schedule 13D."
+            ],
+            "reportingPersons": [],
+            "exhibits": [],
+            "exhibitBlocks": [],
+            "edgarUrl": "https://www.sec.gov/Archives/edgar/data/7000122/000900012225000102.txt"
+          }
+        ]
+      },
+      "expectedCatalysts": [
+        {
+          "catalystType": "strategic_alternatives",
+          "actionStance": "demanding",
+          "requiredParagraphIds": [
+            "0009000122-25-000102:item4:1"
+          ]
+        }
+      ]
+    },
+    {
+      "caseId": "buyback-proposal",
+      "description": "Initial 13D proposing a share repurchase program funded by excess cash.",
+      "tags": [
+        "single_catalyst",
+        "item4"
+      ],
+      "campaign": {
+        "campaignKey": "0007000133:0007500133",
+        "issuerCik": "0007000133",
+        "ticker": "MRBI",
+        "issuerName": "Mesa Ridge Brands, Inc.",
+        "leadReportingGroupKey": "0007500133",
+        "leadActivistName": "Saltmarsh Value Fund LP",
+        "filings": [
+          {
+            "accession": "0009000133-25-000103",
+            "formType": "SCHEDULE 13D",
+            "amendmentNo": 0,
+            "filingDate": "2025-02-18",
+            "edgarAcceptanceTime": "2025-02-18T16:30:00-05:00",
+            "previouslyFiledFlag": false,
+            "item4Text": "The Reporting Persons purchased the Shares based on their belief that the Shares, when purchased, were undervalued and represented an attractive investment opportunity.\n\nThe Reporting Persons intend to propose to the Board that the Issuer use its excess cash balance to fund an accelerated share repurchase program and to suspend further acquisitions until returns on invested capital improve.\n\nExcept as set forth herein, no Reporting Person has any present plan or proposal that would relate to or result in any of the matters set forth in subparagraphs (a) through (j) of Item 4 of Schedule 13D.",
+            "item4Blocks": [
+              "The Reporting Persons purchased the Shares based on their belief that the Shares, when purchased, were undervalued and represented an attractive investment opportunity.",
+              "The Reporting Persons intend to propose to the Board that the Issuer use its excess cash balance to fund an accelerated share repurchase program and to suspend further acquisitions until returns on invested capital improve.",
+              "Except as set forth herein, no Reporting Person has any present plan or proposal that would relate to or result in any of the matters set forth in subparagraphs (a) through (j) of Item 4 of Schedule 13D."
+            ],
+            "reportingPersons": [],
+            "exhibits": [],
+            "exhibitBlocks": [],
+            "edgarUrl": "https://www.sec.gov/Archives/edgar/data/7000133/000900013325000103.txt"
+          }
+        ]
+      },
+      "expectedCatalysts": [
+        {
+          "catalystType": "capital_allocation",
+          "actionStance": "proposing",
+          "requiredParagraphIds": [
+            "0009000133-25-000103:item4:1"
+          ]
+        }
+      ]
+    },
+    {
+      "caseId": "ex99-html-cost-plan",
+      "description": "Item 4 incorporates an EX-99 letter that proposes a cost program; the catalyst is cited from the HTML exhibit.",
+      "tags": [
+        "single_catalyst",
+        "exhibit_html"
+      ],
+      "campaign": {
+        "campaignKey": "0007000144:0007500144",
+        "issuerCik": "0007000144",
+        "ticker": "GPLC",
+        "issuerName": "Granite Plains Logistics Co.",
+        "leadReportingGroupKey": "0007500144",
+        "leadActivistName": "Bellwether Activist Fund LP",
+        "filings": [
+          {
+            "accession": "0009000144-25-000104",
+            "formType": "SCHEDULE 13D",
+            "amendmentNo": 0,
+            "filingDate": "2025-05-06",
+            "edgarAcceptanceTime": "2025-05-06T16:30:00-05:00",
+            "previouslyFiledFlag": false,
+            "item4Text": "The Reporting Persons purchased the Shares based on their belief that the Shares, when purchased, were undervalued and represented an attractive investment opportunity.\n\nOn May 5, 2025, the Reporting Persons delivered a letter to the Board, a copy of which is attached as Exhibit 99 and incorporated herein by reference.\n\nExcept as set forth herein, no Reporting Person has any present plan or proposal that would relate to or result in any of the matters set forth in subparagraphs (a) through (j) of Item 4 of Schedule 13D.",
+            "item4Blocks": [
+              "The Reporting Persons purchased the Shares based on their belief that the Shares, when purchased, were undervalued and represented an attractive investment opportunity.",
+              "On May 5, 2025, the Reporting Persons delivered a letter to the Board, a copy of which is attached as Exhibit 99 and incorporated herein by reference.",
+              "Except as set forth herein, no Reporting Person has any present plan or proposal that would relate to or result in any of the matters set forth in subparagraphs (a) through (j) of Item 4 of Schedule 13D."
+            ],
+            "reportingPersons": [],
+            "exhibits": [
+              {
+                "accession": "0009000144-25-000104",
+                "sequence": "EX99",
+                "docType": "EX-99",
+                "filename": "ex99_letter.htm",
+                "description": "LETTER TO THE BOARD",
+                "edgarUrl": "https://www.sec.gov/Archives/edgar/data/7000144/000900014425000104/ex99_letter.htm",
+                "kind": "html",
+                "parseQuality": "local_clean",
+                "parseState": "clean",
+                "totalPages": null,
+                "unresolvedScannedPages": [],
+                "complexFallbackPages": [],
+                "blockCount": 3,
+                "errorMessage": null
+              }
+            ],
+            "exhibitBlocks": [
+              {
+                "id": "0009000144-25-000104-EX99-p0-b0",
+                "filingAccession": "0009000144-25-000104",
+                "exhibitSeq": "EX99",
+                "pageNum": 0,
+                "blockIndex": 0,
+                "text": "Dear Members of the Board of Directors:",
+                "sha256": "6e847d1003c3e1adcf378d7f3666e84e7fa4040e7ddfd2d7cdbfafbabde3c405",
+                "parseQuality": "local_clean"
+              },
+              {
+                "id": "0009000144-25-000104-EX99-p0-b1",
+                "filingAccession": "0009000144-25-000104",
+                "exhibitSeq": "EX99",
+                "pageNum": 0,
+                "blockIndex": 1,
+                "text": "We propose that the Company adopt a comprehensive operating plan that consolidates its regional distribution centers, renegotiates fuel contracts and reduces corporate overhead, which we believe would materially improve margins.",
+                "sha256": "cfb86cec725d40e93ad7781673e07cc52732064236b28ef3202b673f820bb7ba",
+                "parseQuality": "local_clean"
+              },
+              {
+                "id": "0009000144-25-000104-EX99-p0-b2",
+                "filingAccession": "0009000144-25-000104",
+                "exhibitSeq": "EX99",
+                "pageNum": 0,
+                "blockIndex": 2,
+                "text": "We look forward to discussing these recommendations with you.",
+                "sha256": "89f50e4f508e0fcef2855b7681ded4d9f931b750a0ee040ca7a374491bf1b07a",
+                "parseQuality": "local_clean"
+              }
+            ],
+            "edgarUrl": "https://www.sec.gov/Archives/edgar/data/7000144/000900014425000104.txt"
+          }
+        ]
+      },
+      "expectedCatalysts": [
+        {
+          "catalystType": "operational_improvement",
+          "actionStance": "proposing",
+          "requiredParagraphIds": [
+            "0009000144-25-000104-EX99-p0-b1"
+          ]
+        }
+      ]
+    },
+    {
+      "caseId": "governance-declassify-demand",
+      "description": "Initial 13D demanding board declassification and removal of a poison pill.",
+      "tags": [
+        "single_catalyst",
+        "item4"
+      ],
+      "campaign": {
+        "campaignKey": "0007000155:0007500155",
+        "issuerCik": "0007000155",
+        "ticker": "ALBI",
+        "issuerName": "Ashford Lane Bancorp, Inc.",
+        "leadReportingGroupKey": "0007500155",
+        "leadActivistName": "Cobalt Creek Capital LP",
+        "filings": [
+          {
+            "accession": "0009000155-25-000105",
+            "formType": "SCHEDULE 13D",
+            "amendmentNo": 0,
+            "filingDate": "2025-06-02",
+            "edgarAcceptanceTime": "2025-06-02T16:30:00-05:00",
+            "previouslyFiledFlag": false,
+            "item4Text": "The Reporting Persons purchased the Shares based on their belief that the Shares, when purchased, were undervalued and represented an attractive investment opportunity.\n\nThe Reporting Persons demand that the Board declassify the Board so that all directors stand for election annually and redeem the shareholder rights plan adopted without stockholder approval.\n\nExcept as set forth herein, no Reporting Person has any present plan or proposal that would relate to or result in any of the matters set forth in subparagraphs (a) through (j) of Item 4 of Schedule 13D.",
+            "item4Blocks": [
+              "The Reporting Persons purchased the Shares based on their belief that the Shares, when purchased, were undervalued and represented an attractive investment opportunity.",
+              "The Reporting Persons demand that the Board declassify the Board so that all directors stand for election annually and redeem the shareholder rights plan adopted without stockholder approval.",
+              "Except as set forth herein, no Reporting Person has any present plan or proposal that would relate to or result in any of the matters set forth in subparagraphs (a) through (j) of Item 4 of Schedule 13D."
+            ],
+            "reportingPersons": [],
+            "exhibits": [],
+            "exhibitBlocks": [],
+            "edgarUrl": "https://www.sec.gov/Archives/edgar/data/7000155/000900015525000105.txt"
+          }
+        ]
+      },
+      "expectedCatalysts": [
+        {
+          "catalystType": "governance_change",
+          "actionStance": "demanding",
+          "requiredParagraphIds": [
+            "0009000155-25-000105:item4:1"
+          ]
+        }
+      ]
+    },
+    {
+      "caseId": "ceo-replacement-demand",
+      "description": "Initial 13D demanding replacement of the Chief Executive Officer.",
+      "tags": [
+        "single_catalyst",
+        "item4"
+      ],
+      "campaign": {
+        "campaignKey": "0007000166:0007500166",
+        "issuerCik": "0007000166",
+        "ticker": "PCMD",
+        "issuerName": "Pinecrest Medical Devices, Inc.",
+        "leadReportingGroupKey": "0007500166",
+        "leadActivistName": "Redwater Opportunity Partners LP",
+        "filings": [
+          {
+            "accession": "0009000166-25-000106",
+            "formType": "SCHEDULE 13D",
+            "amendmentNo": 0,
+            "filingDate": "2025-07-15",
+            "edgarAcceptanceTime": "2025-07-15T16:30:00-05:00",
+            "previouslyFiledFlag": false,
+            "item4Text": "The Reporting Persons purchased the Shares based on their belief that the Shares, when purchased, were undervalued and represented an attractive investment opportunity.\n\nThe Reporting Persons have informed the Board that they believe the Issuer requires new leadership and demand that the Board immediately begin a search to replace the current Chief Executive Officer.\n\nExcept as set forth herein, no Reporting Person has any present plan or proposal that would relate to or result in any of the matters set forth in subparagraphs (a) through (j) of Item 4 of Schedule 13D.",
+            "item4Blocks": [
+              "The Reporting Persons purchased the Shares based on their belief that the Shares, when purchased, were undervalued and represented an attractive investment opportunity.",
+              "The Reporting Persons have informed the Board that they believe the Issuer requires new leadership and demand that the Board immediately begin a search to replace the current Chief Executive Officer.",
+              "Except as set forth herein, no Reporting Person has any present plan or proposal that would relate to or result in any of the matters set forth in subparagraphs (a) through (j) of Item 4 of Schedule 13D."
+            ],
+            "reportingPersons": [],
+            "exhibits": [],
+            "exhibitBlocks": [],
+            "edgarUrl": "https://www.sec.gov/Archives/edgar/data/7000166/000900016625000106.txt"
+          }
+        ]
+      },
+      "expectedCatalysts": [
+        {
+          "catalystType": "management_change",
+          "actionStance": "demanding",
+          "requiredParagraphIds": [
+            "0009000166-25-000106:item4:1"
+          ]
+        }
+      ]
+    },
+    {
+      "caseId": "merger-opposition",
+      "description": "Initial 13D opposing an announced merger and stating an intent to vote against it.",
+      "tags": [
+        "single_catalyst",
+        "item4"
+      ],
+      "campaign": {
+        "campaignKey": "0007000177:0007500177",
+        "issuerCik": "0007000177",
+        "ticker": "LSCC",
+        "issuerName": "Lakeshore Specialty Chemicals Corp.",
+        "leadReportingGroupKey": "0007500177",
+        "leadActivistName": "Tidewater Event Partners LP",
+        "filings": [
+          {
+            "accession": "0009000177-25-000107",
+            "formType": "SCHEDULE 13D",
+            "amendmentNo": 0,
+            "filingDate": "2025-08-20",
+            "edgarAcceptanceTime": "2025-08-20T16:30:00-05:00",
+            "previouslyFiledFlag": false,
+            "item4Text": "The Reporting Persons purchased the Shares based on their belief that the Shares, when purchased, were undervalued and represented an attractive investment opportunity.\n\nThe Reporting Persons oppose the Issuer's proposed merger with Corvane Materials, Inc., believe the merger consideration substantially undervalues the Issuer, and intend to vote all of their Shares against the merger at the special meeting.\n\nExcept as set forth herein, no Reporting Person has any present plan or proposal that would relate to or result in any of the matters set forth in subparagraphs (a) through (j) of Item 4 of Schedule 13D.",
+            "item4Blocks": [
+              "The Reporting Persons purchased the Shares based on their belief that the Shares, when purchased, were undervalued and represented an attractive investment opportunity.",
+              "The Reporting Persons oppose the Issuer's proposed merger with Corvane Materials, Inc., believe the merger consideration substantially undervalues the Issuer, and intend to vote all of their Shares against the merger at the special meeting.",
+              "Except as set forth herein, no Reporting Person has any present plan or proposal that would relate to or result in any of the matters set forth in subparagraphs (a) through (j) of Item 4 of Schedule 13D."
+            ],
+            "reportingPersons": [],
+            "exhibits": [],
+            "exhibitBlocks": [],
+            "edgarUrl": "https://www.sec.gov/Archives/edgar/data/7000177/000900017725000107.txt"
+          }
+        ]
+      },
+      "expectedCatalysts": [
+        {
+          "catalystType": "m_and_a_opposition",
+          "actionStance": "opposing",
+          "requiredParagraphIds": [
+            "0009000177-25-000107:item4:1"
+          ]
+        }
+      ]
+    },
+    {
+      "caseId": "restructuring-monitoring",
+      "description": "Initial 13D whose only stated plan is to monitor an announced restructuring.",
+      "tags": [
+        "single_catalyst",
+        "item4"
+      ],
+      "campaign": {
+        "campaignKey": "0007000188:0007500188",
+        "issuerCik": "0007000188",
+        "ticker": "SLHT",
+        "issuerName": "Silverleaf Hospitality Trust",
+        "leadReportingGroupKey": "0007500188",
+        "leadActivistName": "Quarry Point Advisors LP",
+        "filings": [
+          {
+            "accession": "0009000188-25-000108",
+            "formType": "SCHEDULE 13D",
+            "amendmentNo": 0,
+            "filingDate": "2025-09-09",
+            "edgarAcceptanceTime": "2025-09-09T16:30:00-05:00",
+            "previouslyFiledFlag": false,
+            "item4Text": "The Reporting Persons purchased the Shares based on their belief that the Shares, when purchased, were undervalued and represented an attractive investment opportunity.\n\nThe Reporting Persons intend to closely monitor the Issuer's implementation of its previously announced restructuring plan and its effect on the value of the Shares, and they have not yet formed any proposal regarding the Issuer.\n\nExcept as set forth herein, no Reporting Person has any present plan or proposal that would relate to or result in any of the matters set forth in subparagraphs (a) through (j) of Item 4 of Schedule 13D.",
+            "item4Blocks": [
+              "The Reporting Persons purchased the Shares based on their belief that the Shares, when purchased, were undervalued and represented an attractive investment opportunity.",
+              "The Reporting Persons intend to closely monitor the Issuer's implementation of its previously announced restructuring plan and its effect on the value of the Shares, and they have not yet formed any proposal regarding the Issuer.",
+              "Except as set forth herein, no Reporting Person has any present plan or proposal that would relate to or result in any of the matters set forth in subparagraphs (a) through (j) of Item 4 of Schedule 13D."
+            ],
+            "reportingPersons": [],
+            "exhibits": [],
+            "exhibitBlocks": [],
+            "edgarUrl": "https://www.sec.gov/Archives/edgar/data/7000188/000900018825000108.txt"
+          }
+        ]
+      },
+      "expectedCatalysts": [
+        {
+          "catalystType": "passive_monitoring",
+          "actionStance": "monitoring",
+          "requiredParagraphIds": [
+            "0009000188-25-000108:item4:1"
+          ]
+        }
+      ]
+    },
+    {
+      "caseId": "headquarters-relocation-support",
+      "description": "Initial 13D stating support for the Issuer's planned headquarters relocation (other stated plan).",
+      "tags": [
+        "single_catalyst",
+        "item4"
+      ],
+      "campaign": {
+        "campaignKey": "0007000199:0007500199",
+        "issuerCik": "0007000199",
+        "ticker": "BWRG",
+        "issuerName": "Brightwater Retail Group, Inc.",
+        "leadReportingGroupKey": "0007500199",
+        "leadActivistName": "Elmstead Capital Management LP",
+        "filings": [
+          {
+            "accession": "0009000199-25-000109",
+            "formType": "SCHEDULE 13D",
+            "amendmentNo": 0,
+            "filingDate": "2025-10-01",
+            "edgarAcceptanceTime": "2025-10-01T16:30:00-05:00",
+            "previouslyFiledFlag": false,
+            "item4Text": "The Reporting Persons purchased the Shares based on their belief that the Shares, when purchased, were undervalued and represented an attractive investment opportunity.\n\nThe Reporting Persons support the Issuer's announced plan to relocate its corporate headquarters to Charlotte, North Carolina, and intend to vote their Shares in favor of the related charter amendment.\n\nExcept as set forth herein, no Reporting Person has any present plan or proposal that would relate to or result in any of the matters set forth in subparagraphs (a) through (j) of Item 4 of Schedule 13D.",
+            "item4Blocks": [
+              "The Reporting Persons purchased the Shares based on their belief that the Shares, when purchased, were undervalued and represented an attractive investment opportunity.",
+              "The Reporting Persons support the Issuer's announced plan to relocate its corporate headquarters to Charlotte, North Carolina, and intend to vote their Shares in favor of the related charter amendment.",
+              "Except as set forth herein, no Reporting Person has any present plan or proposal that would relate to or result in any of the matters set forth in subparagraphs (a) through (j) of Item 4 of Schedule 13D."
+            ],
+            "reportingPersons": [],
+            "exhibits": [],
+            "exhibitBlocks": [],
+            "edgarUrl": "https://www.sec.gov/Archives/edgar/data/7000199/000900019925000109.txt"
+          }
+        ]
+      },
+      "expectedCatalysts": [
+        {
+          "catalystType": "other_stated_plan",
+          "actionStance": "supporting",
+          "requiredParagraphIds": [
+            "0009000199-25-000109:item4:1"
+          ]
+        }
+      ]
+    },
+    {
+      "caseId": "refinancing-exploration",
+      "description": "Initial 13D that explores capital-structure alternatives without a firm proposal.",
+      "tags": [
+        "single_catalyst",
+        "item4"
+      ],
+      "campaign": {
+        "campaignKey": "0007000210:0007500210",
+        "issuerCik": "0007000210",
+        "ticker": "RVES",
+        "issuerName": "Ridgeview Energy Services, Inc.",
+        "leadReportingGroupKey": "0007500210",
+        "leadActivistName": "Kestrel Bay Partners LP",
+        "filings": [
+          {
+            "accession": "0009000210-25-000110",
+            "formType": "SCHEDULE 13D",
+            "amendmentNo": 0,
+            "filingDate": "2025-03-27",
+            "edgarAcceptanceTime": "2025-03-27T16:30:00-05:00",
+            "previouslyFiledFlag": false,
+            "item4Text": "The Reporting Persons purchased the Shares based on their belief that the Shares, when purchased, were undervalued and represented an attractive investment opportunity.\n\nThe Reporting Persons may explore with management alternatives for the Issuer's capital structure, including a refinancing of its 2027 convertible notes, but have not made any proposal to the Issuer.\n\nExcept as set forth herein, no Reporting Person has any present plan or proposal that would relate to or result in any of the matters set forth in subparagraphs (a) through (j) of Item 4 of Schedule 13D.",
+            "item4Blocks": [
+              "The Reporting Persons purchased the Shares based on their belief that the Shares, when purchased, were undervalued and represented an attractive investment opportunity.",
+              "The Reporting Persons may explore with management alternatives for the Issuer's capital structure, including a refinancing of its 2027 convertible notes, but have not made any proposal to the Issuer.",
+              "Except as set forth herein, no Reporting Person has any present plan or proposal that would relate to or result in any of the matters set forth in subparagraphs (a) through (j) of Item 4 of Schedule 13D."
+            ],
+            "reportingPersons": [],
+            "exhibits": [],
+            "exhibitBlocks": [],
+            "edgarUrl": "https://www.sec.gov/Archives/edgar/data/7000210/000900021025000110.txt"
+          }
+        ]
+      },
+      "expectedCatalysts": [
+        {
+          "catalystType": "capital_allocation",
+          "actionStance": "exploring",
+          "requiredParagraphIds": [
+            "0009000210-25-000110:item4:1"
+          ]
+        }
+      ]
+    },
+    {
+      "caseId": "passive-boilerplate-empty",
+      "description": "Initial 13D with only investment-purpose boilerplate; no catalyst is stated.",
+      "tags": [
+        "empty_expected",
+        "item4"
+      ],
+      "campaign": {
+        "campaignKey": "0007000221:0007500221",
+        "issuerCik": "0007000221",
+        "ticker": "OWUC",
+        "issuerName": "Oakmont Water Utilities Co.",
+        "leadReportingGroupKey": "0007500221",
+        "leadActivistName": "Fairhaven Long-Term Fund LP",
+        "filings": [
+          {
+            "accession": "0009000221-25-000111",
+            "formType": "SCHEDULE 13D",
+            "amendmentNo": 0,
+            "filingDate": "2025-01-14",
+            "edgarAcceptanceTime": "2025-01-14T16:30:00-05:00",
+            "previouslyFiledFlag": false,
+            "item4Text": "The Reporting Persons acquired the Shares for investment purposes in the ordinary course of business.\n\nExcept as set forth herein, no Reporting Person has any present plan or proposal that would relate to or result in any of the matters set forth in subparagraphs (a) through (j) of Item 4 of Schedule 13D.",
+            "item4Blocks": [
+              "The Reporting Persons acquired the Shares for investment purposes in the ordinary course of business.",
+              "Except as set forth herein, no Reporting Person has any present plan or proposal that would relate to or result in any of the matters set forth in subparagraphs (a) through (j) of Item 4 of Schedule 13D."
+            ],
+            "reportingPersons": [],
+            "exhibits": [],
+            "exhibitBlocks": [],
+            "edgarUrl": "https://www.sec.gov/Archives/edgar/data/7000221/000900022125000111.txt"
+          }
+        ]
+      },
+      "expectedCatalysts": []
+    },
+    {
+      "caseId": "ownership-update-empty",
+      "description": "Initial 13D plus an additive 13D/A reporting open-market sales; still no catalyst.",
+      "tags": [
+        "empty_expected",
+        "amendment",
+        "item4"
+      ],
+      "campaign": {
+        "campaignKey": "0007000232:0007500232",
+        "issuerCik": "0007000232",
+        "ticker": "WBPC",
+        "issuerName": "Westbrook Packaging Corp.",
+        "leadReportingGroupKey": "0007500232",
+        "leadActivistName": "Linden Grove Investors LP",
+        "filings": [
+          {
+            "accession": "0009000232-25-000112",
+            "formType": "SCHEDULE 13D",
+            "amendmentNo": 0,
+            "filingDate": "2025-02-03",
+            "edgarAcceptanceTime": "2025-02-03T16:30:00-05:00",
+            "previouslyFiledFlag": false,
+            "item4Text": "The Reporting Persons acquired the Shares for investment purposes in the ordinary course of business.\n\nExcept as set forth herein, no Reporting Person has any present plan or proposal that would relate to or result in any of the matters set forth in subparagraphs (a) through (j) of Item 4 of Schedule 13D.",
+            "item4Blocks": [
+              "The Reporting Persons acquired the Shares for investment purposes in the ordinary course of business.",
+              "Except as set forth herein, no Reporting Person has any present plan or proposal that would relate to or result in any of the matters set forth in subparagraphs (a) through (j) of Item 4 of Schedule 13D."
+            ],
+            "reportingPersons": [],
+            "exhibits": [],
+            "exhibitBlocks": [],
+            "edgarUrl": "https://www.sec.gov/Archives/edgar/data/7000232/000900023225000112.txt"
+          },
+          {
+            "accession": "0009000232-25-000113",
+            "formType": "SCHEDULE 13D/A",
+            "amendmentNo": 1,
+            "filingDate": "2025-06-16",
+            "edgarAcceptanceTime": "2025-06-16T16:30:00-05:00",
+            "previouslyFiledFlag": false,
+            "item4Text": "Item 4 is hereby amended and supplemented by adding the following:\n\nBetween June 2, 2025 and June 13, 2025, the Reporting Persons sold Shares in open market transactions for portfolio management purposes.",
+            "item4Blocks": [
+              "Item 4 is hereby amended and supplemented by adding the following:",
+              "Between June 2, 2025 and June 13, 2025, the Reporting Persons sold Shares in open market transactions for portfolio management purposes."
+            ],
+            "reportingPersons": [],
+            "exhibits": [],
+            "exhibitBlocks": [],
+            "edgarUrl": "https://www.sec.gov/Archives/edgar/data/7000232/000900023225000113.txt"
+          }
+        ]
+      },
+      "expectedCatalysts": []
+    },
+    {
+      "caseId": "board-and-sale-multi",
+      "description": "Initial 13D with a board-representation proposal and an exploratory strategic review.",
+      "tags": [
+        "multi_catalyst",
+        "item4"
+      ],
+      "campaign": {
+        "campaignKey": "0007000243:0007500243",
+        "issuerCik": "0007000243",
+        "ticker": "CHFI",
+        "issuerName": "Crescent Harbor Foods, Inc.",
+        "leadReportingGroupKey": "0007500243",
+        "leadActivistName": "Stonebridge Value Partners LP",
+        "filings": [
+          {
+            "accession": "0009000243-25-000114",
+            "formType": "SCHEDULE 13D",
+            "amendmentNo": 0,
+            "filingDate": "2025-04-22",
+            "edgarAcceptanceTime": "2025-04-22T16:30:00-05:00",
+            "previouslyFiledFlag": false,
+            "item4Text": "The Reporting Persons intend to engage with the Board regarding a review of strategic alternatives for the Issuer, which may include a potential sale of the Issuer.\n\nThe Reporting Persons may seek board representation and intend to propose two director candidates for appointment to the Board.\n\nExcept as set forth herein, no Reporting Person has any present plan or proposal that would relate to or result in any of the matters set forth in subparagraphs (a) through (j) of Item 4 of Schedule 13D.",
+            "item4Blocks": [
+              "The Reporting Persons intend to engage with the Board regarding a review of strategic alternatives for the Issuer, which may include a potential sale of the Issuer.",
+              "The Reporting Persons may seek board representation and intend to propose two director candidates for appointment to the Board.",
+              "Except as set forth herein, no Reporting Person has any present plan or proposal that would relate to or result in any of the matters set forth in subparagraphs (a) through (j) of Item 4 of Schedule 13D."
+            ],
+            "reportingPersons": [],
+            "exhibits": [],
+            "exhibitBlocks": [],
+            "edgarUrl": "https://www.sec.gov/Archives/edgar/data/7000243/000900024325000114.txt"
+          }
+        ]
+      },
+      "expectedCatalysts": [
+        {
+          "catalystType": "strategic_alternatives",
+          "actionStance": "exploring",
+          "requiredParagraphIds": [
+            "0009000243-25-000114:item4:0"
+          ]
+        },
+        {
+          "catalystType": "board_representation",
+          "actionStance": "proposing",
+          "requiredParagraphIds": [
+            "0009000243-25-000114:item4:1"
+          ]
+        }
+      ]
+    },
+    {
+      "caseId": "pdf-deck-three-catalysts",
+      "description": "Initial 13D with an EX-99.1 PDF presentation; three catalysts across Item 4 and the PDF.",
+      "tags": [
+        "multi_catalyst",
+        "exhibit_pdf",
+        "item4"
+      ],
+      "campaign": {
+        "campaignKey": "0007000254:0007500254",
+        "issuerCik": "0007000254",
+        "ticker": "SRAI",
+        "issuerName": "Summit Ridge Apparel, Inc.",
+        "leadReportingGroupKey": "0007500254",
+        "leadActivistName": "Blackthorne Activist Partners LP",
+        "filings": [
+          {
+            "accession": "0009000254-25-000115",
+            "formType": "SCHEDULE 13D",
+            "amendmentNo": 0,
+            "filingDate": "2025-05-28",
+            "edgarAcceptanceTime": "2025-05-28T16:30:00-05:00",
+            "previouslyFiledFlag": false,
+            "item4Text": "The Reporting Persons purchased the Shares based on their belief that the Shares, when purchased, were undervalued and represented an attractive investment opportunity.\n\nThe Reporting Persons intend to propose that the Issuer return capital to stockholders through a special dividend funded by the sale of non-core real estate. The Reporting Persons' investor presentation is attached as Exhibit 99.1.\n\nExcept as set forth herein, no Reporting Person has any present plan or proposal that would relate to or result in any of the matters set forth in subparagraphs (a) through (j) of Item 4 of Schedule 13D.",
+            "item4Blocks": [
+              "The Reporting Persons purchased the Shares based on their belief that the Shares, when purchased, were undervalued and represented an attractive investment opportunity.",
+              "The Reporting Persons intend to propose that the Issuer return capital to stockholders through a special dividend funded by the sale of non-core real estate. The Reporting Persons' investor presentation is attached as Exhibit 99.1.",
+              "Except as set forth herein, no Reporting Person has any present plan or proposal that would relate to or result in any of the matters set forth in subparagraphs (a) through (j) of Item 4 of Schedule 13D."
+            ],
+            "reportingPersons": [],
+            "exhibits": [
+              {
+                "accession": "0009000254-25-000115",
+                "sequence": "EX99.1",
+                "docType": "EX-99.1",
+                "filename": "ex991_presentation.pdf",
+                "description": "INVESTOR PRESENTATION",
+                "edgarUrl": "https://www.sec.gov/Archives/edgar/data/7000254/000900025425000115/ex991_presentation.pdf",
+                "kind": "pdf",
+                "parseQuality": "local_clean",
+                "parseState": "clean",
+                "totalPages": 3,
+                "unresolvedScannedPages": [],
+                "complexFallbackPages": [],
+                "blockCount": 3,
+                "errorMessage": null
+              }
+            ],
+            "exhibitBlocks": [
+              {
+                "id": "0009000254-25-000115-EX99.1-p1-b0",
+                "filingAccession": "0009000254-25-000115",
+                "exhibitSeq": "EX99.1",
+                "pageNum": 1,
+                "blockIndex": 0,
+                "text": "Summit Ridge Apparel: A Path to Restoring Value",
+                "sha256": "82da4c0aa9ffa4e665d37195ddd79482300e123693fc580e0d58095e66f2c67d",
+                "parseQuality": "local_clean"
+              },
+              {
+                "id": "0009000254-25-000115-EX99.1-p2-b0",
+                "filingAccession": "0009000254-25-000115",
+                "exhibitSeq": "EX99.1",
+                "pageNum": 2,
+                "blockIndex": 0,
+                "text": "We demand that management close underperforming stores, rationalize the wholesale channel and cut inventory levels to restore gross margins.",
+                "sha256": "d1826aead895095493a76b61d708d87e0388f29a9fd2b01524a0cf44d1cfa97f",
+                "parseQuality": "local_clean"
+              },
+              {
+                "id": "0009000254-25-000115-EX99.1-p3-b0",
+                "filingAccession": "0009000254-25-000115",
+                "exhibitSeq": "EX99.1",
+                "pageNum": 3,
+                "blockIndex": 0,
+                "text": "We demand that the Board replace the current Chief Executive Officer with a leader who has apparel turnaround experience.",
+                "sha256": "c1c62e2b3b1b27c6b386abf3e239ff1fb5f6058bbbc7e844e066b3b2014cafae",
+                "parseQuality": "local_clean"
+              }
+            ],
+            "edgarUrl": "https://www.sec.gov/Archives/edgar/data/7000254/000900025425000115.txt"
+          }
+        ]
+      },
+      "expectedCatalysts": [
+        {
+          "catalystType": "capital_allocation",
+          "actionStance": "proposing",
+          "requiredParagraphIds": [
+            "0009000254-25-000115:item4:1"
+          ]
+        },
+        {
+          "catalystType": "operational_improvement",
+          "actionStance": "demanding",
+          "requiredParagraphIds": [
+            "0009000254-25-000115-EX99.1-p2-b0"
+          ]
+        },
+        {
+          "catalystType": "management_change",
+          "actionStance": "demanding",
+          "requiredParagraphIds": [
+            "0009000254-25-000115-EX99.1-p3-b0"
+          ]
+        }
+      ]
+    },
+    {
+      "caseId": "legacy-amendment-nomination",
+      "description": "Campaign opens on an additive 13D/A with no known base, so only the incremental paragraphs are in scope.",
+      "tags": [
+        "incremental_amendment_only",
+        "amendment",
+        "item4"
+      ],
+      "campaign": {
+        "campaignKey": "0007000265:0007500265",
+        "issuerCik": "0007000265",
+        "ticker": "FRAL",
+        "issuerName": "Fernhill Regional Airlines, Inc.",
+        "leadReportingGroupKey": "0007500265",
+        "leadActivistName": "Copperline Partners LP",
+        "filings": [
+          {
+            "accession": "0009000265-25-000116",
+            "formType": "SCHEDULE 13D/A",
+            "amendmentNo": 4,
+            "filingDate": "2025-02-25",
+            "edgarAcceptanceTime": "2025-02-25T16:30:00-05:00",
+            "previouslyFiledFlag": false,
+            "item4Text": "Item 4 is hereby amended and supplemented by adding the following:\n\nOn February 24, 2025, the Reporting Persons delivered a formal notice to the Issuer nominating three director candidates for election at the 2025 annual meeting of stockholders.",
+            "item4Blocks": [
+              "Item 4 is hereby amended and supplemented by adding the following:",
+              "On February 24, 2025, the Reporting Persons delivered a formal notice to the Issuer nominating three director candidates for election at the 2025 annual meeting of stockholders."
+            ],
+            "reportingPersons": [],
+            "exhibits": [],
+            "exhibitBlocks": [],
+            "edgarUrl": "https://www.sec.gov/Archives/edgar/data/7000265/000900026525000116.txt"
+          }
+        ]
+      },
+      "expectedCatalysts": [
+        {
+          "catalystType": "board_representation",
+          "actionStance": "proposing",
+          "requiredParagraphIds": [
+            "0009000265-25-000116:item4:1"
+          ]
+        }
+      ]
+    },
+    {
+      "caseId": "indeterminate-amendment-governance",
+      "description": "Indeterminate 13D/A demotes the original strategic-review paragraph to uncertain; only the new governance proposal is in scope.",
+      "tags": [
+        "incremental_amendment_only",
+        "amendment",
+        "item4"
+      ],
+      "campaign": {
+        "campaignKey": "0007000276:0007500276",
+        "issuerCik": "0007000276",
+        "ticker": "HCPI",
+        "issuerName": "Hollis Creek Pharmaceuticals, Inc.",
+        "leadReportingGroupKey": "0007500276",
+        "leadActivistName": "Arbor Gate Capital LP",
+        "filings": [
+          {
+            "accession": "0009000276-25-000117",
+            "formType": "SCHEDULE 13D",
+            "amendmentNo": 0,
+            "filingDate": "2025-03-11",
+            "edgarAcceptanceTime": "2025-03-11T16:30:00-05:00",
+            "previouslyFiledFlag": false,
+            "item4Text": "The Reporting Persons purchased the Shares based on their belief that the Shares, when purchased, were undervalued and represented an attractive investment opportunity.\n\nThe Reporting Persons demand that the Board commence a formal process to sell the Issuer.\n\nExcept as set forth herein, no Reporting Person has any present plan or proposal that would relate to or result in any of the matters set forth in subparagraphs (a) through (j) of Item 4 of Schedule 13D.",
+            "item4Blocks": [
+              "The Reporting Persons purchased the Shares based on their belief that the Shares, when purchased, were undervalued and represented an attractive investment opportunity.",
+              "The Reporting Persons demand that the Board commence a formal process to sell the Issuer.",
+              "Except as set forth herein, no Reporting Person has any present plan or proposal that would relate to or result in any of the matters set forth in subparagraphs (a) through (j) of Item 4 of Schedule 13D."
+            ],
+            "reportingPersons": [],
+            "exhibits": [],
+            "exhibitBlocks": [],
+            "edgarUrl": "https://www.sec.gov/Archives/edgar/data/7000276/000900027625000117.txt"
+          },
+          {
+            "accession": "0009000276-25-000118",
+            "formType": "SCHEDULE 13D/A",
+            "amendmentNo": 1,
+            "filingDate": "2025-08-05",
+            "edgarAcceptanceTime": "2025-08-05T16:30:00-05:00",
+            "previouslyFiledFlag": false,
+            "item4Text": "Item 4 is hereby amended as follows:\n\nThe Reporting Persons have submitted a stockholder proposal for the 2026 annual meeting requesting that the Board adopt majority voting in uncontested director elections.",
+            "item4Blocks": [
+              "Item 4 is hereby amended as follows:",
+              "The Reporting Persons have submitted a stockholder proposal for the 2026 annual meeting requesting that the Board adopt majority voting in uncontested director elections."
+            ],
+            "reportingPersons": [],
+            "exhibits": [],
+            "exhibitBlocks": [],
+            "edgarUrl": "https://www.sec.gov/Archives/edgar/data/7000276/000900027625000118.txt"
+          }
+        ]
+      },
+      "expectedCatalysts": [
+        {
+          "catalystType": "governance_change",
+          "actionStance": "proposing",
+          "requiredParagraphIds": [
+            "0009000276-25-000118:item4:1"
+          ]
+        }
+      ]
+    },
+    {
+      "caseId": "unresolved-partial-restatement-support",
+      "description": "Partial 13D/A whose quoted target matches nothing; prior paragraphs become uncertain. Item 4 and an EX-99 HTML press release support a new interim CEO.",
+      "tags": [
+        "incremental_amendment_only",
+        "amendment",
+        "exhibit_html",
+        "item4"
+      ],
+      "campaign": {
+        "campaignKey": "0007000287:0007500287",
+        "issuerCik": "0007000287",
+        "ticker": "MPIH",
+        "issuerName": "Marlow Point Insurance Holdings, Inc.",
+        "leadReportingGroupKey": "0007500287",
+        "leadActivistName": "Juniper Hill Partners LP",
+        "filings": [
+          {
+            "accession": "0009000287-25-000119",
+            "formType": "SCHEDULE 13D",
+            "amendmentNo": 0,
+            "filingDate": "2025-04-01",
+            "edgarAcceptanceTime": "2025-04-01T16:30:00-05:00",
+            "previouslyFiledFlag": false,
+            "item4Text": "The Reporting Persons purchased the Shares based on their belief that the Shares, when purchased, were undervalued and represented an attractive investment opportunity.\n\nThe Reporting Persons intend to oppose any plan by the Board to issue additional equity at current prices.\n\nExcept as set forth herein, no Reporting Person has any present plan or proposal that would relate to or result in any of the matters set forth in subparagraphs (a) through (j) of Item 4 of Schedule 13D.",
+            "item4Blocks": [
+              "The Reporting Persons purchased the Shares based on their belief that the Shares, when purchased, were undervalued and represented an attractive investment opportunity.",
+              "The Reporting Persons intend to oppose any plan by the Board to issue additional equity at current prices.",
+              "Except as set forth herein, no Reporting Person has any present plan or proposal that would relate to or result in any of the matters set forth in subparagraphs (a) through (j) of Item 4 of Schedule 13D."
+            ],
+            "reportingPersons": [],
+            "exhibits": [],
+            "exhibitBlocks": [],
+            "edgarUrl": "https://www.sec.gov/Archives/edgar/data/7000287/000900028725000119.txt"
+          },
+          {
+            "accession": "0009000287-25-000120",
+            "formType": "SCHEDULE 13D/A",
+            "amendmentNo": 1,
+            "filingDate": "2025-09-17",
+            "edgarAcceptanceTime": "2025-09-17T16:30:00-05:00",
+            "previouslyFiledFlag": false,
+            "item4Text": "The paragraph of Item 4 beginning \"The Reporting Persons previously delivered a confidential letter to the Board concerning executive succession\" is hereby deleted and replaced with the following:\n\nThe Reporting Persons support the Board's appointment of Dana Whitfield as interim Chief Executive Officer, as described in the joint press release attached as Exhibit 99.",
+            "item4Blocks": [
+              "The paragraph of Item 4 beginning \"The Reporting Persons previously delivered a confidential letter to the Board concerning executive succession\" is hereby deleted and replaced with the following:",
+              "The Reporting Persons support the Board's appointment of Dana Whitfield as interim Chief Executive Officer, as described in the joint press release attached as Exhibit 99."
+            ],
+            "reportingPersons": [],
+            "exhibits": [
+              {
+                "accession": "0009000287-25-000120",
+                "sequence": "EX99",
+                "docType": "EX-99",
+                "filename": "ex99_letter.htm",
+                "description": "JOINT PRESS RELEASE",
+                "edgarUrl": "https://www.sec.gov/Archives/edgar/data/7000287/000900028725000120/ex99_letter.htm",
+                "kind": "html",
+                "parseQuality": "local_clean",
+                "parseState": "clean",
+                "totalPages": null,
+                "unresolvedScannedPages": [],
+                "complexFallbackPages": [],
+                "blockCount": 1,
+                "errorMessage": null
+              }
+            ],
+            "exhibitBlocks": [
+              {
+                "id": "0009000287-25-000120-EX99-p0-b0",
+                "filingAccession": "0009000287-25-000120",
+                "exhibitSeq": "EX99",
+                "pageNum": 0,
+                "blockIndex": 0,
+                "text": "Juniper Hill Partners today announced its full support for the appointment of Dana Whitfield as interim Chief Executive Officer of Marlow Point Insurance Holdings.",
+                "sha256": "a9c152ee7ee590ff7a265807d01ac573eedfb517b6028ffe2873cf9d4a816b04",
+                "parseQuality": "local_clean"
+              }
+            ],
+            "edgarUrl": "https://www.sec.gov/Archives/edgar/data/7000287/000900028725000120.txt"
+          }
+        ]
+      },
+      "expectedCatalysts": [
+        {
+          "catalystType": "management_change",
+          "actionStance": "supporting",
+          "requiredParagraphIds": [
+            "0009000287-25-000120:item4:1"
+          ]
+        }
+      ]
+    },
+    {
+      "caseId": "full-restatement-merger-fight",
+      "description": "A full-restatement 13D/A supersedes the original operational thesis; the new Item 4 opposes a merger and an EX-99.1 PDF demands board seats.",
+      "tags": [
+        "multi_catalyst",
+        "amendment",
+        "exhibit_pdf",
+        "item4"
+      ],
+      "campaign": {
+        "campaignKey": "0007000298:0007500298",
+        "issuerCik": "0007000298",
+        "ticker": "TVSC",
+        "issuerName": "Torrance Valley Semiconductor Corp.",
+        "leadReportingGroupKey": "0007500298",
+        "leadActivistName": "Halcyon Ridge Capital LP",
+        "filings": [
+          {
+            "accession": "0009000298-25-000121",
+            "formType": "SCHEDULE 13D",
+            "amendmentNo": 0,
+            "filingDate": "2025-01-29",
+            "edgarAcceptanceTime": "2025-01-29T16:30:00-05:00",
+            "previouslyFiledFlag": false,
+            "item4Text": "The Reporting Persons purchased the Shares based on their belief that the Shares, when purchased, were undervalued and represented an attractive investment opportunity.\n\nThe Reporting Persons intend to propose that management reduce research and development spending on legacy product lines.\n\nExcept as set forth herein, no Reporting Person has any present plan or proposal that would relate to or result in any of the matters set forth in subparagraphs (a) through (j) of Item 4 of Schedule 13D.",
+            "item4Blocks": [
+              "The Reporting Persons purchased the Shares based on their belief that the Shares, when purchased, were undervalued and represented an attractive investment opportunity.",
+              "The Reporting Persons intend to propose that management reduce research and development spending on legacy product lines.",
+              "Except as set forth herein, no Reporting Person has any present plan or proposal that would relate to or result in any of the matters set forth in subparagraphs (a) through (j) of Item 4 of Schedule 13D."
+            ],
+            "reportingPersons": [],
+            "exhibits": [],
+            "exhibitBlocks": [],
+            "edgarUrl": "https://www.sec.gov/Archives/edgar/data/7000298/000900029825000121.txt"
+          },
+          {
+            "accession": "0009000298-25-000122",
+            "formType": "SCHEDULE 13D/A",
+            "amendmentNo": 2,
+            "filingDate": "2025-10-14",
+            "edgarAcceptanceTime": "2025-10-14T16:30:00-05:00",
+            "previouslyFiledFlag": false,
+            "item4Text": "Item 4 is hereby amended and restated in its entirety to read as follows:\n\nThe Reporting Persons oppose the Issuer's pending acquisition of Velora Photonics, Inc. and intend to vote against the share issuance required to complete it. The Reporting Persons' presentation to stockholders is attached as Exhibit 99.1.\n\nExcept as set forth herein, no Reporting Person has any present plan or proposal that would relate to or result in any of the matters set forth in subparagraphs (a) through (j) of Item 4 of Schedule 13D.",
+            "item4Blocks": [
+              "Item 4 is hereby amended and restated in its entirety to read as follows:",
+              "The Reporting Persons oppose the Issuer's pending acquisition of Velora Photonics, Inc. and intend to vote against the share issuance required to complete it. The Reporting Persons' presentation to stockholders is attached as Exhibit 99.1.",
+              "Except as set forth herein, no Reporting Person has any present plan or proposal that would relate to or result in any of the matters set forth in subparagraphs (a) through (j) of Item 4 of Schedule 13D."
+            ],
+            "reportingPersons": [],
+            "exhibits": [
+              {
+                "accession": "0009000298-25-000122",
+                "sequence": "EX99.1",
+                "docType": "EX-99.1",
+                "filename": "ex991_presentation.pdf",
+                "description": "PRESENTATION TO STOCKHOLDERS",
+                "edgarUrl": "https://www.sec.gov/Archives/edgar/data/7000298/000900029825000122/ex991_presentation.pdf",
+                "kind": "pdf",
+                "parseQuality": "local_clean",
+                "parseState": "clean",
+                "totalPages": 2,
+                "unresolvedScannedPages": [],
+                "complexFallbackPages": [],
+                "blockCount": 2,
+                "errorMessage": null
+              }
+            ],
+            "exhibitBlocks": [
+              {
+                "id": "0009000298-25-000122-EX99.1-p1-b0",
+                "filingAccession": "0009000298-25-000122",
+                "exhibitSeq": "EX99.1",
+                "pageNum": 1,
+                "blockIndex": 0,
+                "text": "Why Torrance Valley Stockholders Should Vote AGAINST the Velora Share Issuance",
+                "sha256": "65a34e697dc47fc2a0c39519f202f177440dbbcc477e007da6e5e7008d178992",
+                "parseQuality": "local_clean"
+              },
+              {
+                "id": "0009000298-25-000122-EX99.1-p2-b0",
+                "filingAccession": "0009000298-25-000122",
+                "exhibitSeq": "EX99.1",
+                "pageNum": 2,
+                "blockIndex": 0,
+                "text": "We demand that the Board add two independent directors nominated by Halcyon Ridge before any further acquisition is considered.",
+                "sha256": "b86c7316f4fc2cd9b5f5cbf06a7fc1a4ef637d5d4841fa86c457c529089989c0",
+                "parseQuality": "local_clean"
+              }
+            ],
+            "edgarUrl": "https://www.sec.gov/Archives/edgar/data/7000298/000900029825000122.txt"
+          }
+        ]
+      },
+      "expectedCatalysts": [
+        {
+          "catalystType": "m_and_a_opposition",
+          "actionStance": "opposing",
+          "requiredParagraphIds": [
+            "0009000298-25-000122:item4:1"
+          ]
+        },
+        {
+          "catalystType": "board_representation",
+          "actionStance": "demanding",
+          "requiredParagraphIds": [
+            "0009000298-25-000122-EX99.1-p2-b0"
+          ]
+        }
+      ]
+    }
+  ]
+}

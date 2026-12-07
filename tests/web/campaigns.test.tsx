@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   ApiEnvelope,
   CampaignDetail,
+  CampaignExtraction,
   CampaignFiling,
   CampaignParagraph,
   CampaignsListData,
@@ -15,6 +16,7 @@ import type {
   ReleaseManifest,
   ReportingPerson,
 } from '../../src/shared/contracts.ts';
+import { PENDING_CAMPAIGN_EXTRACTION } from '../../src/shared/contracts.ts';
 import { App, createAppQueryClient, createAppRouter } from '../../src/web/app.tsx';
 
 // ---------------------------------------------------------------------------
@@ -151,6 +153,8 @@ const ACME: CampaignSummary = {
   extractionScope: 'full_current_state',
   exhibitWarnings: ['unresolved_scanned_page', 'local_complex_layout_fallback'],
   latestEdgarUrl: `${EDGAR}/320193/000092166926000300/`,
+  extractionStatus: 'pending_extraction',
+  catalystCount: 0,
 };
 
 const GLOBEX: CampaignSummary = {
@@ -172,6 +176,8 @@ const GLOBEX: CampaignSummary = {
   extractionScope: 'incremental_amendment_only',
   exhibitWarnings: ['unresolved_image_only_exhibit'],
   latestEdgarUrl: `${EDGAR}/51143/000110465926000456/`,
+  extractionStatus: 'pending_extraction',
+  catalystCount: 0,
 };
 
 const G0 = '0001104659-24-000010';
@@ -242,6 +248,7 @@ const GLOBEX_DETAIL: CampaignDetail = {
   currentActiveEvidence: [P],
   historyParagraphs: [P, S, R, Q],
   transitions: [],
+  extraction: { ...PENDING_CAMPAIGN_EXTRACTION, catalysts: [] },
 };
 
 const ACME_DETAIL: CampaignDetail = {
@@ -251,6 +258,7 @@ const ACME_DETAIL: CampaignDetail = {
   currentActiveEvidence: [],
   historyParagraphs: [],
   transitions: [],
+  extraction: { ...PENDING_CAMPAIGN_EXTRACTION, catalysts: [] },
 };
 
 function list(releaseId: string, campaigns: CampaignSummary[]): ApiEnvelope<CampaignsListData> {
@@ -276,11 +284,13 @@ function filtered(url: URL): CampaignSummary[] {
   const q = url.searchParams.get('q')?.toLowerCase();
   const uncertainty = url.searchParams.get('uncertaintyState');
   const warning = url.searchParams.get('hasExhibitWarning');
+  const thesis = url.searchParams.get('extractionStatus');
   return [ACME, GLOBEX].filter(
     (c) =>
       (!q || `${c.issuerName} ${c.ticker} ${c.issuerCik} ${c.leadActivistName}`.toLowerCase().includes(q)) &&
       (!uncertainty || c.uncertaintyState === uncertainty) &&
-      (!warning || (c.exhibitWarnings.length > 0) === (warning === 'true')),
+      (!warning || (c.exhibitWarnings.length > 0) === (warning === 'true')) &&
+      (!thesis || c.extractionStatus === thesis),
   );
 }
 
@@ -723,5 +733,241 @@ describe('/campaigns snapshot pinning', () => {
     const baseSelect = within(detail).getByLabelText('Base filing') as HTMLSelectElement;
     expect(baseSelect.options[0]!.text).toContain('13D/A #5');
     expect(baseSelect.options[1]!.text).toContain('13D/A #6');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Phase 2: extracted thesis display
+// ---------------------------------------------------------------------------
+
+const ITEM4_CITE = `${G2}:item4:0`;
+const EXHIBIT_CITE = `${G2}-EX99.1-p3-b0`;
+const MISSING_CITE = `${G2}-EX99.2-p2-b4`;
+
+const THESIS_ITEM4 = paragraph(ITEM4_CITE, G2, 'Harbor Fund intends to seek two seats on the Board at the 2027 annual meeting.', 'verified_incremental');
+const THESIS_EXHIBIT = paragraph(EXHIBIT_CITE, G2, 'Harbor Fund urges the Board to explore a sale of the Company.', 'verified_incremental', {
+  sourceKind: 'exhibit_pdf',
+  exhibitSeq: 'EX99.1',
+  pageNum: 3,
+  edgarUrl: `${EDGAR}/51143/000110465926000456/ex99-1.pdf`,
+});
+
+const VERIFIED_EXTRACTION: CampaignExtraction = {
+  status: 'citations_valid',
+  cacheKey: 'f'.repeat(64),
+  aiProfile: 'default-profile',
+  provider: 'provider-x',
+  modelId: 'model-x-2026',
+  extractedAt: '2026-12-05T18:30:00.000Z',
+  withheldReason: null,
+  catalysts: [
+    {
+      catalystType: 'board_representation',
+      actionStance: 'demanding',
+      summary: 'Harbor Fund seeks two board seats at the next annual meeting.',
+      paragraphIds: [ITEM4_CITE],
+    },
+    {
+      catalystType: 'm_and_a_opposition',
+      actionStance: 'proposing',
+      summary: 'Harbor Fund urges the Board to explore a sale of the Company.',
+      paragraphIds: [EXHIBIT_CITE, MISSING_CITE],
+    },
+  ],
+};
+
+const JARGON = [
+  'citations_valid',
+  'pending_extraction',
+  'withheld_extraction_failed',
+  'withheld_input_too_large',
+  'skipped_empty_scope',
+  'board_representation',
+  'm_and_a_opposition',
+  'demanding',
+  'cacheKey',
+  'f'.repeat(64),
+  'LangGraph',
+  'StateGraph',
+  'sidecar',
+  'verifierErrors',
+  'Zod',
+  'SHA-256',
+  'model-x-2026',
+  'provider-x',
+  'default-profile',
+];
+
+function expectNoJargon(element: HTMLElement) {
+  const text = element.textContent ?? '';
+  for (const term of JARGON) expect(text).not.toContain(term);
+}
+
+function thesisCampaign(extraction: CampaignExtraction, overrides: Partial<CampaignSummary> = {}): CampaignDetail {
+  const campaign: CampaignSummary = {
+    ...GLOBEX,
+    campaignKey: '0000099999:harbor',
+    issuerCik: '0000099999',
+    ticker: 'INTC',
+    issuerName: 'Initech Inc',
+    extractionStatus: extraction.status,
+    catalystCount: extraction.catalysts.length,
+    ...overrides,
+  };
+  return {
+    ...GLOBEX_DETAIL,
+    campaign,
+    currentActiveEvidence: [P, THESIS_ITEM4, THESIS_EXHIBIT],
+    historyParagraphs: [Q, S, R, P, THESIS_ITEM4, THESIS_EXHIBIT],
+    extraction,
+  };
+}
+
+async function renderThesis(detailData: CampaignDetail) {
+  stubApi({
+    campaigns: () => json(list('rel-a', [detailData.campaign])),
+    detail: () => json({ releaseId: 'rel-a', builtAt: BUILT_AT, data: detailData }),
+    current: current('rel-a'),
+  });
+  renderCampaigns();
+  const row = (await screen.findAllByTestId('campaign-row'))[0]!;
+  const detail = await selectCampaign(detailData.campaign.issuerName);
+  return { row, detail, thesis: within(detail).getByTestId('campaign-thesis') };
+}
+
+describe('/campaigns extracted thesis', () => {
+  it('renders verified catalysts with readable labels, source citations and SEC EDGAR links', async () => {
+    const { row, detail, thesis } = await renderThesis(thesisCampaign(VERIFIED_EXTRACTION));
+
+    const cell = within(row).getByTestId('campaign-thesis-cell');
+    expect(within(cell).getByTestId('badge-thesis').textContent).toBe('Verified thesis');
+    expect(cell.textContent).toContain('2 catalysts');
+    expect(within(screen.getByRole('table')).getByRole('columnheader', { name: 'Thesis' })).toBeTruthy();
+
+    // The thesis sits above the tabs; the Item 4 diff stays the default view.
+    expect(within(detail).getByTestId('item4-diff')).toBeTruthy();
+    expect(within(detail).getByRole('tab', { name: 'Item 4 changes' }).getAttribute('aria-selected')).toBe('true');
+
+    expect(within(thesis).getByRole('heading', { name: 'Thesis & catalysts' })).toBeTruthy();
+    expect(within(thesis).getByTestId('badge-thesis').textContent).toBe('Verified thesis');
+    expect(thesis.textContent).toContain('2 catalysts');
+    expect(thesis.textContent).toContain('Extracted ');
+    expect(within(thesis).getByTestId('thesis-incremental-note').textContent).toBe(
+      'Extracted strictly from verified incremental amendment text; unverified prior baseline paragraphs were excluded.',
+    );
+
+    const cards = within(thesis).getAllByTestId('catalyst-card');
+    expect(cards).toHaveLength(2);
+    expect(within(cards[0]!).getByTestId('catalyst-type').textContent).toBe('Board representation');
+    expect(within(cards[0]!).getByTestId('catalyst-stance').textContent).toBe('Demanding');
+    expect(cards[0]!.textContent).toContain('Harbor Fund seeks two board seats at the next annual meeting.');
+    expect(within(cards[1]!).getByTestId('catalyst-type').textContent).toBe('M&A opposition');
+    expect(within(cards[1]!).getByTestId('catalyst-stance').textContent).toBe('Proposing');
+
+    const first = within(cards[0]!).getAllByTestId('catalyst-citation');
+    expect(first.map((chip) => chip.querySelector('button')?.textContent)).toEqual(['Item 4 · ¶1']);
+    expect(within(first[0]!).getByRole('link', { name: 'SEC EDGAR ↗' }).getAttribute('href')).toBe(THESIS_ITEM4.edgarUrl);
+
+    const second = within(cards[1]!).getAllByTestId('catalyst-citation');
+    expect(second.map((chip) => chip.textContent)).toEqual(['Exhibit EX99.1 · p. 3 · ¶1SEC EDGAR ↗', 'Exhibit EX99.2 · p. 2 · ¶5']);
+    const exhibitLink = within(second[0]!).getByRole('link', { name: 'SEC EDGAR ↗' });
+    expect(exhibitLink.getAttribute('href')).toBe(THESIS_EXHIBIT.edgarUrl);
+    expect(exhibitLink.getAttribute('target')).toBe('_blank');
+    expect(exhibitLink.getAttribute('rel')).toBe('noopener noreferrer');
+    // A citation outside the loaded evidence keeps its label but offers nothing to inspect.
+    expect(second[1]!.querySelector('button')).toBeNull();
+    expect(second[1]!.querySelector('a')).toBeNull();
+
+    expectNoJargon(thesis);
+    expectNoJargon(row);
+
+    fireEvent.click(within(second[0]!).getByRole('button', { name: 'Show cited text: Exhibit EX99.1 · p. 3 · ¶1' }));
+    expect(within(detail).getByRole('tab', { name: /Evidence/ }).getAttribute('aria-selected')).toBe('true');
+    const anchor = document.getElementById(`evidence-para-${EXHIBIT_CITE}`)!;
+    expect(within(detail).getByTestId('current-evidence').contains(anchor)).toBe(true);
+    expect(anchor.classList.contains('paragraph--highlighted')).toBe(true);
+    expect(anchor.textContent).toContain(THESIS_EXHIBIT.text);
+    const highlighted = within(detail)
+      .getAllByTestId('evidence-paragraph')
+      .filter((el) => el.classList.contains('paragraph--highlighted'));
+    // Highlighted in current evidence and in permanent history, never on another paragraph.
+    expect(highlighted).toHaveLength(2);
+    expect(highlighted.every((el) => el.textContent?.includes(THESIS_EXHIBIT.text))).toBe(true);
+  });
+
+  it('states plainly when a verified thesis has no catalysts', async () => {
+    const { row, thesis } = await renderThesis(
+      thesisCampaign({ ...VERIFIED_EXTRACTION, catalysts: [] }, { extractionScope: 'full_current_state' }),
+    );
+    expect(within(row).getByTestId('campaign-thesis-cell').textContent).toBe('Verified thesisNo catalysts stated');
+    expect(within(thesis).getByTestId('badge-thesis').textContent).toBe('Verified thesis');
+    expect(thesis.textContent).toContain('No specific activist catalysts or proposals were stated in the verified filing text.');
+    expect(within(thesis).queryAllByTestId('catalyst-card')).toHaveLength(0);
+    expect(within(thesis).queryByTestId('thesis-incremental-note')).toBeNull();
+    expectNoJargon(thesis);
+  });
+
+  it('shows a pending review state before extraction has run', async () => {
+    stubApi({ campaigns: (url) => json(list('rel-a', filtered(url))), current: current('rel-a') });
+    renderCampaigns();
+    const rows = await screen.findAllByTestId('campaign-row');
+    for (const row of rows) {
+      expect(within(row).getByTestId('campaign-thesis-cell').textContent).toBe('Pending review');
+    }
+    const detail = await selectCampaign('Acme Corp');
+    const thesis = within(detail).getByTestId('campaign-thesis');
+    expect(within(thesis).getByTestId('badge-thesis').textContent).toBe('Pending review');
+    expect(thesis.textContent).toContain(
+      'Automated catalyst extraction has not been run for this campaign yet. Review Item 4 changes and filing evidence below.',
+    );
+    expectNoJargon(thesis);
+  });
+
+  it.each([
+    {
+      status: 'withheld_extraction_failed' as const,
+      withheldReason: null,
+      expected: 'could not be matched to the filing text with confidence',
+    },
+    {
+      status: 'withheld_input_too_large' as const,
+      withheldReason: 'The filing text in scope exceeds the length that can be summarized reliably.',
+      expected: 'The filing text in scope exceeds the length that can be summarized reliably.',
+    },
+  ])('withholds the thesis with a plain-English reason ($status)', async ({ status, withheldReason, expected }) => {
+    const { row, thesis } = await renderThesis(
+      thesisCampaign({ ...VERIFIED_EXTRACTION, status, withheldReason, catalysts: [] }),
+    );
+    expect(within(row).getByTestId('campaign-thesis-cell').textContent).toBe('Withheld');
+    expect(within(thesis).getByTestId('badge-thesis').textContent).toBe('Withheld');
+    expect(thesis.textContent).toContain(expected);
+    expect(within(thesis).queryAllByTestId('catalyst-card')).toHaveLength(0);
+    expectNoJargon(thesis);
+  });
+
+  it('explains when no verified text was in scope', async () => {
+    const { thesis } = await renderThesis(
+      thesisCampaign({ ...VERIFIED_EXTRACTION, status: 'skipped_empty_scope', catalysts: [] }),
+    );
+    expect(within(thesis).getByTestId('badge-thesis').textContent).toBe('No text in scope');
+    expect(thesis.textContent).toContain('No verified Item 4 or exhibit text was available to summarize for this campaign.');
+    expectNoJargon(thesis);
+  });
+
+  it('filters campaigns by thesis status and lists the filter in the no-matches state', async () => {
+    const api = stubApi({ campaigns: (url) => json(list('rel-a', filtered(url))), current: current('rel-a') });
+    const { router } = renderCampaigns();
+    expect(await screen.findAllByTestId('campaign-row')).toHaveLength(2);
+
+    fireEvent.click(within(screen.getByRole('group', { name: 'Thesis' })).getByRole('button', { name: 'Verified' }));
+    const empty = await screen.findByTestId('empty-no-matches');
+    expect(api.listCalls().at(-1)!.searchParams.get('extractionStatus')).toBe('citations_valid');
+    expect(router.state.location.search).toMatchObject({ thesis: 'citations_valid' });
+    expect(empty.textContent).toContain('Thesis: Verified');
+    expectNoJargon(empty);
+
+    fireEvent.click(within(empty).getByRole('button', { name: 'Reset filters' }));
+    expect(await screen.findAllByTestId('campaign-row')).toHaveLength(2);
+    expect(router.state.location.search.thesis).toBeUndefined();
   });
 });

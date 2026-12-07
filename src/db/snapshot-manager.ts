@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import {
   AmendmentTransitionSchema,
   CampaignDetailSchema,
+  CampaignExtractionSchema,
   CampaignParagraphSchema,
   CampaignSummarySchema,
   CampaignsListDataSchema,
@@ -25,6 +26,7 @@ import {
   type AmendmentTransition,
   type ApiEnvelope,
   type CampaignDetail,
+  type CampaignExtraction,
   type CampaignFiling,
   type CampaignParagraph,
   type CampaignSummary,
@@ -390,7 +392,7 @@ const CAMPAIGNS_SUMMARY_SQL = `
 const CAMPAIGN_COLUMNS = `campaign_key, issuer_cik, ticker, issuer_name, lead_reporting_group_key, lead_activist_name,
   latest_form_type, latest_amendment_no, latest_filing_date, latest_acceptance_time, filing_count, exhibit_count,
   has_13g_switch, pre_xml_legacy_base, uncertainty_state, extraction_scope, exhibit_warnings_json,
-  resolved_exhibits_digest, latest_edgar_url`;
+  resolved_exhibits_digest, latest_edgar_url, extraction_status, catalyst_count`;
 
 type Row = Record<string, unknown>;
 
@@ -433,6 +435,10 @@ async function queryCampaigns(handle: ReleaseHandle, options: CampaignsQueryOpti
   }
   if (options?.hasExhibitWarning === 'true') where.push(HAS_EXHIBIT_WARNING_SQL);
   if (options?.hasExhibitWarning === 'false') where.push(`NOT ${HAS_EXHIBIT_WARNING_SQL}`);
+  if (options?.extractionStatus) {
+    where.push('extraction_status = ?');
+    params.push(options.extractionStatus);
+  }
   const listSql = `SELECT ${CAMPAIGN_COLUMNS} FROM campaigns_13d${
     where.length > 0 ? ` WHERE ${where.join(' AND ')}` : ''
   } ORDER BY CAST(latest_acceptance_time AS TIMESTAMPTZ) DESC, campaign_key ASC`;
@@ -488,6 +494,9 @@ async function queryCampaignDetail(handle: ReleaseHandle, campaignKey: string): 
       'SELECT * FROM campaign_transitions_13d WHERE campaign_key = ? ORDER BY transition_order ASC',
       [campaignKey],
     );
+    const extractionRow = (
+      await readRows(conn, 'SELECT * FROM campaign_extractions_13d WHERE campaign_key = ?', [campaignKey])
+    )[0];
 
     const personsByAccession = groupBy(personRows.map((r) => [String(r.accession), rowToReportingPerson(r)] as const));
     const exhibitsByAccession = groupBy(exhibitRows.map((r) => [String(r.accession), rowToExhibit(r)] as const));
@@ -504,7 +513,21 @@ async function queryCampaignDetail(handle: ReleaseHandle, campaignKey: string): 
       currentActiveEvidence: historyParagraphs.filter((p) => p.state === currentState),
       historyParagraphs,
       transitions: transitionRows.map(rowToTransition),
+      ...(extractionRow && { extraction: rowToExtraction(extractionRow) }),
     });
+  });
+}
+
+function rowToExtraction(row: Row): CampaignExtraction {
+  return CampaignExtractionSchema.parse({
+    status: row.status,
+    cacheKey: row.cache_key,
+    aiProfile: row.ai_profile,
+    provider: row.provider,
+    modelId: row.model_id,
+    extractedAt: row.extracted_at,
+    catalysts: jsonArray(row.catalysts_json),
+    withheldReason: row.withheld_reason,
   });
 }
 
@@ -538,6 +561,8 @@ function rowToCampaignSummary(row: Row): CampaignSummary {
     extractionScope: row.extraction_scope,
     exhibitWarnings: jsonArray(row.exhibit_warnings_json),
     latestEdgarUrl: row.latest_edgar_url,
+    extractionStatus: row.extraction_status,
+    catalystCount: Number(row.catalyst_count),
   });
 }
 
