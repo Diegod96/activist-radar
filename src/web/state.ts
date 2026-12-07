@@ -1,7 +1,9 @@
 import { createContext, useContext } from 'react';
 import {
+  CampaignExtractionStatusSchema,
   CampaignUncertaintyStateSchema,
   PillarSchema,
+  type CampaignExtractionStatus,
   type CampaignUncertaintyState,
   type Pillar,
 } from '../shared/contracts.ts';
@@ -23,6 +25,8 @@ export interface WorkspaceSearch {
   uncertainty?: CampaignUncertaintyState;
   /** /campaigns only: 'true' = campaigns with exhibit warnings, 'false' = clean exhibits. */
   exhibitWarning?: ExhibitWarningFilter;
+  /** /campaigns only: extracted thesis status filter. */
+  thesis?: CampaignExtractionStatus;
   /** /campaigns only: the selected campaign key. */
   campaign?: string;
 }
@@ -43,6 +47,7 @@ export function validateWorkspaceSearch(raw: Record<string, unknown>): Workspace
   const pillar = PillarSchema.safeParse(raw.pillar);
   const status = raw.status === 'verified' || raw.status === 'withheld' ? raw.status : undefined;
   const uncertainty = CampaignUncertaintyStateSchema.safeParse(raw.uncertainty);
+  const thesis = CampaignExtractionStatusSchema.safeParse(raw.thesis);
   return {
     q: asText(raw.q),
     pillar: pillar.success ? pillar.data : undefined,
@@ -51,6 +56,7 @@ export function validateWorkspaceSearch(raw: Record<string, unknown>): Workspace
     selected: asText(raw.selected),
     uncertainty: uncertainty.success ? uncertainty.data : undefined,
     exhibitWarning: asExhibitWarning(raw.exhibitWarning),
+    thesis: thesis.success ? thesis.data : undefined,
     campaign: asText(raw.campaign),
   };
 }

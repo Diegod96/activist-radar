@@ -15,6 +15,7 @@ import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import {
+  CampaignExtractionSidecarSchema,
   CurrentReleasePointerSchema,
   EvidenceStatusSchema,
   ExhibitBlockSchema,
@@ -24,6 +25,8 @@ import {
   ReportingPersonSchema,
   Schedule13dFormTypeSchema,
   type CampaignDetail,
+  type CampaignExtraction,
+  type CampaignExtractionSidecar,
   type CurrentReleasePointer,
   type ExhibitParseQuality,
   type ManifestInput,
@@ -32,10 +35,11 @@ import {
   type ReleaseManifest,
 } from '../shared/contracts.ts';
 import { canonicalJson, sha256Buffer, sha256File } from '../shared/hash.ts';
-import { reconstructCampaign, type ReconstructCampaignInput } from '../ingest/13d/state-machine.ts';
+import { reconstructCampaignAndCacheKey, type ReconstructCampaignInput } from '../ingest/13d/state-machine.ts';
+import { tryParsePinnedAiProfile } from '../shared/ai-profile.ts';
 import { acquireBuildLock } from './lock.ts';
 
-export const SCHEMA_VERSION = 'phase1.0';
+export const SCHEMA_VERSION = 'phase2.0';
 export const RELEASES_DIR_NAME = 'releases';
 export const CURRENT_POINTER_FILE = 'current.json';
 export const RELEASE_DB_FILE = 'radar.duckdb';
@@ -286,6 +290,17 @@ function sidecarMatchesProfile(path: string, data: Buffer, profile: string): boo
   return name.includes(profile) || name.includes(profileFileToken(profile));
 }
 
+/** `cache/extractions/<64-hex cacheKey>.json`: a Phase 2 content-addressed campaign extraction sidecar. */
+const CAMPAIGN_SIDECAR_PATH_RE = /^cache\/extractions\/([0-9a-f]{64})\.json$/;
+
+export function campaignSidecarPath(cacheKey: string): string {
+  return `cache/extractions/${cacheKey}.json`;
+}
+
+function isCampaignSidecarPath(path: string): boolean {
+  return CAMPAIGN_SIDECAR_PATH_RE.test(path);
+}
+
 async function scanInputs(dataDir: string, activeAiProfile: string | null): Promise<InputSelection> {
   const candidates: Array<{ path: string; kind: ManifestInputKind }> = [];
   for (const root of INPUT_ROOTS) {
@@ -295,25 +310,44 @@ async function scanInputs(dataDir: string, activeAiProfile: string | null): Prom
   }
   candidates.sort((a, b) => comparePaths(a.path, b.path));
 
-  const inputs: ManifestInput[] = [];
+  const scanned = new Map<string, ManifestInput>();
   const contents = new Map<string, Buffer>();
+  const extractionCandidates: Array<{ path: string; kind: ManifestInputKind }> = [];
   for (const candidate of candidates) {
     const absPath = join(dataDir, ...candidate.path.split('/'));
     if (candidate.kind === 'extraction') {
-      if (activeAiProfile === null) continue;
-      const data = await readFile(absPath);
-      if (!sidecarMatchesProfile(candidate.path, data, activeAiProfile)) continue;
-      contents.set(candidate.path, data);
-      inputs.push({ ...candidate, sha256: sha256Buffer(data), bytes: data.length });
+      if (activeAiProfile !== null) extractionCandidates.push(candidate);
     } else if (isOverviewItemsInput(candidate) || isCampaign13dInput(candidate)) {
       const data = await readFile(absPath);
       contents.set(candidate.path, data);
-      inputs.push({ ...candidate, sha256: sha256Buffer(data), bytes: data.length });
+      scanned.set(candidate.path, { ...candidate, sha256: sha256Buffer(data), bytes: data.length });
     } else {
       const [sha256, info] = await Promise.all([sha256File(absPath), stat(absPath)]);
-      inputs.push({ ...candidate, sha256, bytes: info.size });
+      scanned.set(candidate.path, { ...candidate, sha256, bytes: info.size });
     }
   }
+
+  if (activeAiProfile !== null && extractionCandidates.length > 0) {
+    // Only the exact content-addressed sidecars of this release's campaigns under the active
+    // profile are frozen into the manifest; stale or other-model sidecars never are.
+    const rawSelection: InputSelection = { activeAiProfile, inputs: [...scanned.values()], contents };
+    const expectedSidecars = new Set(
+      mergeCampaignInputs(rawSelection)
+        .map((input) => reconstructCampaignAndCacheKey(input, activeAiProfile))
+        .filter(({ detail }) => detail.currentActiveEvidence.length > 0)
+        .map(({ extractionCacheKey }) => campaignSidecarPath(extractionCacheKey)),
+    );
+    for (const candidate of extractionCandidates) {
+      const isCampaignSidecar = isCampaignSidecarPath(candidate.path);
+      if (isCampaignSidecar && !expectedSidecars.has(candidate.path)) continue;
+      const data = await readFile(join(dataDir, ...candidate.path.split('/')));
+      if (!isCampaignSidecar && !sidecarMatchesProfile(candidate.path, data, activeAiProfile)) continue;
+      contents.set(candidate.path, data);
+      scanned.set(candidate.path, { ...candidate, sha256: sha256Buffer(data), bytes: data.length });
+    }
+  }
+
+  const inputs = candidates.flatMap((candidate) => scanned.get(candidate.path) ?? []);
   return { activeAiProfile, inputs, contents };
 }
 
@@ -437,13 +471,13 @@ function compareFilingHealth(
 }
 
 /**
- * Replays every raw 13D campaign bundle through the deterministic amendment state machine
- * (no LLM, no network). Several bundles may carry the same campaign (one per ingest run):
- * their filings are unioned by accession. For a repeated accession, cleaner exhibit parses
- * beat degraded ones regardless of content-addressed filename order, with later path order
- * breaking ties; non-null descriptive fields (like `ticker`) are never wiped by `null`.
+ * Unions every raw 13D campaign bundle into one input per campaign. Several bundles may carry
+ * the same campaign (one per ingest run): their filings are unioned by accession. For a
+ * repeated accession, cleaner exhibit parses beat degraded ones regardless of content-addressed
+ * filename order, with later path order breaking ties; non-null descriptive fields (like
+ * `ticker`) are never wiped by `null`.
  */
-function deriveCampaigns(selection: InputSelection): CampaignDetail[] {
+function mergeCampaignInputs(selection: InputSelection): ReconstructCampaignInput[] {
   const byKey = new Map<string, { campaign: ReconstructCampaignInput; filings: Map<string, ReconstructCampaignInput['filings'][number]> }>();
   for (const input of selection.inputs) {
     if (!isCampaign13dInput(input)) continue;
@@ -461,9 +495,95 @@ function deriveCampaigns(selection: InputSelection): CampaignDetail[] {
       byKey.set(campaign.campaignKey, { campaign: { ...campaign, ticker, has13gSwitch }, filings });
     }
   }
-  return [...byKey.values()]
-    .map(({ campaign, filings }) => reconstructCampaign({ ...campaign, filings: [...filings.values()] }))
+  return [...byKey.values()].map(({ campaign, filings }) => ({ ...campaign, filings: [...filings.values()] }));
+}
+
+/**
+ * Replays every campaign through the deterministic amendment state machine (no LLM, no
+ * network) and joins the active profile's extraction sidecar, if the selection holds one, by
+ * the same cache key `pnpm extract` writes it under.
+ */
+function deriveCampaigns(selection: InputSelection): CampaignDetail[] {
+  return mergeCampaignInputs(selection)
+    .map((input) => {
+      const { detail, extractionCacheKey } = reconstructCampaignAndCacheKey(input, selection.activeAiProfile);
+      const extraction = resolveCampaignExtraction(selection, detail, extractionCacheKey);
+      return {
+        ...detail,
+        campaign: { ...detail.campaign, extractionStatus: extraction.status, catalystCount: extraction.catalysts.length },
+        extraction,
+      };
+    })
     .sort(compareCampaigns);
+}
+
+const WITHHELD_EXTRACTION_REASONS: Readonly<Record<CampaignExtractionSidecar['status'], string | null>> = {
+  citations_valid: null,
+  withheld_input_too_large:
+    'Filing evidence exceeds the extraction length limit; review the source paragraphs directly.',
+  withheld_extraction_failed:
+    'Automated catalyst summary withheld because its citations could not be verified against the filing; review the source paragraphs directly.',
+};
+
+function stripProviderPrefix(configuredPinnedModelId: string): string {
+  const colon = configuredPinnedModelId.indexOf(':');
+  return colon === -1 ? configuredPinnedModelId : configuredPinnedModelId.slice(colon + 1);
+}
+
+/** Maps the active profile's sidecar (or its absence) onto `CampaignDetail.extraction`. */
+function resolveCampaignExtraction(
+  selection: InputSelection,
+  detail: CampaignDetail,
+  expectedCacheKey: string,
+): CampaignExtraction {
+  const profile = selection.activeAiProfile;
+  const pinned = tryParsePinnedAiProfile(profile);
+  const noSidecar = (status: 'pending_extraction' | 'skipped_empty_scope'): CampaignExtraction => ({
+    status,
+    cacheKey: profile === null ? null : expectedCacheKey,
+    aiProfile: profile,
+    provider: pinned?.provider ?? null,
+    modelId: pinned?.modelId ?? null,
+    extractedAt: null,
+    catalysts: [],
+    withheldReason: null,
+  });
+  if (profile === null) return noSidecar('pending_extraction');
+  if (detail.currentActiveEvidence.length === 0) return noSidecar('skipped_empty_scope');
+
+  const path = campaignSidecarPath(expectedCacheKey);
+  const data = selection.contents.get(path);
+  if (!data) return noSidecar('pending_extraction');
+
+  const campaignKey = detail.campaign.campaignKey;
+  const sidecar = parseJsonInput(path, data, CampaignExtractionSidecarSchema);
+  if (sidecar.cacheKey !== expectedCacheKey) {
+    throw new Error(`Extraction sidecar ${path} declares cacheKey ${sidecar.cacheKey}, expected ${expectedCacheKey}`);
+  }
+  if (sidecar.campaignKey !== campaignKey) {
+    throw new Error(`Extraction sidecar ${path} is for campaign ${sidecar.campaignKey}, expected ${campaignKey}`);
+  }
+  if (sidecar.status === 'citations_valid') {
+    const allowed = new Set(detail.currentActiveEvidence.map((p) => p.id));
+    for (const [index, catalyst] of sidecar.catalysts.entries()) {
+      const unknown = catalyst.paragraphIds.filter((id) => !allowed.has(id));
+      if (unknown.length > 0) {
+        throw new Error(
+          `Extraction sidecar ${path} (campaign ${campaignKey}) catalyst ${index} cites paragraph(s) outside current evidence: ${unknown.join(', ')}`,
+        );
+      }
+    }
+  }
+  return {
+    status: sidecar.status,
+    cacheKey: sidecar.cacheKey,
+    aiProfile: sidecar.aiProfile,
+    provider: sidecar.provider,
+    modelId: stripProviderPrefix(sidecar.configuredPinnedModelId),
+    extractedAt: sidecar.extractedAt,
+    catalysts: sidecar.status === 'citations_valid' ? sidecar.catalysts : [],
+    withheldReason: WITHHELD_EXTRACTION_REASONS[sidecar.status],
+  };
 }
 
 /** The overview row a built 13D campaign contributes to `/`. */
@@ -500,6 +620,17 @@ export function campaignOverviewItem(detail: CampaignDetail): OverviewItem {
   });
 }
 
+/** True when a legacy extraction input is an overview-item sidecar (has `itemId`). Invalid JSON is left to the schema parse. */
+function hasItemId(data: Buffer): boolean {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(data.toString('utf8'));
+  } catch {
+    return true;
+  }
+  return raw !== null && typeof raw === 'object' && 'itemId' in raw;
+}
+
 function deriveOverviewItems(selection: InputSelection, campaigns: ReadonlyArray<CampaignDetail>): OverviewItem[] {
   const byId = new Map<string, OverviewItem>();
   // Inputs are path-sorted, so a later file deterministically overrides an earlier one.
@@ -515,9 +646,11 @@ function deriveOverviewItems(selection: InputSelection, campaigns: ReadonlyArray
     if (!byId.has(item.id)) byId.set(item.id, item);
   }
   for (const input of selection.inputs) {
-    if (input.kind !== 'extraction') continue;
+    // Phase 2 campaign sidecars are joined in deriveCampaigns; only Phase 0 item sidecars apply here.
+    if (input.kind !== 'extraction' || isCampaignSidecarPath(input.path)) continue;
     const data = selection.contents.get(input.path);
     if (!data) throw new Error(`Build input ${input.path} was not loaded`);
+    if (!hasItemId(data)) continue;
     const sidecar = parseJsonInput(input.path, data, ExtractionSidecarSchema);
     const item = byId.get(sidecar.itemId);
     if (!item) continue;
@@ -572,6 +705,20 @@ async function insertCampaign(conn: DuckDBConnection, detail: CampaignDetail): P
     JSON.stringify(c.exhibitWarnings),
     detail.resolvedExhibitsDigest,
     c.latestEdgarUrl,
+    c.extractionStatus,
+    c.catalystCount,
+  ]);
+  const x = detail.extraction;
+  await insertRow(conn, 'campaign_extractions_13d', [
+    key,
+    x.status,
+    x.cacheKey,
+    x.aiProfile,
+    x.provider,
+    x.modelId,
+    x.extractedAt,
+    JSON.stringify(x.catalysts),
+    x.withheldReason,
   ]);
   for (const [filingOrder, f] of detail.filings.entries()) {
     await insertRow(conn, 'campaign_filings_13d', [

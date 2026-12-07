@@ -1,5 +1,9 @@
 import type {
+  ActionStance,
   AmendmentClassificationBranch,
+  CampaignExtractionStatus,
+  CampaignParagraph,
+  CatalystType,
   CampaignUncertaintyState,
   EvidenceStatus,
   ExhibitParseQuality,
@@ -129,4 +133,81 @@ export function paragraphStateLabel(state: ParagraphEvidenceState, supersededByA
     case 'superseded':
       return supersededByAccession ? `Superseded by ${supersededByAccession}` : 'Superseded';
   }
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2: extracted Schedule 13D theses
+// ---------------------------------------------------------------------------
+
+export const EXTRACTION_STATUS_LABEL: Record<CampaignExtractionStatus, string> = {
+  citations_valid: 'Verified thesis',
+  pending_extraction: 'Pending review',
+  withheld_extraction_failed: 'Withheld',
+  withheld_input_too_large: 'Withheld',
+  skipped_empty_scope: 'No text in scope',
+};
+
+export type ExtractionStatusTone = 'verified' | 'pending' | 'withheld' | 'neutral';
+
+export const EXTRACTION_STATUS_TONE: Record<CampaignExtractionStatus, ExtractionStatusTone> = {
+  citations_valid: 'verified',
+  pending_extraction: 'pending',
+  withheld_extraction_failed: 'withheld',
+  withheld_input_too_large: 'withheld',
+  skipped_empty_scope: 'neutral',
+};
+
+/** Plain-English fallback when a withheld thesis carries no stored reason. */
+export const EXTRACTION_WITHHELD_FALLBACK: Record<'withheld_extraction_failed' | 'withheld_input_too_large', string> = {
+  withheld_extraction_failed:
+    'The automated summary could not be matched to the filing text with confidence, so it has been withheld. Review Item 4 changes and filing evidence below.',
+  withheld_input_too_large:
+    'The filing text in scope is too long to summarize reliably, so no thesis is shown. Review Item 4 changes and filing evidence below.',
+};
+
+export const CATALYST_TYPE_LABEL: Record<CatalystType, string> = {
+  board_representation: 'Board representation',
+  strategic_alternatives: 'Strategic alternatives',
+  capital_allocation: 'Capital allocation',
+  operational_improvement: 'Operational improvement',
+  governance_change: 'Governance change',
+  management_change: 'Management change',
+  m_and_a_opposition: 'M&A opposition',
+  passive_monitoring: 'Passive monitoring',
+  other_stated_plan: 'Other stated plan',
+};
+
+export const ACTION_STANCE_LABEL: Record<ActionStance, string> = {
+  demanding: 'Demanding',
+  proposing: 'Proposing',
+  exploring: 'Exploring',
+  supporting: 'Supporting',
+  opposing: 'Opposing',
+  monitoring: 'Monitoring',
+};
+
+/** `EX99.1.seq3` → `EX99.1`: the sequence suffix only disambiguates colliding docTypes. */
+function exhibitLabel(exhibitSeq: string): string {
+  return `Exhibit ${exhibitSeq.replace(/\.seq\d+$/, '')}`;
+}
+
+function citationLabel(sourceIsItem4: boolean, exhibitSeq: string, pageNum: number, blockIndex: number): string {
+  if (sourceIsItem4) return `Item 4 · ¶${blockIndex + 1}`;
+  const page = pageNum > 0 ? ` · p. ${pageNum}` : '';
+  return `${exhibitLabel(exhibitSeq)}${page} · ¶${blockIndex + 1}`;
+}
+
+/**
+ * Human-readable source of a cited paragraph, e.g. `Item 4 · ¶2` or `Exhibit EX99.1 · p. 3 · ¶1`.
+ * When the paragraph is not in the loaded evidence, the label is read off the citation ID itself.
+ */
+export function formatParagraphCitation(paragraph: CampaignParagraph | undefined, fallbackId: string): string {
+  if (paragraph) {
+    return citationLabel(paragraph.sourceKind === 'item4', paragraph.exhibitSeq, paragraph.pageNum, paragraph.blockIndex);
+  }
+  const item4 = /:item4:(\d+)$/.exec(fallbackId);
+  if (item4) return citationLabel(true, '', 0, Number(item4[1]));
+  const block = /-([A-Za-z0-9.]+)-p(\d+)-b(\d+)$/.exec(fallbackId);
+  if (block) return citationLabel(block[1] === 'ITEM4', block[1]!, Number(block[2]), Number(block[3]));
+  return 'Cited paragraph';
 }

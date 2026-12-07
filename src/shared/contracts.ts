@@ -326,6 +326,107 @@ export const CampaignFilingSchema = z.object({
 });
 export type CampaignFiling = z.infer<typeof CampaignFilingSchema>;
 
+// ---------------------------------------------------------------------------
+// Phase 2: Schedule 13D thesis extraction (LLM output contract + persisted extraction state)
+// ---------------------------------------------------------------------------
+
+/** `<campaign>:item4:<n>` or `<accession>-<exhibitSeq>-p<page>-b<block>` paragraph citation IDs. */
+export const PARAGRAPH_ID_REGEX = /^(?:[A-Za-z0-9-]+:item4:\d+|[A-Za-z0-9-]+-[A-Za-z0-9.]+-p\d+-b\d+)$/;
+
+export const CatalystTypeSchema = z.enum([
+  'board_representation',
+  'strategic_alternatives',
+  'capital_allocation',
+  'operational_improvement',
+  'governance_change',
+  'management_change',
+  'm_and_a_opposition',
+  'passive_monitoring',
+  'other_stated_plan',
+]);
+export type CatalystType = z.infer<typeof CatalystTypeSchema>;
+
+export const ActionStanceSchema = z.enum(['demanding', 'proposing', 'exploring', 'supporting', 'opposing', 'monitoring']);
+export type ActionStance = z.infer<typeof ActionStanceSchema>;
+
+/** One LLM-extracted catalyst. Text and citations only: no numeric or calculated fields. */
+export const ThesisCatalystStrictSchema = z
+  .object({
+    catalystType: CatalystTypeSchema,
+    actionStance: ActionStanceSchema,
+    summary: z.string().trim().min(1).max(600),
+    paragraphIds: z
+      .array(z.string().regex(PARAGRAPH_ID_REGEX, 'expected a valid paragraph citation ID'))
+      .min(1)
+      .max(5),
+  })
+  .strict();
+export type ThesisCatalyst = z.infer<typeof ThesisCatalystStrictSchema>;
+
+/** Structured-output schema the extraction model must satisfy. */
+export const Thesis13DStrictSchema = z
+  .object({
+    catalysts: z.array(ThesisCatalystStrictSchema).max(20),
+  })
+  .strict();
+export type Thesis13D = z.infer<typeof Thesis13DStrictSchema>;
+
+export const CampaignExtractionStatusSchema = z.enum([
+  'pending_extraction',
+  'citations_valid',
+  'withheld_extraction_failed',
+  'withheld_input_too_large',
+  'skipped_empty_scope',
+]);
+export type CampaignExtractionStatus = z.infer<typeof CampaignExtractionStatusSchema>;
+
+export const CampaignExtractionSchema = z.object({
+  status: CampaignExtractionStatusSchema,
+  cacheKey: Sha256Schema.nullable(),
+  aiProfile: z.string().min(1).nullable(),
+  provider: z.string().min(1).nullable(),
+  modelId: z.string().min(1).nullable(),
+  extractedAt: IsoDateTimeSchema.nullable(),
+  catalysts: z.array(ThesisCatalystStrictSchema),
+  withheldReason: z.string().nullable(),
+});
+export type CampaignExtraction = z.infer<typeof CampaignExtractionSchema>;
+
+export const PENDING_CAMPAIGN_EXTRACTION = {
+  status: 'pending_extraction',
+  cacheKey: null,
+  aiProfile: null,
+  provider: null,
+  modelId: null,
+  extractedAt: null,
+  catalysts: [],
+  withheldReason: null,
+} as const;
+
+/** Disk sidecar for one extraction run: data/cache/extractions/<cacheKey>.json. */
+export const CampaignExtractionSidecarSchema = z.object({
+  schemaVersion: z.string().min(1),
+  promptVersion: z.string().min(1),
+  verifierVersion: z.string().min(1),
+  reconstructionVersion: z.string().min(1),
+  parserConfigDigest: z.string().min(1),
+  cacheKey: Sha256Schema,
+  campaignKey: z.string().min(1),
+  aiProfile: z.string().min(1),
+  provider: z.string().min(1),
+  configuredPinnedModelId: z.string().min(1),
+  structuredOutputMethod: z.string().min(1),
+  generationParams: z.record(z.string(), z.unknown()),
+  extractionScope: ExtractionScopeSchema,
+  status: z.enum(['citations_valid', 'withheld_extraction_failed', 'withheld_input_too_large']),
+  catalysts: z.array(ThesisCatalystStrictSchema),
+  verifierErrors: z.array(z.string()),
+  refusalReason: z.string().nullable(),
+  attemptCount: NonNegativeIntSchema,
+  extractedAt: IsoDateTimeSchema,
+});
+export type CampaignExtractionSidecar = z.infer<typeof CampaignExtractionSidecarSchema>;
+
 export const CampaignSummarySchema = z.object({
   campaignKey: z.string().min(1),
   issuerCik: CikSchema,
@@ -345,6 +446,8 @@ export const CampaignSummarySchema = z.object({
   extractionScope: ExtractionScopeSchema,
   exhibitWarnings: z.array(ExhibitParseQualitySchema),
   latestEdgarUrl: z.url(),
+  extractionStatus: CampaignExtractionStatusSchema.default('pending_extraction'),
+  catalystCount: NonNegativeIntSchema.default(0),
 });
 export type CampaignSummary = z.infer<typeof CampaignSummarySchema>;
 
@@ -368,6 +471,7 @@ export const CampaignDetailSchema = z.object({
   currentActiveEvidence: z.array(CampaignParagraphSchema),
   historyParagraphs: z.array(CampaignParagraphSchema),
   transitions: z.array(AmendmentTransitionSchema),
+  extraction: CampaignExtractionSchema.default(() => ({ ...PENDING_CAMPAIGN_EXTRACTION, catalysts: [] })),
 });
 export type CampaignDetail = z.infer<typeof CampaignDetailSchema>;
 
@@ -376,6 +480,7 @@ export const CampaignsQueryOptionsSchema = z.object({
   q: z.string().optional(),
   uncertaintyState: CampaignUncertaintyStateSchema.optional(),
   hasExhibitWarning: z.enum(['true', 'false']).optional(),
+  extractionStatus: CampaignExtractionStatusSchema.optional(),
 });
 export type CampaignsQueryOptions = z.infer<typeof CampaignsQueryOptionsSchema>;
 

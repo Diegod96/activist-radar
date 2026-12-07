@@ -225,7 +225,15 @@ describe('GET /api/campaigns', () => {
     });
   });
 
+  it('forwards extractionStatus to the snapshot reader', async () => {
+    const reader = mockReader({ getCampaigns: vi.fn(async () => CAMPAIGNS_ENVELOPE) });
+    const res = await createApp(reader).request('/api/campaigns?extractionStatus=citations_valid');
+    expect(res.status).toBe(200);
+    expect(reader.getCampaigns).toHaveBeenCalledWith({ extractionStatus: 'citations_valid' });
+  });
+
   it.each([
+    ['extractionStatus', 'extractionStatus=verified'],
     ['uncertaintyState', 'uncertaintyState=maybe'],
     ['hasExhibitWarning', 'hasExhibitWarning=yes'],
     ['repeated uncertaintyState', 'uncertaintyState=certain&uncertaintyState=certain'],
@@ -264,6 +272,40 @@ describe('GET /api/campaigns/:campaignKey', () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual(DETAIL_ENVELOPE);
     expect(reader.getCampaignDetail).toHaveBeenCalledWith(STARBOARD_KEY, { releaseId: 'rel-a' });
+  });
+
+  it('returns the joined extraction with its catalysts and citations', async () => {
+    const extraction: CampaignDetail['extraction'] = {
+      status: 'citations_valid',
+      cacheKey: 'a'.repeat(64),
+      aiProfile: 'anthropic:claude-sonnet-5-5-20260929',
+      provider: 'anthropic',
+      modelId: 'claude-sonnet-5-5-20260929',
+      extractedAt: '2026-12-05T10:00:00.000Z',
+      catalysts: [
+        {
+          catalystType: 'board_representation',
+          actionStance: 'demanding',
+          summary: 'Starboard seeks board seats.',
+          paragraphIds: [STARBOARD_DETAIL.currentActiveEvidence[0]!.id],
+        },
+      ],
+      withheldReason: null,
+    };
+    const envelope: ApiEnvelope<CampaignDetail> = {
+      ...DETAIL_ENVELOPE,
+      data: {
+        ...STARBOARD_DETAIL,
+        campaign: { ...STARBOARD_DETAIL.campaign, extractionStatus: 'citations_valid', catalystCount: 1 },
+        extraction,
+      },
+    };
+    const reader = mockReader({ getCampaignDetail: vi.fn(async () => envelope) });
+    const res = await createApp(reader).request(`/api/campaigns/${encodeURIComponent(STARBOARD_KEY)}`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as ApiEnvelope<CampaignDetail>;
+    expect(body.data.extraction).toEqual(extraction);
+    expect(body.data.campaign).toMatchObject({ extractionStatus: 'citations_valid', catalystCount: 1 });
   });
 
   it('accepts %3A explicitly and a raw colon', async () => {

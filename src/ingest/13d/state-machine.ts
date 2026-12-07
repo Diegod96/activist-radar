@@ -25,6 +25,15 @@ import {
   type Schedule13dFormType,
 } from '../../shared/contracts.ts';
 import { canonicalJson, sha256Buffer, sha256String } from '../../shared/hash.ts';
+import {
+  DEFAULT_GENERATION_PARAMS,
+  EXTRACTION_PARSER_CONFIG_DEFAULTS,
+  RECONSTRUCTION_VERSION,
+  THESIS_13D_PROMPT_VERSION,
+  THESIS_13D_SCHEMA_VERSION,
+  VERIFIER_VERSION,
+  tryParsePinnedAiProfile,
+} from '../../shared/ai-profile.ts';
 
 export const PRE_XML_LEGACY_BADGE = 'Pre-XML Legacy Base — Incremental Only';
 
@@ -463,27 +472,75 @@ export function reconstructCampaign(input: ReconstructCampaignInput): Reconstruc
   });
 }
 
+/**
+ * Inputs to the extraction cache key beyond the reconstructed campaign. Each defaults to the
+ * current pinned version constant, or to the values parsed from `activeAiProfile`.
+ */
+export interface ExtractionCacheKeyOptions {
+  reconstructionVersion?: string;
+  verifierVersion?: string;
+  parserConfigDigest?: string;
+  schemaVersion?: string;
+  promptVersion?: string;
+  provider?: string;
+  configuredPinnedModelId?: string;
+  structuredOutputMethod?: string;
+  generationParams?: Record<string, unknown>;
+}
+
 /** Reconstructs a campaign and derives the extraction cache key for `activeAiProfile`. */
 export function reconstructCampaignAndCacheKey(
   input: ReconstructCampaignInput,
   activeAiProfile: string | null,
+  options?: ExtractionCacheKeyOptions,
 ): ReconstructedCampaignWithCacheKey {
   const detail = reconstructCampaign(input);
-  return { detail, activeAiProfile, extractionCacheKey: campaignExtractionCacheKey(detail, activeAiProfile) };
+  return { detail, activeAiProfile, extractionCacheKey: campaignExtractionCacheKey(detail, activeAiProfile, options) };
 }
 
-/** Cache key over the campaign's current evidence, scope, exhibit digest and AI profile. */
-export function campaignExtractionCacheKey(detail: CampaignDetail, activeAiProfile: string | null): string {
+/**
+ * Same digest `computeParserConfigDigest(cloudEnabled)` in pdf-pipeline.ts produces, without
+ * importing the parser: `cloudEnabled` is inferred from any `cloud_clean` exhibit or paragraph.
+ */
+export function deriveParserConfigDigest(detail: CampaignDetail): string {
+  const cloudEnabled =
+    detail.filings.some((f) => f.exhibits.some((e) => e.parseQuality === 'cloud_clean')) ||
+    detail.historyParagraphs.some((p) => p.parseQuality === 'cloud_clean');
+  return sha256String(canonicalJson({ ...EXTRACTION_PARSER_CONFIG_DEFAULTS, cloudEnabled }));
+}
+
+/**
+ * Deterministic cache key shared by `pnpm extract` and `pnpm build`: changes whenever the
+ * campaign's evidence, scope, parser/verifier/reconstruction/schema/prompt versions or the
+ * pinned model configuration change.
+ */
+export function campaignExtractionCacheKey(
+  detail: CampaignDetail,
+  activeAiProfile: string | null,
+  options?: ExtractionCacheKeyOptions,
+): string {
+  const pinned = tryParsePinnedAiProfile(activeAiProfile);
+  const provider = options?.provider ?? pinned?.provider ?? null;
+  const configuredPinnedModelId = options?.configuredPinnedModelId ?? pinned?.configuredPinnedModelId ?? activeAiProfile;
+  const structuredOutputMethod = options?.structuredOutputMethod ?? pinned?.structuredOutputMethod ?? null;
+  const generationParams = options?.generationParams ?? pinned?.generationParams ?? DEFAULT_GENERATION_PARAMS;
   return sha256String(
     canonicalJson({
       version: CAMPAIGN_EXTRACTION_CACHE_KEY_VERSION,
       campaignKey: detail.campaign.campaignKey,
-      activeAiProfile,
-      latestAccession: detail.filings[detail.filings.length - 1]?.accession ?? null,
-      uncertaintyState: detail.campaign.uncertaintyState,
-      extractionScope: detail.campaign.extractionScope,
-      resolvedExhibitsDigest: detail.resolvedExhibitsDigest,
-      currentActiveEvidence: detail.currentActiveEvidence.map((p) => ({ id: p.id, sha256: p.textSha256 })),
+      campaign_accession_chain: detail.filings.map((f) => f.accession),
+      allowedParagraphs: detail.currentActiveEvidence.map((p) => ({ id: p.id, sha256: p.textSha256 })),
+      extraction_scope: detail.campaign.extractionScope,
+      reconstruction_version: options?.reconstructionVersion ?? RECONSTRUCTION_VERSION,
+      verifier_version: options?.verifierVersion ?? VERIFIER_VERSION,
+      parser_config_digest: options?.parserConfigDigest ?? deriveParserConfigDigest(detail),
+      resolved_exhibits_digest: detail.resolvedExhibitsDigest,
+      schema_version: options?.schemaVersion ?? THESIS_13D_SCHEMA_VERSION,
+      prompt_version: options?.promptVersion ?? THESIS_13D_PROMPT_VERSION,
+      provider,
+      configured_pinned_model_id: configuredPinnedModelId,
+      structured_output_method: structuredOutputMethod,
+      generation_params: generationParams,
     }),
   );
 }

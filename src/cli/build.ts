@@ -36,7 +36,7 @@ async function main(): Promise<number> {
     const manifest = await buildRelease({
       dataDir,
       fromManifestPath: values['from-manifest'],
-      activeAiProfile: values['ai-profile'] ?? null,
+      activeAiProfile: values['ai-profile'] ?? (process.env.ACTIVIST_AI_PROFILE || null),
       releaseId: values['release-id'],
     });
     console.log(

@@ -10,6 +10,7 @@
     "src/sec/**/*.ts",
     "src/ingest/**/*.ts",
     "src/db/**/*.ts",
+    "src/ai/**/*.ts",
     "src/cli/**/*.ts",
     "src/server/**/*.ts",
     "tests/**/*.ts",

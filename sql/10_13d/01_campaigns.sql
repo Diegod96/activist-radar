@@ -21,7 +21,9 @@ CREATE TABLE campaigns_13d (
   extraction_scope VARCHAR NOT NULL,
   exhibit_warnings_json VARCHAR NOT NULL,
   resolved_exhibits_digest VARCHAR NOT NULL,
-  latest_edgar_url VARCHAR NOT NULL
+  latest_edgar_url VARCHAR NOT NULL,
+  extraction_status VARCHAR NOT NULL,
+  catalyst_count INTEGER NOT NULL
 );
 
 CREATE TABLE campaign_filings_13d (
@@ -114,4 +116,19 @@ CREATE TABLE campaign_transitions_13d (
   added_paragraph_ids_json VARCHAR NOT NULL,
   superseded_paragraph_ids_json VARCHAR NOT NULL,
   PRIMARY KEY (campaign_key, transition_order)
+);
+
+-- Phase 2: the active AI profile's thesis extraction per campaign, joined offline from
+-- content-addressed sidecars (cache/extractions/<cache_key>.json). One row per campaign;
+-- `pending_extraction` rows carry no catalysts. No LLM runs during `pnpm build`.
+CREATE TABLE campaign_extractions_13d (
+  campaign_key VARCHAR PRIMARY KEY,
+  status VARCHAR NOT NULL,
+  cache_key VARCHAR,
+  ai_profile VARCHAR,
+  provider VARCHAR,
+  model_id VARCHAR,
+  extracted_at VARCHAR,
+  catalysts_json VARCHAR NOT NULL,
+  withheld_reason VARCHAR
 );
