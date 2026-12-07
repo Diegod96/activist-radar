@@ -12,6 +12,7 @@ import { useMemo, useState, type ReactElement } from 'react';
 import { fetchCurrentRelease } from './api/client.ts';
 import { formatDateTime, shortReleaseId } from './format.ts';
 import { PinnedReleaseContext, validateWorkspaceSearch, type WorkspaceSearch } from './state.ts';
+import { CampaignsWorkspace } from './campaigns.tsx';
 import { Workspace } from './workspace.tsx';
 
 // ---------------------------------------------------------------------------
@@ -96,7 +97,7 @@ function Layout(): ReactElement {
 const rootRoute = createRootRoute({ validateSearch: validateWorkspaceSearch, component: Layout });
 const routeTree = rootRoute.addChildren([
   createRoute({ getParentRoute: () => rootRoute, path: '/', component: () => <Workspace scope={null} /> }),
-  createRoute({ getParentRoute: () => rootRoute, path: '/campaigns', component: () => <Workspace scope="13d" /> }),
+  createRoute({ getParentRoute: () => rootRoute, path: '/campaigns', component: CampaignsWorkspace }),
   createRoute({ getParentRoute: () => rootRoute, path: '/clusters', component: () => <Workspace scope="form4" /> }),
   createRoute({ getParentRoute: () => rootRoute, path: '/overlap', component: () => <Workspace scope="13f" /> }),
 ]);

@@ -6,10 +6,15 @@
 import { Hono } from 'hono';
 import { validator } from 'hono/validator';
 import {
+  CampaignDetailQueryOptionsSchema,
+  CampaignsQueryOptionsSchema,
   NoReleasePublishedError,
   OverviewQueryOptionsSchema,
   ReleaseEvictedError,
   type ApiEnvelope,
+  type CampaignDetail,
+  type CampaignNotFoundResponse,
+  type CampaignsListData,
   type NoReleaseResponse,
   type OverviewData,
   type ReleaseConflictResponse,
@@ -76,6 +81,86 @@ export function createApp(snapshotReader: SnapshotReaderInterface) {
         const query = c.req.valid('query');
         try {
           const envelope: ApiEnvelope<OverviewData> = await snapshotReader.getOverview(query);
+          return c.json(envelope, 200);
+        } catch (err) {
+          if (err instanceof NoReleasePublishedError) return c.json(noRelease(err.message), 503);
+          if (err instanceof ReleaseEvictedError) {
+            const body: ReleaseConflictResponse = {
+              error: 'release_evicted',
+              requestedReleaseId: err.requestedReleaseId,
+              currentReleaseId: err.currentReleaseId,
+              message: err.message,
+            };
+            return c.json(body, 409);
+          }
+          throw err;
+        }
+      },
+    )
+    .get(
+      '/api/campaigns',
+      validator('query', (value, c) => {
+        const parsed = CampaignsQueryOptionsSchema.safeParse(value);
+        if (!parsed.success) {
+          const body: InvalidQueryResponse = {
+            error: 'invalid_query',
+            message: 'One or more query parameters are invalid.',
+            issues: parsed.error.issues.map((issue) => ({ path: issue.path.join('.'), message: issue.message })),
+          };
+          return c.json(body, 400);
+        }
+        return parsed.data;
+      }),
+      async (c) => {
+        const query = c.req.valid('query');
+        try {
+          const envelope: ApiEnvelope<CampaignsListData> = await snapshotReader.getCampaigns(query);
+          return c.json(envelope, 200);
+        } catch (err) {
+          if (err instanceof NoReleasePublishedError) return c.json(noRelease(err.message), 503);
+          if (err instanceof ReleaseEvictedError) {
+            const body: ReleaseConflictResponse = {
+              error: 'release_evicted',
+              requestedReleaseId: err.requestedReleaseId,
+              currentReleaseId: err.currentReleaseId,
+              message: err.message,
+            };
+            return c.json(body, 409);
+          }
+          throw err;
+        }
+      },
+    )
+    .get(
+      '/api/campaigns/:campaignKey',
+      validator('query', (value, c) => {
+        const parsed = CampaignDetailQueryOptionsSchema.safeParse(value);
+        if (!parsed.success) {
+          const body: InvalidQueryResponse = {
+            error: 'invalid_query',
+            message: 'One or more query parameters are invalid.',
+            issues: parsed.error.issues.map((issue) => ({ path: issue.path.join('.'), message: issue.message })),
+          };
+          return c.json(body, 400);
+        }
+        return parsed.data;
+      }),
+      async (c) => {
+        const campaignKey = c.req.param('campaignKey');
+        const query = c.req.valid('query');
+        try {
+          const envelope: ApiEnvelope<CampaignDetail> | null = await snapshotReader.getCampaignDetail(
+            campaignKey,
+            query,
+          );
+          if (!envelope) {
+            const body: CampaignNotFoundResponse = {
+              error: 'campaign_not_found',
+              campaignKey,
+              message: `Campaign ${campaignKey} was not found in this snapshot.`,
+            };
+            return c.json(body, 404);
+          }
           return c.json(envelope, 200);
         } catch (err) {
           if (err instanceof NoReleasePublishedError) return c.json(noRelease(err.message), 503);
