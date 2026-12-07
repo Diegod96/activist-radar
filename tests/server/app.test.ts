@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../src/server/app.ts';
 import { readFile } from 'node:fs/promises';
 import { reconstructCampaign, type ReconstructCampaignInput } from '../../src/ingest/13d/state-machine.ts';
+import { managerQuarterKey, run13fPipeline } from '../../src/ingest/13f/index.ts';
 import {
   NoReleasePublishedError,
   ReleaseEvictedError,
@@ -11,10 +12,14 @@ import {
   type ClustersListData,
   type Form4ClusterDetail,
   type Form4ClusterSummary,
+  type ManagerHoldingsDetail,
+  type OverlapEdgeDetail,
+  type OverlapListData,
   type OverviewData,
   type ReleaseManifest,
   type SnapshotHandleInfo,
   type SnapshotReaderInterface,
+  type TickerPivotData,
 } from '../../src/shared/contracts.ts';
 
 const MANIFEST: ReleaseManifest = {
@@ -87,6 +92,12 @@ function mockReader(overrides: Partial<SnapshotReaderInterface> = {}) {
       },
     })),
     getClusterDetail: vi.fn<SnapshotReaderInterface['getClusterDetail']>(async () => null),
+    getOverlap: vi.fn<SnapshotReaderInterface['getOverlap']>(async () => {
+      throw new Error('not stubbed');
+    }),
+    getOverlapEdgeDetail: vi.fn<SnapshotReaderInterface['getOverlapEdgeDetail']>(async () => null),
+    getManagerHoldings: vi.fn<SnapshotReaderInterface['getManagerHoldings']>(async () => null),
+    getTickerPivot: vi.fn<SnapshotReaderInterface['getTickerPivot']>(async () => null),
     close: vi.fn<SnapshotReaderInterface['close']>(async () => {}),
     ...overrides,
   };
@@ -536,5 +547,234 @@ describe('GET /api/clusters/:clusterId', () => {
     const res = await createApp(reader).request(`/api/clusters/${encodeURIComponent(CLUSTER.clusterId)}?releaseId=rel-old`);
     expect(res.status).toBe(409);
     expect(await res.json()).toMatchObject({ error: 'release_evicted', requestedReleaseId: 'rel-old', currentReleaseId: 'rel-new' });
+  });
+});
+
+describe('issuer filter on /api/campaigns and /api/clusters', () => {
+  it('forwards a valid issuer CIK to getCampaigns and getClusters', async () => {
+    const reader = mockReader();
+    const app = createApp(reader);
+    expect((await app.request('/api/campaigns?issuer=0001944048')).status).toBe(200);
+    expect(reader.getCampaigns).toHaveBeenCalledWith({ issuer: '0001944048' });
+    expect((await app.request('/api/clusters?issuer=0001900001&window=7d')).status).toBe(200);
+    expect(reader.getClusters).toHaveBeenCalledWith({ issuer: '0001900001', window: '7d' });
+  });
+
+  it.each(['/api/campaigns?issuer=1944048', '/api/clusters?issuer=0000000000', '/api/clusters?issuer=KVUE'])(
+    'rejects %s with 400 invalid_query',
+    async (path) => {
+      const reader = mockReader();
+      const res = await createApp(reader).request(path);
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ error: 'invalid_query', issues: [expect.objectContaining({ path: 'issuer' })] });
+      expect(reader.getCampaigns).not.toHaveBeenCalled();
+      expect(reader.getClusters).not.toHaveBeenCalled();
+    },
+  );
+});
+
+// --- Phase 4: 13F overlap ---------------------------------------------------------------
+
+const F13_COHORT = run13fPipeline(
+  JSON.parse(await readFile(new URL('../fixtures/phase4-13f.json', import.meta.url), 'utf8')),
+).cohort;
+const ELLIOTT = '0001791786';
+const STARBOARD = '0001517137';
+const EDGE = F13_COHORT.edgesAll.find((e) => e.edgeId === `2026Q3:${STARBOARD}:${ELLIOTT}`)!;
+const managerOf = (cik: string) => F13_COHORT.managers.find((m) => m.managerCik === cik && m.quarterLabel === '2026Q3')!;
+const filingsOf = (cik: string) => F13_COHORT.filingsByManagerQuarter.get(managerQuarterKey(cik, '2026Q3'))!;
+const envelope = <T>(data: T): ApiEnvelope<T> => ({ releaseId: MANIFEST.releaseId, builtAt: MANIFEST.builtAt, data });
+
+const OVERLAP_ENVELOPE = envelope<OverlapListData>({
+  quarter: '2026Q3',
+  availableQuarters: ['2026Q3', '2026Q2'],
+  commonStockOnly: false,
+  summary: { verifiedManagers: 3, withheldManagers: 1, overlapPairs: 1, maxOverlapPct: EDGE.overlapPct, uniqueSharedSecurities: 5 },
+  edges: [EDGE],
+  managers: F13_COHORT.managers.filter((m) => m.quarterLabel === '2026Q3'),
+});
+const EDGE_DETAIL_ENVELOPE = envelope<OverlapEdgeDetail>({
+  edge: EDGE,
+  managerA: managerOf(STARBOARD),
+  managerB: managerOf(ELLIOTT),
+  managerAFilings: filingsOf(STARBOARD),
+  managerBFilings: filingsOf(ELLIOTT),
+  comparisonPriorQuarter: '2026Q2',
+});
+const HOLDINGS_ENVELOPE = envelope<ManagerHoldingsDetail>({
+  manager: managerOf(ELLIOTT),
+  commonStockOnly: false,
+  positions: F13_COHORT.positionsByManagerQuarter.get(managerQuarterKey(ELLIOTT, '2026Q3'))!,
+  filings: filingsOf(ELLIOTT),
+});
+const PIVOT_ENVELOPE = envelope<TickerPivotData>({
+  issuerCik: '0001944048',
+  issuerName: 'Kenvue Inc.',
+  ticker: 'KVUE',
+  f13Holders: [],
+  form4Clusters: [],
+  campaigns13d: [STARBOARD_DETAIL.campaign],
+});
+
+describe('GET /api/overlap', () => {
+  it('returns the release envelope and forwards validated params (commonStockOnly coerced to boolean)', async () => {
+    const reader = mockReader({ getOverlap: vi.fn(async () => OVERLAP_ENVELOPE) });
+    const res = await createApp(reader).request(
+      '/api/overlap?releaseId=rel-a&quarter=2026Q2&commonStockOnly=true&q=kvue&issuer=0001944048',
+    );
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual(JSON.parse(JSON.stringify(OVERLAP_ENVELOPE)));
+    expect(reader.getOverlap).toHaveBeenCalledWith({
+      releaseId: 'rel-a',
+      quarter: '2026Q2',
+      commonStockOnly: true,
+      q: 'kvue',
+      issuer: '0001944048',
+    });
+  });
+
+  it.each([
+    ['quarter', 'quarter=2026Q5'],
+    ['commonStockOnly', 'commonStockOnly=yes'],
+    ['issuer', 'issuer=123'],
+    ['empty releaseId', 'releaseId='],
+  ])('rejects an invalid %s with 400', async (_label, qs) => {
+    const reader = mockReader();
+    const res = await createApp(reader).request(`/api/overlap?${qs}`);
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: 'invalid_query', issues: expect.any(Array) });
+    expect(reader.getOverlap).not.toHaveBeenCalled();
+  });
+
+  it('maps NoReleasePublishedError to 503 and ReleaseEvictedError to 409', async () => {
+    const none = await createApp(mockReader({ getOverlap: throwing(new NoReleasePublishedError()) })).request('/api/overlap');
+    expect(none.status).toBe(503);
+    expect(await none.json()).toMatchObject({ error: 'no_release_published' });
+    const evicted = await createApp(mockReader({ getOverlap: throwing(new ReleaseEvictedError('rel-old', 'rel-new')) })).request(
+      '/api/overlap?releaseId=rel-old',
+    );
+    expect(evicted.status).toBe(409);
+    expect(await evicted.json()).toMatchObject({ error: 'release_evicted', requestedReleaseId: 'rel-old', currentReleaseId: 'rel-new' });
+  });
+});
+
+describe('GET /api/overlap/edges/:edgeId', () => {
+  it('returns the edge detail for a URL-encoded id with colons', async () => {
+    const reader = mockReader({ getOverlapEdgeDetail: vi.fn(async () => EDGE_DETAIL_ENVELOPE) });
+    const res = await createApp(reader).request(`/api/overlap/edges/${encodeURIComponent(EDGE.edgeId)}?commonStockOnly=false`);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual(JSON.parse(JSON.stringify(EDGE_DETAIL_ENVELOPE)));
+    expect(reader.getOverlapEdgeDetail).toHaveBeenCalledWith(EDGE.edgeId, { commonStockOnly: false });
+  });
+
+  it('returns 404 overlap_edge_not_found', async () => {
+    const reader = mockReader();
+    const res = await createApp(reader).request('/api/overlap/edges/2026Q3%3A0000000001%3A0000000002');
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({
+      error: 'overlap_edge_not_found',
+      edgeId: '2026Q3:0000000001:0000000002',
+      message: 'Overlap edge 2026Q3:0000000001:0000000002 was not found in this snapshot.',
+    });
+  });
+
+  it('rejects an invalid query with 400 and maps 503/409', async () => {
+    const reader = mockReader();
+    const bad = await createApp(reader).request(`/api/overlap/edges/x?commonStockOnly=1`);
+    expect(bad.status).toBe(400);
+    expect(reader.getOverlapEdgeDetail).not.toHaveBeenCalled();
+    const none = await createApp(mockReader({ getOverlapEdgeDetail: throwing(new NoReleasePublishedError()) })).request(
+      '/api/overlap/edges/x',
+    );
+    expect(none.status).toBe(503);
+    const evicted = await createApp(
+      mockReader({ getOverlapEdgeDetail: throwing(new ReleaseEvictedError('rel-old', 'rel-new')) }),
+    ).request('/api/overlap/edges/x?releaseId=rel-old');
+    expect(evicted.status).toBe(409);
+  });
+});
+
+describe('GET /api/overlap/managers/:managerCik', () => {
+  it('returns the manager holdings and forwards validated params', async () => {
+    const reader = mockReader({ getManagerHoldings: vi.fn(async () => HOLDINGS_ENVELOPE) });
+    const res = await createApp(reader).request(`/api/overlap/managers/${ELLIOTT}?quarter=2026Q3&commonStockOnly=true`);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual(JSON.parse(JSON.stringify(HOLDINGS_ENVELOPE)));
+    expect(reader.getManagerHoldings).toHaveBeenCalledWith(ELLIOTT, { quarter: '2026Q3', commonStockOnly: true });
+  });
+
+  it('returns 404 manager_not_found', async () => {
+    const res = await createApp(mockReader()).request('/api/overlap/managers/0000000001');
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({
+      error: 'manager_not_found',
+      managerCik: '0000000001',
+      message: '13F manager 0000000001 was not found in this snapshot.',
+    });
+  });
+
+  it.each(['/api/overlap/managers/1791786', '/api/overlap/managers/0000000000', `/api/overlap/managers/${ELLIOTT}?quarter=Q3`])(
+    'rejects %s with 400 invalid_query',
+    async (path) => {
+      const reader = mockReader();
+      const res = await createApp(reader).request(path);
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ error: 'invalid_query', issues: expect.any(Array) });
+      expect(reader.getManagerHoldings).not.toHaveBeenCalled();
+    },
+  );
+
+  it('maps NoReleasePublishedError to 503 and ReleaseEvictedError to 409', async () => {
+    const none = await createApp(mockReader({ getManagerHoldings: throwing(new NoReleasePublishedError()) })).request(
+      `/api/overlap/managers/${ELLIOTT}`,
+    );
+    expect(none.status).toBe(503);
+    const evicted = await createApp(
+      mockReader({ getManagerHoldings: throwing(new ReleaseEvictedError('rel-old', 'rel-new')) }),
+    ).request(`/api/overlap/managers/${ELLIOTT}?releaseId=rel-old`);
+    expect(evicted.status).toBe(409);
+    expect(await evicted.json()).toMatchObject({ error: 'release_evicted' });
+  });
+});
+
+describe('GET /api/tickers/:issuerCik/pivot', () => {
+  it('returns the pivot and forwards validated params', async () => {
+    const reader = mockReader({ getTickerPivot: vi.fn(async () => PIVOT_ENVELOPE) });
+    const res = await createApp(reader).request('/api/tickers/0001944048/pivot?quarter=2026Q3&releaseId=rel-a');
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual(JSON.parse(JSON.stringify(PIVOT_ENVELOPE)));
+    expect(reader.getTickerPivot).toHaveBeenCalledWith('0001944048', { quarter: '2026Q3', releaseId: 'rel-a' });
+  });
+
+  it('returns 404 ticker_not_found', async () => {
+    const res = await createApp(mockReader()).request('/api/tickers/0009999999/pivot');
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({
+      error: 'ticker_not_found',
+      issuerCik: '0009999999',
+      message: 'Issuer 0009999999 has no 13F, Form 4 or 13D evidence in this snapshot.',
+    });
+  });
+
+  it.each(['/api/tickers/KVUE/pivot', '/api/tickers/0000000000/pivot', '/api/tickers/0001944048/pivot?quarter=2026-09'])(
+    'rejects %s with 400 invalid_query',
+    async (path) => {
+      const reader = mockReader();
+      const res = await createApp(reader).request(path);
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ error: 'invalid_query', issues: expect.any(Array) });
+      expect(reader.getTickerPivot).not.toHaveBeenCalled();
+    },
+  );
+
+  it('maps NoReleasePublishedError to 503 and ReleaseEvictedError to 409', async () => {
+    const none = await createApp(mockReader({ getTickerPivot: throwing(new NoReleasePublishedError()) })).request(
+      '/api/tickers/0001944048/pivot',
+    );
+    expect(none.status).toBe(503);
+    const evicted = await createApp(mockReader({ getTickerPivot: throwing(new ReleaseEvictedError('rel-old', 'rel-new')) })).request(
+      '/api/tickers/0001944048/pivot?releaseId=rel-old',
+    );
+    expect(evicted.status).toBe(409);
   });
 });

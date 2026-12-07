@@ -1,11 +1,13 @@
 /**
- * `pnpm ingest [--source 13d|form4|all] [--date YYYY-MM-DD | --quarter YYYY-QN] [--limit n]
- *   [--data-dir path] [--seed-file path] [--form345-zip path]`
+ * `pnpm ingest [--source 13d|form4|13f|all] [--date YYYY-MM-DD | --quarter YYYY-QN] [--limit n]
+ *   [--data-dir path] [--seed-file path] [--form345-zip path] [--form13f-zip path]`
  *
  * `--source` defaults to `13d`. `form4` downloads daily Form 4 / 4/A submissions discovered in
  * `master.idx` (or, with `--form345-zip`, imports a local SEC quarterly Form 3/4/5 data set
  * without any network access) and writes content-addressed bundles under `<dataDir>/raw/form4/`.
- * `all` runs both.
+ * `13f` imports a quarterly Form 13F data set (downloaded, or local with `--form13f-zip` and no
+ * network access), marks seed-cohort managers, and writes a `Form13fBundleInput` bundle under
+ * `<dataDir>/raw/13f/`. `all` runs every source.
  *
  * Live Schedule 13D / exhibit download through the rate-limited `SecFetcher`: discovers
  * seed-scoped `SCHEDULE 13D` / `SCHEDULE 13D/A` filings from `master.idx`, fetches each filing's
@@ -22,21 +24,27 @@ import { basename, join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import {
+  Form13fBundleInputSchema,
   SeedActivistsConfigSchema,
   type ExhibitBlock,
   type FilingExhibit,
   type Form4FilingInput,
+  type Form13fFilingRawInput,
   type Form4FormType,
   type Schedule13dFormType,
   type SeedActivistsConfig,
 } from '../shared/contracts.ts';
 import {
+  buildCompanyTickersUrl,
   buildDailyMasterIdxUrl,
   buildFilingDocumentUrl,
+  buildForm13fBulkZipUrl,
   buildQuarterlyMasterIdxUrl,
   buildSeedActivistMap,
+  buildSubmissionsUrl,
   computeCampaignKey,
   discover13dFromMasterIdx,
+  discover13fFromMasterIdx,
   discoverForm4FromMasterIdx,
   resolveLeadReportingGroupKey,
   type MasterIdxEntry,
@@ -54,6 +62,7 @@ import {
   type ReconstructFilingInput,
 } from '../ingest/13d/state-machine.ts';
 import { parsePrimaryDoc13dXml } from '../ingest/13d/xml-parser.ts';
+import { enrichAcceptanceTimesFromSubmissions, parseForm13fZip } from '../ingest/13f/bulk-tsv-parser.ts';
 import { parseForm345Zip } from '../ingest/form4/bulk-tsv-parser.ts';
 import { compareFilingChronology } from '../ingest/form4/reconciler.ts';
 import { parseForm4Xml } from '../ingest/form4/xml-parser.ts';
@@ -275,7 +284,7 @@ async function parseExhibit(
 // Form 4 (Phase 3)
 // ---------------------------------------------------------------------------
 
-export const INGEST_SOURCES = ['13d', 'form4', 'all'] as const;
+export const INGEST_SOURCES = ['13d', 'form4', '13f', 'all'] as const;
 export type IngestSource = (typeof INGEST_SOURCES)[number];
 
 export interface IngestForm4Options {
@@ -358,6 +367,151 @@ export async function ingestForm4BulkZip(zipPath: string, dataDir: string): Prom
   return writeForm4Bundle(dataDir, `form4-bulk-${stem}`, filings);
 }
 
+// ---------------------------------------------------------------------------
+// Form 13F (Phase 4)
+// ---------------------------------------------------------------------------
+
+export interface Ingest13fBundleResult {
+  path: string;
+  filingCount: number;
+  seedFilingCount: number;
+}
+
+/**
+ * Validates and writes a `Form13fBundleInput` to `<dataDir>/raw/13f/<baseName>-<sha256>.json`.
+ * Filings are sorted by manager, period and accession; each filing is serialized on its own line
+ * so a full-universe quarter never has to fit in a single JS string.
+ */
+export async function writeForm13fBundle(
+  dataDir: string,
+  baseName: string,
+  filings: ReadonlyArray<Form13fFilingRawInput>,
+): Promise<Ingest13fBundleResult> {
+  const bundle = Form13fBundleInputSchema.parse({ schemaVersion: '1', filings });
+  const sorted = [...bundle.filings].sort((a, b) =>
+    a.managerCik !== b.managerCik
+      ? a.managerCik < b.managerCik ? -1 : 1
+      : a.periodOfReport !== b.periodOfReport
+        ? a.periodOfReport < b.periodOfReport ? -1 : 1
+        : a.accessionNumber < b.accessionNumber ? -1 : a.accessionNumber > b.accessionNumber ? 1 : 0,
+  );
+  const parts: Buffer[] = [Buffer.from(`{"schemaVersion":"1","filings":[\n`)];
+  sorted.forEach((filing, i) => parts.push(Buffer.from(`${i === 0 ? '' : ',\n'}${JSON.stringify(filing)}`)));
+  parts.push(Buffer.from(`\n]}\n`));
+  const written = await writeContentAddressedSnapshot(join(dataDir, 'raw', '13f'), baseName, Buffer.concat(parts));
+  return {
+    path: written.filePath,
+    filingCount: sorted.length,
+    seedFilingCount: sorted.filter((f) => f.isSeedCohort !== false).length,
+  };
+}
+
+export interface Ingest13fBulkZipOptions {
+  /** Seed-cohort manager CIKs; others are kept as `isSeedCohort: false` peers. Omit to mark all as seed. */
+  seedCiks?: ReadonlySet<string>;
+}
+
+/** Parses a local SEC `form13f.zip` (no network) and writes its 13F bundle. */
+export async function ingest13fBulkZip(
+  zipPath: string,
+  dataDir: string,
+  options: Ingest13fBulkZipOptions = {},
+): Promise<Ingest13fBundleResult> {
+  const filings = parseForm13fZip(await readFile(zipPath), { seedCiks: options.seedCiks });
+  const stem = basename(zipPath).replace(/\.zip$/i, '').replace(/[^A-Za-z0-9._-]/g, '_');
+  return writeForm13fBundle(dataDir, `form13f-bulk-${stem}`, filings);
+}
+
+export interface Ingest13fOptions {
+  fetcher: SecFetcher;
+  dataDir: string;
+  seedConfig: SeedActivistsConfig;
+  year: number;
+  quarter: 1 | 2 | 3 | 4;
+  /** `master.idx` URLs used to discover which seed managers filed 13Fs. */
+  indexUrls: ReadonlyArray<string>;
+  log?: (message: string) => void;
+}
+
+export interface Ingest13fResult extends Ingest13fBundleResult {
+  discoveredSeedFilings: number;
+  submissionsSnapshots: string[];
+  companyTickersSnapshot: string;
+  failures: Array<{ cik: string; message: string }>;
+}
+
+/**
+ * Online 13F ingest through the rate-limited `fetcher`: discovers seed 13F filings in `master.idx`,
+ * downloads the quarterly Form 13F data set, snapshots each seed manager's
+ * `submissions/CIK##########.json` (to upgrade acceptance times) and `company_tickers.json`
+ * content-addressed under `<dataDir>/raw/13f/`, and writes the bundle.
+ */
+export async function ingest13fFilings(options: Ingest13fOptions): Promise<Ingest13fResult> {
+  const log = options.log ?? (() => undefined);
+  const seedCiks = new Set(buildSeedActivistMap(options.seedConfig.activists).keys());
+  const rawDir = join(options.dataDir, 'raw', '13f');
+
+  const discovered = new Map<string, MasterIdxEntry>();
+  for (const url of options.indexUrls) {
+    for (const entry of await discover13fFromMasterIdx(options.fetcher, url, { allowedCiks: seedCiks })) {
+      if (!discovered.has(entry.accession)) discovered.set(entry.accession, entry);
+    }
+  }
+  log(`[ingest] ${discovered.size} seed 13F filing(s) discovered in master.idx`);
+
+  const zipUrl = buildForm13fBulkZipUrl(options.year, options.quarter);
+  const filings = parseForm13fZip(await options.fetcher.fetchBuffer(zipUrl), { seedCiks });
+  log(`[ingest] ${filings.length} 13F filing(s) parsed from ${zipUrl}`);
+
+  const managerCiks = new Set<string>([...discovered.values()].map((e) => e.cik).filter((cik) => seedCiks.has(cik)));
+  for (const filing of filings) if (filing.isSeedCohort) managerCiks.add(filing.managerCik);
+
+  const submissionsByCik = new Map<string, unknown>();
+  const submissionsSnapshots: string[] = [];
+  const failures: Ingest13fResult['failures'] = [];
+  for (const cik of [...managerCiks].sort()) {
+    try {
+      const text = await (await options.fetcher.fetch(buildSubmissionsUrl(cik))).text();
+      submissionsByCik.set(cik, JSON.parse(text));
+      submissionsSnapshots.push((await writeContentAddressedSnapshot(join(rawDir, 'submissions'), `CIK${cik}`, text)).filePath);
+    } catch (error) {
+      const message = (error as Error).message;
+      failures.push({ cik, message });
+      log(`[ingest] submissions for ${cik} failed: ${message}`);
+    }
+  }
+  const tickersText = await (await options.fetcher.fetch(buildCompanyTickersUrl())).text();
+  JSON.parse(tickersText);
+  const companyTickersSnapshot = (await writeContentAddressedSnapshot(rawDir, 'company_tickers', tickersText)).filePath;
+
+  const bundle = await writeForm13fBundle(
+    options.dataDir,
+    `form13f-${options.year}q${options.quarter}`,
+    enrichAcceptanceTimesFromSubmissions(filings, submissionsByCik),
+  );
+  return { ...bundle, discoveredSeedFilings: discovered.size, submissionsSnapshots, companyTickersSnapshot, failures };
+}
+
+/** `--quarter YYYY-QN` → `{ year, quarter }`; defaults to the current calendar quarter. */
+export function resolve13fQuarter(quarterArg: string | undefined, today = new Date()): { year: number; quarter: 1 | 2 | 3 | 4 } {
+  if (quarterArg) {
+    const match = /^(\d{4})-Q([1-4])$/i.exec(quarterArg.trim());
+    if (!match) throw new Error(`--quarter must look like 2025-Q1; got ${JSON.stringify(quarterArg)}`);
+    return { year: Number(match[1]), quarter: Number(match[2]) as 1 | 2 | 3 | 4 };
+  }
+  return { year: today.getUTCFullYear(), quarter: (Math.floor(today.getUTCMonth() / 3) + 1) as 1 | 2 | 3 | 4 };
+}
+
+/**
+ * Whether a run needs `SEC_USER_AGENT`: `form4` / `13f` alone with their local zip option run
+ * offline; anything that touches 13D, or a source without its zip, needs the network.
+ */
+export function ingestNeedsNetwork(source: IngestSource, zips: { form345Zip?: string; form13fZip?: string }): boolean {
+  if (source === 'form4') return zips.form345Zip === undefined;
+  if (source === '13f') return zips.form13fZip === undefined;
+  return true;
+}
+
 /** `--date` → that day's daily index; `--quarter YYYY-QN` → that quarter's full index. */
 export function resolveIndexUrls(args: { date?: string; quarter?: string }, today = new Date()): string[] {
   if (args.date && args.quarter) throw new Error('Pass either --date or --quarter, not both');
@@ -384,6 +538,7 @@ async function main(): Promise<number> {
         'seed-file': { type: 'string' },
         source: { type: 'string' },
         'form345-zip': { type: 'string' },
+        'form13f-zip': { type: 'string' },
       },
       strict: true,
       allowPositionals: false,
@@ -399,8 +554,9 @@ async function main(): Promise<number> {
     return 1;
   }
   const form345Zip = values['form345-zip'];
+  const form13fZip = values['form13f-zip'];
   const dataDir = values['data-dir'] ?? (process.env.ACTIVIST_DATA_DIR || 'data');
-  const needsNetwork = source !== 'form4' || form345Zip === undefined;
+  const needsNetwork = ingestNeedsNetwork(source, { form345Zip, form13fZip });
 
   let fetcher: SecFetcher | null = null;
   if (needsNetwork) {
@@ -420,22 +576,30 @@ async function main(): Promise<number> {
     if (!Number.isInteger(limit) || limit < 1) throw new Error(`--limit must be a positive integer; got ${values.limit}`);
     const log = (message: string) => console.error(message);
     const indexUrls = needsNetwork ? resolveIndexUrls({ date: values.date, quarter: values.quarter }) : [];
+    const loadSeedConfig = async () =>
+      SeedActivistsConfigSchema.parse(JSON.parse(await readFile(values['seed-file'] ?? DEFAULT_SEED_FILE, 'utf8')));
     const output: Record<string, unknown> = {};
     if (source === '13d' || source === 'all') {
-      const seedFile = values['seed-file'] ?? DEFAULT_SEED_FILE;
-      const seedConfig = SeedActivistsConfigSchema.parse(JSON.parse(await readFile(seedFile, 'utf8')));
-      const result = await ingest13dFilings({ fetcher: fetcher!, dataDir, seedConfig, indexUrls, limit, log });
-      if (source === '13d') {
-        console.log(JSON.stringify(result, null, 2));
-        return 0;
-      }
-      output['13d'] = result;
+      const seedConfig = await loadSeedConfig();
+      output['13d'] = await ingest13dFilings({ fetcher: fetcher!, dataDir, seedConfig, indexUrls, limit, log });
     }
-    output.form4 =
-      form345Zip !== undefined
-        ? await ingestForm4BulkZip(form345Zip, dataDir)
-        : await ingestForm4Filings({ fetcher: fetcher!, dataDir, indexUrls, limit, log });
-    console.log(JSON.stringify(output, null, 2));
+    if (source === 'form4' || source === 'all') {
+      output.form4 =
+        form345Zip !== undefined
+          ? await ingestForm4BulkZip(form345Zip, dataDir)
+          : await ingestForm4Filings({ fetcher: fetcher!, dataDir, indexUrls, limit, log });
+    }
+    if (source === '13f' || source === 'all') {
+      const seedConfig = await loadSeedConfig();
+      if (form13fZip !== undefined) {
+        const seedCiks = new Set(buildSeedActivistMap(seedConfig.activists).keys());
+        output['13f'] = await ingest13fBulkZip(form13fZip, dataDir, { seedCiks });
+      } else {
+        const { year, quarter } = resolve13fQuarter(values.quarter);
+        output['13f'] = await ingest13fFilings({ fetcher: fetcher!, dataDir, seedConfig, year, quarter, indexUrls, log });
+      }
+    }
+    console.log(JSON.stringify(source === '13d' ? output['13d'] : output, null, 2));
     return 0;
   } catch (error) {
     console.error(`[ingest] failed: ${(error as Error).message}`);

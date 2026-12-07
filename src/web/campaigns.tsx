@@ -41,6 +41,7 @@ import {
   shortReleaseId,
   UNCERTAINTY_LABEL,
 } from './format.ts';
+import { PivotIssuerButton, TickerPivotBar } from './pivot-bar.tsx';
 import { usePinnedRelease, type ExhibitWarningFilter, type WorkspaceSearch } from './state.ts';
 
 const rootApi = getRouteApi('__root__');
@@ -131,6 +132,7 @@ export function CampaignsWorkspace(): ReactElement {
     uncertaintyState: search.uncertainty,
     hasExhibitWarning: search.exhibitWarning,
     extractionStatus: search.thesis,
+    issuer: search.issuer,
   };
   const campaigns = useQuery({
     queryKey: ['campaigns', params],
@@ -190,6 +192,16 @@ export function CampaignsWorkspace(): ReactElement {
             purpose, who owns what, and which evidence is current.
           </p>
         </section>
+
+        {search.issuer && (
+          <TickerPivotBar
+            issuerCik={search.issuer}
+            activePillar="13d"
+            releaseId={urlReleaseId ?? capturedReleaseId ?? undefined}
+            returnTo={search.returnTo}
+            onClear={() => setSearch({ issuer: undefined, returnTo: undefined, campaign: undefined })}
+          />
+        )}
 
         {conflict && (
           <div className="banner banner--warning" role="alert" data-testid="banner-release-expired">
@@ -268,6 +280,14 @@ export function CampaignsWorkspace(): ReactElement {
               />
             ) : hasFilters ? (
               <NoMatches search={search} onReset={resetFilters} />
+            ) : search.issuer ? (
+              <div className="empty-card" data-testid="empty-issuer">
+                <h2>No Schedule 13D campaigns for this issuer</h2>
+                <p>
+                  This snapshot has no Schedule 13D filings from the tracked activists for this issuer. Try another pillar
+                  above.
+                </p>
+              </div>
             ) : (
               <div className="empty-card" data-testid="empty-no-campaigns">
                 <h2>No Schedule 13D campaigns in this snapshot</h2>
@@ -492,7 +512,12 @@ function CampaignTable({
                 <td>
                   <div className="issuer">{campaign.issuerName}</div>
                   <div className="subtle mono">
-                    {campaign.ticker ? `${campaign.ticker} · ` : ''}CIK {campaign.issuerCik}
+                    {campaign.ticker ? `${campaign.ticker} · ` : ''}CIK {campaign.issuerCik}{' '}
+                    <PivotIssuerButton
+                      pathname="/campaigns"
+                      issuerCik={campaign.issuerCik}
+                      label={campaign.ticker ?? campaign.issuerName}
+                    />
                   </div>
                 </td>
                 <td>{campaign.leadActivistName}</td>

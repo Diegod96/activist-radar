@@ -85,8 +85,8 @@ describe('Phase 3 Form 4 clusters release', () => {
   it('builds every window into the release and lists clusters with summary, filters and ordering (no BigInt)', async () => {
     const dataDir = await makeDataDir();
     const manifest = await buildRelease({ dataDir, releaseId: 'rel-1', builtAt: '2026-12-07T12:00:00.000Z' });
-    expect(SCHEMA_VERSION).toBe('phase3.0');
-    expect(manifest.schemaVersion).toBe('phase3.0');
+    expect(SCHEMA_VERSION).toBe('phase4.0');
+    expect(manifest.schemaVersion).toBe('phase4.0');
     expect(manifest.inputs.map((i) => [i.path, i.kind])).toEqual([[BUNDLE_REL, 'raw']]);
     expect(existsSync(join(releasesDirFor(dataDir), 'rel-1', `${RELEASE_DB_FILE}.wal`))).toBe(false);
     // The four 14d clusters surface on the Overview: 2 verified, 2 withheld.

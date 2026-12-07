@@ -24,11 +24,20 @@ import {
   Form4ClusterDetailSchema,
   Form4ClusterSummarySchema,
   Form4ReconciliationRecordSchema,
+  Form13fFilingAuditSchema,
+  Form13fManagerSummarySchema,
+  Form13fOverlapEdgeSummarySchema,
+  Form13fPositionSchema,
+  ManagerHoldingsDetailSchema,
   NoReleasePublishedError,
+  OverlapEdgeDetailSchema,
+  OverlapListDataSchema,
   OverviewItemSchema,
   ReportingPersonSchema,
   ReleaseEvictedError,
   ReleaseManifestSchema,
+  TickerPivot13fHolderSchema,
+  TickerPivotDataSchema,
   type AmendmentTransition,
   type ApiEnvelope,
   type CampaignDetail,
@@ -48,6 +57,16 @@ import {
   type Form4ClusterDetail,
   type Form4ClusterSummary,
   type Form4ReconciliationRecord,
+  type Form13fFilingAudit,
+  type Form13fManagerSummary,
+  type Form13fOverlapEdgeSummary,
+  type Form13fPosition,
+  type ManagerHoldingsDetail,
+  type ManagerHoldingsQueryOptions,
+  type OverlapEdgeDetail,
+  type OverlapEdgeDetailQueryOptions,
+  type OverlapListData,
+  type OverlapQueryOptions,
   type OverviewData,
   type OverviewItem,
   type OverviewQueryOptions,
@@ -55,6 +74,9 @@ import {
   type ReportingPerson,
   type SnapshotHandleInfo,
   type SnapshotReaderInterface,
+  type TickerPivot13fHolder,
+  type TickerPivotData,
+  type TickerPivotQueryOptions,
 } from '../shared/contracts.ts';
 import { MANIFEST_FILE, RELEASE_DB_FILE, isValidReleaseId, readCurrentPointer } from './builder.ts';
 
@@ -197,6 +219,41 @@ export class SnapshotManager implements SnapshotReaderInterface {
   ): Promise<ApiEnvelope<Form4ClusterDetail> | null> {
     return this.withHandle(options?.releaseId, async (handle) => {
       const data = await queryClusterDetail(handle, clusterId);
+      return data ? { releaseId: handle.releaseId, builtAt: handle.builtAt, data } : null;
+    });
+  }
+
+  async getOverlap(options?: OverlapQueryOptions): Promise<ApiEnvelope<OverlapListData>> {
+    return this.withHandle(options?.releaseId, async (handle) => ({
+      releaseId: handle.releaseId,
+      builtAt: handle.builtAt,
+      data: await queryOverlap(handle, options),
+    }));
+  }
+
+  async getOverlapEdgeDetail(
+    edgeId: string,
+    options?: OverlapEdgeDetailQueryOptions,
+  ): Promise<ApiEnvelope<OverlapEdgeDetail> | null> {
+    return this.withHandle(options?.releaseId, async (handle) => {
+      const data = await queryOverlapEdgeDetail(handle, edgeId, Boolean(options?.commonStockOnly));
+      return data ? { releaseId: handle.releaseId, builtAt: handle.builtAt, data } : null;
+    });
+  }
+
+  async getManagerHoldings(
+    managerCik: string,
+    options?: ManagerHoldingsQueryOptions,
+  ): Promise<ApiEnvelope<ManagerHoldingsDetail> | null> {
+    return this.withHandle(options?.releaseId, async (handle) => {
+      const data = await queryManagerHoldings(handle, managerCik, options);
+      return data ? { releaseId: handle.releaseId, builtAt: handle.builtAt, data } : null;
+    });
+  }
+
+  async getTickerPivot(issuerCik: string, options?: TickerPivotQueryOptions): Promise<ApiEnvelope<TickerPivotData> | null> {
+    return this.withHandle(options?.releaseId, async (handle) => {
+      const data = await queryTickerPivot(handle, issuerCik, options);
       return data ? { releaseId: handle.releaseId, builtAt: handle.builtAt, data } : null;
     });
   }
@@ -471,6 +528,10 @@ async function queryCampaigns(handle: ReleaseHandle, options: CampaignsQueryOpti
     where.push('extraction_status = ?');
     params.push(options.extractionStatus);
   }
+  if (options?.issuer) {
+    where.push('issuer_cik = ?');
+    params.push(options.issuer);
+  }
   const listSql = `SELECT ${CAMPAIGN_COLUMNS} FROM campaigns_13d${
     where.length > 0 ? ` WHERE ${where.join(' AND ')}` : ''
   } ORDER BY CAST(latest_acceptance_time AS TIMESTAMPTZ) DESC, campaign_key ASC`;
@@ -729,6 +790,10 @@ async function queryClusters(handle: ReleaseHandle, options: ClustersQueryOption
     where.push('status = ?');
     params.push(options.status);
   }
+  if (options?.issuer) {
+    where.push('issuer_cik = ?');
+    params.push(options.issuer);
+  }
   const title = options?.title?.trim().toLowerCase();
   if (title) {
     where.push(`list_contains(list_transform(CAST(officer_titles_json AS VARCHAR[]), t -> lower(trim(t))), ?)`);
@@ -882,5 +947,376 @@ function rowToReconciliation(row: Row): Form4ReconciliationRecord {
     action: row.action,
     evidenceText: row.evidence_text,
     reason: row.reason,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Phase 4: Form 13F holdings, conviction and manager overlap
+// ---------------------------------------------------------------------------
+
+/** Releases built before Phase 4 have no 13F tables; they read as "no 13F data". */
+async function hasForm13fTables(conn: DuckDBConnection): Promise<boolean> {
+  const rows = await readRows(
+    conn,
+    `SELECT CAST(COUNT(*) AS INTEGER) AS n FROM duckdb_tables() WHERE table_name = 'form13f_managers'`,
+  );
+  return Number(rows[0]?.n ?? 0) > 0;
+}
+
+function rowToManagerSummary(row: Row): Form13fManagerSummary {
+  return Form13fManagerSummarySchema.parse({
+    managerCik: row.manager_cik,
+    managerName: row.manager_name,
+    periodOfReport: row.period_of_report,
+    quarterLabel: row.quarter_label,
+    status: row.status,
+    coverageStatus: row.coverage_status,
+    sequenceStatus: row.sequence_status,
+    reportedNonOptionShareValue: nullableNumber(row.reported_non_option_share_value),
+    positionCountN: nullableNumber(row.position_count_n),
+    mappedPositionCount: Number(row.mapped_position_count),
+    unmappedWeightPct: nullableNumber(row.unmapped_weight_pct),
+    latestAcceptanceTime: row.latest_acceptance_time,
+    latestSourceUrl: row.latest_source_url,
+    priorQuarterLabel: row.prior_quarter_label,
+    priorStatus: row.prior_status,
+    withheldReason: row.withheld_reason,
+  });
+}
+
+function rowToFilingAudit(row: Row): Form13fFilingAudit {
+  return Form13fFilingAuditSchema.parse({
+    accessionNumber: row.accession_number,
+    formType: row.form_type,
+    reportType: row.report_type,
+    amendmentNo: nullableNumber(row.amendment_no),
+    amendmentType: row.amendment_type,
+    isConfidentialOmitted: row.is_confidential_omitted,
+    edgarAcceptanceTime: row.edgar_acceptance_time,
+    timestampPrecision: row.timestamp_precision,
+    unitStatus: row.unit_status,
+    unitMultiplier: nullableNumber(row.unit_multiplier),
+    denominatorStatus: row.denominator_status,
+    tableEntryTotal: nullableNumber(row.table_entry_total),
+    tableValueTotal: nullableNumber(row.table_value_total),
+    rowCount: Number(row.row_count),
+    contributing: row.contributing,
+    sourceUrl: row.source_url,
+  });
+}
+
+function rowToPosition(row: Row): Form13fPosition {
+  return Form13fPositionSchema.parse({
+    positionKey: row.position_key,
+    securityId: row.security_id,
+    mapped: row.mapped,
+    issuerCik: row.issuer_cik,
+    ticker: row.ticker,
+    issuerName: row.issuer_name,
+    securityType: row.security_type,
+    shares: nullableNumber(row.shares),
+    normalizedValueUsd: nullableNumber(row.normalized_value_usd),
+    weightPct: nullableNumber(row.weight_pct),
+    pinnedDenominatorUsd: nullableNumber(row.pinned_denominator_usd),
+    pinnedPositionCountN: nullableNumber(row.pinned_position_count_n),
+    convictionScoreRaw: nullableNumber(row.conviction_score_raw),
+    convictionRank: nullableNumber(row.conviction_rank),
+    deltaStatus: row.delta_status,
+    shareDeltaPct: nullableNumber(row.share_delta_pct),
+    weightDeltaBps: nullableNumber(row.weight_delta_bps),
+    splitFactorApplied: nullableNumber(row.split_factor_applied),
+    comparisonPriorQuarter: row.comparison_prior_quarter,
+    latestSourceUrl: row.latest_source_url,
+  });
+}
+
+function rowToOverlapEdge(row: Row): Form13fOverlapEdgeSummary {
+  return Form13fOverlapEdgeSummarySchema.parse({
+    edgeId: row.edge_id,
+    periodOfReport: row.period_of_report,
+    quarterLabel: row.quarter_label,
+    managerACik: row.manager_a_cik,
+    managerAName: row.manager_a_name,
+    managerBCik: row.manager_b_cik,
+    managerBName: row.manager_b_name,
+    overlapPct: Number(row.overlap_pct),
+    sharedHoldingCount: Number(row.shared_holding_count),
+    sharedHoldings: jsonArray(row.shared_holdings_json),
+    managerADenominatorUsd: Number(row.manager_a_denominator_usd),
+    managerBDenominatorUsd: Number(row.manager_b_denominator_usd),
+    managerAPositionCountN: Number(row.manager_a_position_count_n),
+    managerBPositionCountN: Number(row.manager_b_position_count_n),
+    managerASourceUrl: row.manager_a_source_url,
+    managerBSourceUrl: row.manager_b_source_url,
+  });
+}
+
+const MANAGER_ORDER_SQL = `ORDER BY CASE WHEN status = 'verified' THEN 0 ELSE 1 END ASC, manager_name ASC, manager_cik ASC`;
+
+async function queryOverlap(handle: ReleaseHandle, options: OverlapQueryOptions | undefined): Promise<OverlapListData> {
+  const commonStockOnly = Boolean(options?.commonStockOnly);
+  return withConnection(handle, async (conn) => {
+    const empty = (quarter: string | null, availableQuarters: string[]) =>
+      OverlapListDataSchema.parse({
+        quarter,
+        availableQuarters,
+        commonStockOnly,
+        summary: { verifiedManagers: 0, withheldManagers: 0, overlapPairs: 0, maxOverlapPct: null, uniqueSharedSecurities: 0 },
+        edges: [],
+        managers: [],
+      });
+    if (!(await hasForm13fTables(conn))) return empty(options?.quarter ?? null, []);
+
+    const availableQuarters = (
+      await readRows(conn, 'SELECT DISTINCT quarter_label FROM form13f_managers ORDER BY quarter_label DESC')
+    ).map((r) => String(r.quarter_label));
+    const quarter = options?.quarter ?? availableQuarters[0] ?? null;
+    if (quarter === null) return empty(null, availableQuarters);
+
+    let edges = (
+      await readRows(
+        conn,
+        'SELECT * FROM form13f_overlap_edges WHERE quarter_label = ? AND common_stock_only = ? ORDER BY edge_order ASC',
+        [quarter, commonStockOnly],
+      )
+    ).map(rowToOverlapEdge);
+    let managers = (
+      await readRows(conn, `SELECT * FROM form13f_managers WHERE quarter_label = ? ${MANAGER_ORDER_SQL}`, [quarter])
+    ).map(rowToManagerSummary);
+
+    // Managers whose current (non-exited) positions match a security filter, in this view.
+    const holdersMatching = async (predicate: string, params: DuckDBValue[]) =>
+      new Set(
+        (
+          await readRows(
+            conn,
+            `SELECT DISTINCT manager_cik FROM form13f_positions
+             WHERE quarter_label = ? AND delta_status <> 'exited'${commonStockOnly ? ` AND security_type = 'common_stock'` : ''}
+               AND ${predicate}`,
+            [quarter, ...params],
+          )
+        ).map((r) => String(r.manager_cik)),
+      );
+
+    const q = options?.q?.trim().toLowerCase();
+    if (q) {
+      const has = (value: string | null) => value !== null && value.toLowerCase().includes(q);
+      const holders = await holdersMatching(
+        `(contains(lower(coalesce(ticker, '')), ?) OR contains(lower(issuer_name), ?) OR contains(lower(coalesce(issuer_cik, '')), ?))`,
+        [q, q, q],
+      );
+      edges = edges.filter(
+        (e) =>
+          has(e.managerAName) ||
+          has(e.managerACik) ||
+          has(e.managerBName) ||
+          has(e.managerBCik) ||
+          e.sharedHoldings.some((h) => has(h.ticker) || has(h.issuerName) || has(h.issuerCik)),
+      );
+      managers = managers.filter((m) => has(m.managerName) || has(m.managerCik) || holders.has(m.managerCik));
+    }
+    const issuer = options?.issuer;
+    if (issuer) {
+      const holders = await holdersMatching('issuer_cik = ?', [issuer]);
+      edges = edges.filter((e) => e.sharedHoldings.some((h) => h.issuerCik === issuer));
+      managers = managers.filter((m) => holders.has(m.managerCik));
+    }
+
+    const verifiedManagers = managers.filter((m) => m.status === 'verified').length;
+    return OverlapListDataSchema.parse({
+      quarter,
+      availableQuarters,
+      commonStockOnly,
+      summary: {
+        verifiedManagers,
+        withheldManagers: managers.length - verifiedManagers,
+        overlapPairs: edges.length,
+        maxOverlapPct: edges.length > 0 ? Math.max(...edges.map((e) => e.overlapPct)) : null,
+        uniqueSharedSecurities: new Set(edges.flatMap((e) => e.sharedHoldings.map((h) => h.securityId))).size,
+      },
+      edges,
+      managers,
+    });
+  });
+}
+
+async function readManager(conn: DuckDBConnection, managerCik: string, quarter: string): Promise<Form13fManagerSummary | null> {
+  const row = (
+    await readRows(conn, 'SELECT * FROM form13f_managers WHERE manager_cik = ? AND quarter_label = ?', [managerCik, quarter])
+  )[0];
+  return row ? rowToManagerSummary(row) : null;
+}
+
+async function readFilingAudits(conn: DuckDBConnection, managerCik: string, quarter: string): Promise<Form13fFilingAudit[]> {
+  return (
+    await readRows(
+      conn,
+      'SELECT * FROM form13f_filings WHERE manager_cik = ? AND quarter_label = ? ORDER BY filing_order ASC',
+      [managerCik, quarter],
+    )
+  ).map(rowToFilingAudit);
+}
+
+async function queryOverlapEdgeDetail(
+  handle: ReleaseHandle,
+  edgeId: string,
+  commonStockOnly: boolean,
+): Promise<OverlapEdgeDetail | null> {
+  return withConnection(handle, async (conn) => {
+    if (!(await hasForm13fTables(conn))) return null;
+    const row = (
+      await readRows(conn, 'SELECT * FROM form13f_overlap_edges WHERE edge_id = ? AND common_stock_only = ?', [
+        edgeId,
+        commonStockOnly,
+      ])
+    )[0];
+    if (!row) return null;
+    const edge = rowToOverlapEdge(row);
+    const managerA = await readManager(conn, edge.managerACik, edge.quarterLabel);
+    const managerB = await readManager(conn, edge.managerBCik, edge.quarterLabel);
+    if (!managerA || !managerB) throw new Error(`13F edge ${edgeId} references a manager-quarter missing from the release`);
+    // Deltas compare against a prior quarter only when both managers' prior portfolios verified.
+    const comparisonPriorQuarter =
+      managerA.priorStatus === 'verified' && managerB.priorStatus === 'verified' ? managerA.priorQuarterLabel : null;
+    return OverlapEdgeDetailSchema.parse({
+      edge,
+      managerA,
+      managerB,
+      managerAFilings: await readFilingAudits(conn, edge.managerACik, edge.quarterLabel),
+      managerBFilings: await readFilingAudits(conn, edge.managerBCik, edge.quarterLabel),
+      comparisonPriorQuarter,
+    });
+  });
+}
+
+async function queryManagerHoldings(
+  handle: ReleaseHandle,
+  managerCik: string,
+  options: ManagerHoldingsQueryOptions | undefined,
+): Promise<ManagerHoldingsDetail | null> {
+  const commonStockOnly = Boolean(options?.commonStockOnly);
+  return withConnection(handle, async (conn) => {
+    if (!(await hasForm13fTables(conn))) return null;
+    const quarter =
+      options?.quarter ??
+      ((
+        await readRows(conn, 'SELECT max(quarter_label) AS quarter_label FROM form13f_managers WHERE manager_cik = ?', [
+          managerCik,
+        ])
+      )[0]?.quarter_label as string | null | undefined);
+    if (!quarter) return null;
+    const manager = await readManager(conn, managerCik, quarter);
+    if (!manager) return null;
+    // The Common Stock Only view filters rows; pinned weights, scores, N and ranks are untouched.
+    const positions = (
+      await readRows(
+        conn,
+        `SELECT * FROM form13f_positions
+         WHERE manager_cik = ? AND quarter_label = ?${commonStockOnly ? ` AND security_type = 'common_stock'` : ''}
+         ORDER BY CASE WHEN delta_status = 'exited' THEN 1 ELSE 0 END ASC,
+           CASE WHEN delta_status = 'exited' THEN NULL ELSE conviction_rank END ASC NULLS LAST,
+           CASE WHEN delta_status = 'exited' THEN NULL ELSE normalized_value_usd END DESC NULLS LAST,
+           CASE WHEN delta_status = 'exited' THEN weight_delta_bps ELSE NULL END ASC NULLS LAST,
+           security_id ASC`,
+        [managerCik, quarter],
+      )
+    ).map(rowToPosition);
+    return ManagerHoldingsDetailSchema.parse({
+      manager,
+      commonStockOnly,
+      positions,
+      filings: await readFilingAudits(conn, managerCik, quarter),
+    });
+  });
+}
+
+async function queryTickerPivot(
+  handle: ReleaseHandle,
+  issuerCik: string,
+  options: TickerPivotQueryOptions | undefined,
+): Promise<TickerPivotData | null> {
+  return withConnection(handle, async (conn) => {
+    let f13Holders: TickerPivot13fHolder[] = [];
+    let f13Issuer: { issuerName: string | null; ticker: string | null } = { issuerName: null, ticker: null };
+    if (await hasForm13fTables(conn)) {
+      // Latest quarter in which a manager still holds the issuer, else the latest with any row (e.g. only exits).
+      const quarter =
+        options?.quarter ??
+        ((
+          await readRows(
+            conn,
+            `SELECT coalesce(max(quarter_label) FILTER (WHERE delta_status <> 'exited'), max(quarter_label)) AS quarter_label
+             FROM form13f_positions WHERE issuer_cik = ?`,
+            [issuerCik],
+          )
+        )[0]?.quarter_label as string | null | undefined);
+      if (quarter) {
+        const rows = await readRows(
+          conn,
+          `SELECT p.*, m.manager_name, m.period_of_report, m.status
+           FROM form13f_positions p
+           JOIN form13f_managers m ON m.manager_cik = p.manager_cik AND m.quarter_label = p.quarter_label
+           WHERE p.issuer_cik = ? AND p.quarter_label = ?
+           ORDER BY CASE WHEN p.delta_status = 'exited' THEN 1 ELSE 0 END ASC, p.weight_pct DESC NULLS LAST,
+             m.manager_name ASC, p.manager_cik ASC, p.security_id ASC`,
+          [issuerCik, quarter],
+        );
+        f13Holders = rows.map((r) =>
+          TickerPivot13fHolderSchema.parse({
+            managerCik: r.manager_cik,
+            managerName: r.manager_name,
+            periodOfReport: r.period_of_report,
+            quarterLabel: r.quarter_label,
+            status: r.status,
+            weightPct: nullableNumber(r.weight_pct),
+            convictionScoreRaw: nullableNumber(r.conviction_score_raw),
+            deltaStatus: r.delta_status,
+            shareDeltaPct: nullableNumber(r.share_delta_pct),
+            weightDeltaBps: nullableNumber(r.weight_delta_bps),
+            comparisonPriorQuarter: r.comparison_prior_quarter,
+            latestSourceUrl: r.latest_source_url,
+          }),
+        );
+        const first = rows[0];
+        if (first) {
+          f13Issuer = {
+            issuerName: (first.issuer_name as string | null) ?? null,
+            ticker: (rows.find((r) => r.ticker !== null)?.ticker as string | undefined) ?? null,
+          };
+        }
+      }
+    }
+
+    const form4Clusters = (
+      await readRows(
+        conn,
+        `SELECT ${CLUSTER_COLUMNS} FROM form4_clusters WHERE issuer_cik = ?
+         ORDER BY CASE WHEN status = 'verified' THEN 0 ELSE 1 END ASC, total_usd DESC, window_key ASC, cluster_id ASC`,
+        [issuerCik],
+      )
+    ).map(rowToClusterSummary);
+    const campaigns13d = (
+      await readRows(
+        conn,
+        `SELECT ${CAMPAIGN_COLUMNS} FROM campaigns_13d WHERE issuer_cik = ?
+         ORDER BY CAST(latest_acceptance_time AS TIMESTAMPTZ) DESC, campaign_key ASC`,
+        [issuerCik],
+      )
+    ).map(rowToCampaignSummary);
+
+    if (f13Holders.length === 0 && form4Clusters.length === 0 && campaigns13d.length === 0) return null;
+    const pick = (...values: Array<string | null | undefined>) => values.find((v): v is string => typeof v === 'string') ?? null;
+    return TickerPivotDataSchema.parse({
+      issuerCik,
+      issuerName: pick(campaigns13d[0]?.issuerName, form4Clusters[0]?.issuerName, f13Issuer.issuerName),
+      ticker: pick(
+        ...campaigns13d.map((c) => c.ticker),
+        ...form4Clusters.map((c) => c.ticker),
+        f13Issuer.ticker,
+      ),
+      f13Holders,
+      form4Clusters,
+      campaigns13d,
+    });
   });
 }

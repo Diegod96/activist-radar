@@ -12,6 +12,13 @@ import type {
   Form4ReconciliationAction,
   Form4TradeStatus,
   Form4WithheldReason,
+  Form13fAmendmentType,
+  Form13fDeltaStatus,
+  Form13fDenominatorStatus,
+  Form13fFormType,
+  Form13fPortfolioStatus,
+  Form13fSecurityType,
+  Form13fUnitStatus,
   ParagraphEvidenceState,
   ParagraphSourceKind,
   Pillar,
@@ -305,4 +312,113 @@ export function formatDateRange(start: string, end: string): string {
     return `${monthDayFormat.format(a)} – ${dateFormat.format(b)}`;
   }
   return `${dateFormat.format(a)} – ${dateFormat.format(b)}`;
+}
+
+// ---------------------------------------------------------------------------
+// Phase 4: Form 13F holdings and manager overlap
+// ---------------------------------------------------------------------------
+
+const EM_DASH = '—';
+const signedOneDecimal = new Intl.NumberFormat('en-US', {
+  minimumFractionDigits: 1,
+  maximumFractionDigits: 1,
+  signDisplay: 'exceptZero',
+});
+const twoDecimals = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+/** `2026Q3` → `2026 Q3`; null → `—`. */
+export function formatQuarterLabel(quarter: string | null): string {
+  if (quarter === null) return EM_DASH;
+  const match = /^(\d{4})Q([1-4])$/.exec(quarter);
+  return match ? `${match[1]} Q${match[2]}` : quarter;
+}
+
+/** Signed percent change as stored, e.g. `+20.0%` or `-100.0%`; null → `—`. */
+export function formatSignedPercent(value: number | null): string {
+  return value === null ? EM_DASH : `${signedOneDecimal.format(value)}%`;
+}
+
+/** Signed basis-point change as stored, e.g. `+1,000.0 bps`; null → `—`. */
+export function formatBps(value: number | null): string {
+  return value === null ? EM_DASH : `${signedOneDecimal.format(value)} bps`;
+}
+
+/** Stored conviction score, e.g. `50.34`; null means the manager's portfolio is withheld. */
+export function formatConviction(value: number | null): string {
+  return value === null ? 'Withheld' : twoDecimals.format(value);
+}
+
+const SECURITY_TYPE_LABEL: Record<Form13fSecurityType, string> = {
+  common_stock: 'Common Stock',
+  etf: 'ETF',
+  adr: 'ADR',
+  closed_end_fund: 'Closed-End Fund',
+  preferred: 'Preferred',
+  other: 'Other',
+};
+
+export function formatSecurityType(type: Form13fSecurityType): string {
+  return SECURITY_TYPE_LABEL[type];
+}
+
+const PORTFOLIO_STATUS_LABEL: Record<Form13fPortfolioStatus, string> = {
+  verified: 'Verified',
+  withheld_coverage: 'Withheld — incomplete filing coverage',
+  withheld_missing_or_ambiguous_amendment_chain: 'Withheld — unclear amendment history',
+  withheld_unit_scale: 'Withheld — reported value units unclear',
+  withheld_denominator: 'Withheld — totals do not reconcile',
+  withheld_zero_denominator: 'Withheld — no reportable share value',
+  withheld_high_unmapped_weight: 'Withheld — too many unidentified holdings',
+};
+
+export function formatPortfolioStatusLabel(status: Form13fPortfolioStatus): string {
+  return PORTFOLIO_STATUS_LABEL[status];
+}
+
+const DELTA_STATUS_LABEL: Record<Form13fDeltaStatus, string> = {
+  held: 'Held',
+  new_position: 'New position',
+  exited: 'Exited',
+  withheld_missing_or_partial_prior: 'Withheld (prior quarter)',
+  withheld_weak_split_consensus: 'Withheld (split consensus)',
+};
+
+export function formatDeltaStatusLabel(status: Form13fDeltaStatus): string {
+  return DELTA_STATUS_LABEL[status];
+}
+
+export const UNIT_STATUS_LABEL: Record<Form13fUnitStatus, string> = {
+  verified_anchored_1x: 'Verified · whole dollars',
+  verified_anchored_1000x: 'Verified · thousands',
+  verified_low_anchor_1x: 'Verified · whole dollars (few price checks)',
+  withheld_mixed_unit_conflict: 'Withheld · mixed units',
+  withheld_scale_conflict_or_unanchored: 'Withheld · scale unclear',
+};
+
+export const DENOMINATOR_STATUS_LABEL: Record<Form13fDenominatorStatus, string> = {
+  reconciled: 'Reconciled',
+  reconciled_empty: 'Reconciled · no holdings',
+  reconciled_zero_value_nonempty: 'Reconciled · zero value',
+  withheld_invalid_row_value: 'Withheld · invalid row value',
+  withheld_missing_summary: 'Withheld · summary page missing',
+  withheld_summary_mismatch: 'Withheld · summary does not match',
+};
+
+export const AMENDMENT_TYPE_LABEL: Record<Form13fAmendmentType, string> = {
+  RESTATEMENT: 'Restatement',
+  'NEW HOLDINGS': 'New holdings',
+};
+
+/** `13F-HR` or `13F-HR/A #2`. */
+export function formatForm13fLabel(formType: Form13fFormType, amendmentNo: number | null): string {
+  return formType.endsWith('/A') && amendmentNo !== null ? `${formType} #${amendmentNo}` : formType;
+}
+
+const LEGAL_SUFFIX = /[,\s]+(?:L\.?\s?P\.?|L\.?L\.?C\.?|Inc\.?|Ltd\.?|Corp\.?|Co\.?)$/i;
+const MANAGER_SUFFIX = /\s+(?:Investment Management|Capital Management|Asset Management|Management)$/i;
+
+/** Short display name for graph labels and links, e.g. `Elliott Investment Management L.P.` → `Elliott`. */
+export function shortManagerName(name: string): string {
+  const short = name.trim().replace(LEGAL_SUFFIX, '').replace(MANAGER_SUFFIX, '').trim();
+  return short === '' ? name : short;
 }

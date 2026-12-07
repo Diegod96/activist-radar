@@ -37,6 +37,18 @@ export interface WorkspaceSearch {
   title?: string;
   /** /clusters only: the selected cluster id. */
   cluster?: string;
+  /** /overlap only: 13F calendar quarter, e.g. `2026Q3` (the API defaults to the latest). */
+  quarter?: string;
+  /** /overlap only: restrict shared holdings and overlap to common stock. */
+  commonStockOnly?: boolean;
+  /** /overlap only: the selected overlap edge id. */
+  edge?: string;
+  /** /overlap only: the selected 13F manager CIK. */
+  manager?: string;
+  /** /overlap, /clusters and /campaigns: cross-pillar issuer filter (10-digit CIK). */
+  issuer?: string;
+  /** Internal path to return to after a cross-pillar pivot, e.g. `/overlap?quarter=2026Q3`. */
+  returnTo?: string;
 }
 
 function asText(value: unknown): string | undefined {
@@ -49,6 +61,37 @@ function asExhibitWarning(value: unknown): ExhibitWarningFilter | undefined {
   if (value === 'true' || value === true) return 'true';
   if (value === 'false' || value === false) return 'false';
   return undefined;
+}
+
+const QUARTER_PATTERN = /^\d{4}Q[1-4]$/;
+const CIK_PATTERN = /^\d{10}$/;
+
+function asBoolean(value: unknown): boolean | undefined {
+  if (value === true || value === 'true') return true;
+  if (value === false || value === 'false') return false;
+  return undefined;
+}
+
+function asCik(value: unknown): string | undefined {
+  // A bare number would lose its zero padding; only the zero-padded string form is a CIK.
+  return typeof value === 'string' && CIK_PATTERN.test(value) && value !== '0000000000' ? value : undefined;
+}
+
+/**
+ * Accepts only same-origin relative paths such as `/overlap?quarter=2026Q3`. Rejects absolute and
+ * protocol-relative URLs (`https://…`, `//host`, `/\\host`) so `returnTo` can never become an open redirect.
+ */
+export function asInternalPath(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length > 2048) return undefined;
+  if (!value.startsWith('/') || value.startsWith('//') || value.includes('\\')) return undefined;
+  if (/[\u0000-\u001f\u007f\s]/.test(value)) return undefined;
+  try {
+    const base = 'http://internal.invalid';
+    const url = new URL(value, base);
+    return url.origin === base ? value : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export function validateWorkspaceSearch(raw: Record<string, unknown>): WorkspaceSearch {
@@ -71,6 +114,12 @@ export function validateWorkspaceSearch(raw: Record<string, unknown>): Workspace
     window: clusterWindow.success ? clusterWindow.data : undefined,
     title: title || undefined,
     cluster: asText(raw.cluster),
+    quarter: typeof raw.quarter === 'string' && QUARTER_PATTERN.test(raw.quarter) ? raw.quarter : undefined,
+    commonStockOnly: asBoolean(raw.commonStockOnly),
+    edge: asText(raw.edge),
+    manager: asCik(raw.manager),
+    issuer: asCik(raw.issuer),
+    returnTo: asInternalPath(raw.returnTo),
   };
 }
 

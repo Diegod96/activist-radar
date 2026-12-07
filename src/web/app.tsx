@@ -14,6 +14,7 @@ import { formatDateTime, shortReleaseId } from './format.ts';
 import { PinnedReleaseContext, validateWorkspaceSearch, type WorkspaceSearch } from './state.ts';
 import { CampaignsWorkspace } from './campaigns.tsx';
 import { ClustersWorkspace } from './clusters.tsx';
+import { OverlapView } from './overlap.tsx';
 import { Workspace } from './workspace.tsx';
 
 // ---------------------------------------------------------------------------
@@ -100,7 +101,7 @@ const routeTree = rootRoute.addChildren([
   createRoute({ getParentRoute: () => rootRoute, path: '/', component: () => <Workspace scope={null} /> }),
   createRoute({ getParentRoute: () => rootRoute, path: '/campaigns', component: CampaignsWorkspace }),
   createRoute({ getParentRoute: () => rootRoute, path: '/clusters', component: ClustersWorkspace }),
-  createRoute({ getParentRoute: () => rootRoute, path: '/overlap', component: () => <Workspace scope="13f" /> }),
+  createRoute({ getParentRoute: () => rootRoute, path: '/overlap', component: OverlapView }),
 ]);
 
 export function createAppRouter(options: { history?: RouterHistory } = {}) {
