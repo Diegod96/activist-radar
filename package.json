@@ -3,6 +3,14 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "description": "Deterministic SEC EDGAR institutional overlap (13F), officer purchase cluster (Form 4), and Schedule 13D activist thesis diff intelligence on DuckDB",
+  "license": "MIT",
+  "homepage": "https://diegod96.github.io/activist-radar/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Diegod96/activist-radar.git"
+  },
+  "packageManager": "pnpm@10.33.0",
   "engines": {
     "node": ">=22.14.0"
   },
@@ -11,6 +19,9 @@
     "dev:api": "tsx watch --env-file-if-exists=.env src/server/index.ts",
     "dev:web": "vite",
     "build:web": "vite build",
+    "build:demo-data": "tsx src/cli/export-demo.ts",
+    "build:demo": "pnpm build:demo-data && VITE_DEMO_MODE=true VITE_BASE_PATH=./ vite build",
+    "preview:demo": "vite preview --port 4173 --strictPort",
     "start": "tsx --env-file-if-exists=.env src/server/index.ts",
     "ingest": "tsx --env-file-if-exists=.env src/cli/ingest.ts",
     "extract": "tsx --env-file-if-exists=.env src/cli/extract.ts",

@@ -23,8 +23,17 @@ import type {
   TickerPivotQueryOptions,
 } from '../../shared/contracts.ts';
 
+let customApiFetch: typeof fetch | undefined;
+
+/** Routes API calls through a custom fetch (the in-browser demo app); `undefined` restores global fetch. */
+export function setApiFetch(fn: typeof fetch | undefined): void {
+  customApiFetch = fn;
+}
+
 /** Same-origin RPC client: Vite proxies /api in dev, the Node server serves both in prod. */
-export const api = hc<AppType>('/');
+export const api = hc<AppType>('/', {
+  fetch: (input: RequestInfo | URL, init?: RequestInit) => (customApiFetch ?? globalThis.fetch)(input, init),
+});
 
 export type OverviewResult =
   | { kind: 'ok'; envelope: ApiEnvelope<OverviewData> }

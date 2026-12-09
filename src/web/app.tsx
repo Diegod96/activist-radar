@@ -8,9 +8,10 @@ import {
   RouterProvider,
   type RouterHistory,
 } from '@tanstack/react-router';
-import { useMemo, useState, type ReactElement } from 'react';
+import { createContext, useContext, useMemo, useState, type ReactElement } from 'react';
 import { fetchCurrentRelease } from './api/client.ts';
-import { formatDateTime, shortReleaseId } from './format.ts';
+import type { DemoModeInfo } from './demo/bootstrap.ts';
+import { formatDateTime, formatFiledDate as formatBuiltDate, shortReleaseId } from './format.ts';
 import { PinnedReleaseContext, validateWorkspaceSearch, type WorkspaceSearch } from './state.ts';
 import { CampaignsWorkspace } from './campaigns.tsx';
 import { ClustersWorkspace } from './clusters.tsx';
@@ -57,7 +58,61 @@ function SnapshotStatusPill(): ReactElement {
   );
 }
 
+/** Non-null only in the static GitHub Pages demo build. */
+export const DemoModeContext = createContext<DemoModeInfo | null>(null);
+
+const LOCAL_DEV_URL = 'https://github.com/Diegod96/activist-radar#local-development';
+
+function DemoBanner({ demoMode }: { demoMode: DemoModeInfo }): ReactElement {
+  const { overlap, campaign, cluster } = demoMode.tour;
+  const source = demoMode.sourceMode === 'sample_fixtures' ? 'sample SEC snapshot' : 'curated SEC EDGAR snapshot';
+  return (
+    <section className="demo-banner" aria-label="Interactive demo tour" data-testid="demo-banner">
+      <p className="demo-banner__meta">
+        <span className="demo-banner__pill">Interactive Demo</span>
+        <span>
+          Read-only {source} · Built {formatBuiltDate(demoMode.builtAt)} ·{' '}
+          <a href={LOCAL_DEV_URL} target="_blank" rel="noopener noreferrer">
+            Run locally for live EDGAR ingest
+          </a>
+        </span>
+      </p>
+      {/* Only the target search fields: stale filters from other views can't hide the drawer. */}
+      <div className="demo-banner__chips" role="group" aria-label="Guided demo tour">
+        <Link
+          to="/overlap"
+          search={{ quarter: overlap.quarter, edge: overlap.edgeId }}
+          className="demo-banner__chip"
+          title={overlap.label}
+          data-testid="tour-chip-overlap"
+        >
+          1. Explore 13F Overlap Graph
+        </Link>
+        <Link
+          to="/campaigns"
+          search={{ campaign: campaign.campaignKey }}
+          className="demo-banner__chip"
+          title={campaign.label}
+          data-testid="tour-chip-campaign"
+        >
+          2. Inspect 13D AI Thesis Diff
+        </Link>
+        <Link
+          to="/clusters"
+          search={{ window: cluster.window, cluster: cluster.clusterId }}
+          className="demo-banner__chip"
+          title={cluster.label}
+          data-testid="tour-chip-cluster"
+        >
+          3. Audit Form 4 Cluster
+        </Link>
+      </div>
+    </section>
+  );
+}
+
 function Layout(): ReactElement {
+  const demoMode = useContext(DemoModeContext);
   const [capturedReleaseId, setCapturedReleaseId] = useState<string | null>(null);
   const pinned = useMemo(() => ({ capturedReleaseId, setCapturedReleaseId }), [capturedReleaseId]);
   return (
@@ -70,6 +125,7 @@ function Layout(): ReactElement {
           </div>
           <SnapshotStatusPill />
         </header>
+        {demoMode && <DemoBanner demoMode={demoMode} />}
         <nav className="tabs" aria-label="Workspace sections">
           {NAV.map((item) => (
             <Link
@@ -122,10 +178,20 @@ export function createAppQueryClient(): QueryClient {
   });
 }
 
-export function App({ router, queryClient }: { router: AppRouter; queryClient: QueryClient }) {
+export function App({
+  router,
+  queryClient,
+  demoMode = null,
+}: {
+  router: AppRouter;
+  queryClient: QueryClient;
+  demoMode?: DemoModeInfo | null;
+}) {
   return (
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>
+    <DemoModeContext.Provider value={demoMode}>
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>
+    </DemoModeContext.Provider>
   );
 }
