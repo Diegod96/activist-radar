@@ -1,14 +1,24 @@
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
 
+// Demo mode builds a static GitHub Pages bundle from exported JSON in dist/demo-public.
+const isDemoMode = process.env.VITE_DEMO_MODE === 'true';
+
 export default defineConfig({
   plugins: [react()],
+  base: process.env.VITE_BASE_PATH || (isDemoMode ? './' : '/'),
+  publicDir: isDemoMode ? 'dist/demo-public' : false,
   server: {
     port: 5173,
     strictPort: true,
     proxy: {
       '/api': 'http://127.0.0.1:3001',
     },
+  },
+  preview: {
+    host: '127.0.0.1',
+    port: 4173,
+    strictPort: true,
   },
   build: {
     outDir: 'dist/web',
