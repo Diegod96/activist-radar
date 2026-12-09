@@ -6,11 +6,26 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
+import { fileURLToPath } from 'node:url';
 import { Hono } from 'hono';
+import { buildSampleDemoRelease } from '../cli/export-demo.ts';
+import { readCurrentPointer, releasesDirFor } from '../db/builder.ts';
 import { SnapshotManager } from '../db/snapshot-manager.ts';
 import { createApp } from './app.ts';
 
 const SHUTDOWN_GRACE_MS = 5_000;
+
+/**
+ * Opt-in (ACTIVIST_BOOTSTRAP_SAMPLE=true): seeds the sample fixture release when no
+ * release pointer exists yet. Never touches an existing release.
+ */
+export async function maybeBootstrapSampleRelease(dataDir: string, env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
+  if (env.ACTIVIST_BOOTSTRAP_SAMPLE !== 'true') return false;
+  if (await readCurrentPointer(releasesDirFor(dataDir))) return false;
+  await buildSampleDemoRelease(dataDir);
+  console.log(`[server] no release found; bootstrapped sample release in ${path.resolve(dataDir)}`);
+  return true;
+}
 
 async function main(): Promise<void> {
   const host = process.env.HOST || '127.0.0.1';
@@ -20,6 +35,7 @@ async function main(): Promise<void> {
   const releasesDir = path.resolve(dataDir, 'releases');
 
   const snapshotManager = new SnapshotManager({ releasesDir });
+  await maybeBootstrapSampleRelease(dataDir);
   await snapshotManager.start();
 
   const root = new Hono();
@@ -60,7 +76,9 @@ async function main(): Promise<void> {
   process.once('SIGTERM', (signal) => void shutdown(signal));
 }
 
-main().catch((err: unknown) => {
-  console.error('[server] failed to start', err);
-  process.exit(1);
-});
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((err: unknown) => {
+    console.error('[server] failed to start', err);
+    process.exit(1);
+  });
+}
