@@ -1,0 +1,64 @@
+{
+  "name": "activist-radar",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.14.0"
+  },
+  "scripts": {
+    "dev": "pnpm run \"/^dev:(api|web)$/\"",
+    "dev:api": "tsx watch --env-file-if-exists=.env src/server/index.ts",
+    "dev:web": "vite",
+    "build:web": "vite build",
+    "start": "tsx --env-file-if-exists=.env src/server/index.ts",
+    "ingest": "tsx --env-file-if-exists=.env src/cli/ingest.ts",
+    "extract": "tsx --env-file-if-exists=.env src/cli/extract.ts",
+    "build": "tsx --env-file-if-exists=.env src/cli/build.ts",
+    "eval": "tsx --env-file-if-exists=.env src/cli/eval.ts",
+    "typecheck": "tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.web.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@duckdb/node-api": "1.5.6-r.2",
+    "@hono/node-server": "^2.1.11",
+    "@langchain/anthropic": "1.6.7",
+    "@langchain/core": "1.5.2",
+    "@langchain/google": "0.2.18",
+    "@langchain/langgraph": "1.7.7",
+    "@langchain/openai": "1.8.6",
+    "@llamaindex/liteparse": "2.22.0",
+    "@llamaindex/llama-cloud": "2.20.0",
+    "@tanstack/react-query": "^5.108.6",
+    "@tanstack/react-router": "^1.171.0",
+    "@tanstack/react-table": "^9.3.1",
+    "cytoscape": "3.35.0",
+    "diff": "9.0.0",
+    "fast-xml-parser": "^5.12.1",
+    "hono": "^4.13.23",
+    "langchain": "1.6.10",
+    "langsmith": "0.14.5",
+    "p-limit": "^7.3.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@testing-library/dom": "^10.4.2",
+    "@testing-library/react": "^16.3.3",
+    "@types/node": "^22.20.7",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "jsdom": "^29.1.1",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vite": "8.4.1",
+    "vitest": "^5.1.2"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ]
+  }
+}

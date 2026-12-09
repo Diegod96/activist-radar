@@ -1,0 +1,270 @@
+{
+  "schemaVersion": "1",
+  "updatedAt": "2026-12-06",
+  "activists": [
+    {
+      "cik": "0001791786",
+      "name": "Elliott Investment Management L.P.",
+      "aliases": [
+        "Elliott Management"
+      ]
+    },
+    {
+      "cik": "0001336528",
+      "name": "Pershing Square Capital Management, L.P.",
+      "aliases": [
+        "Pershing Square"
+      ]
+    },
+    {
+      "cik": "0001345471",
+      "name": "Trian Fund Management, L.P.",
+      "aliases": [
+        "Trian Partners"
+      ]
+    },
+    {
+      "cik": "0000921669",
+      "name": "Carl C. Icahn",
+      "aliases": [
+        "Carl Icahn"
+      ]
+    },
+    {
+      "cik": "0001351069",
+      "name": "ValueAct Capital Management, L.P.",
+      "aliases": [
+        "ValueAct Capital"
+      ]
+    },
+    {
+      "cik": "0001040273",
+      "name": "Third Point LLC"
+    },
+    {
+      "cik": "0001998597",
+      "name": "JANA Partners Management, LP",
+      "aliases": [
+        "JANA Partners"
+      ]
+    },
+    {
+      "cik": "0001517137",
+      "name": "Starboard Value LP"
+    },
+    {
+      "cik": "0001559771",
+      "name": "Engaged Capital LLC"
+    },
+    {
+      "cik": "0001582090",
+      "name": "Sachem Head Capital Management LP"
+    },
+    {
+      "cik": "0001535472",
+      "name": "Corvex Management LP"
+    },
+    {
+      "cik": "0001536520",
+      "name": "Land & Buildings Investment Management, LLC"
+    },
+    {
+      "cik": "0001560207",
+      "name": "Legion Partners Asset Management, LLC"
+    },
+    {
+      "cik": "0001446114",
+      "name": "Ancora Advisors LLC"
+    },
+    {
+      "cik": "0000880915",
+      "name": "Barington Capital Group, L.P."
+    },
+    {
+      "cik": "0001365341",
+      "name": "Cevian Capital II GP Ltd",
+      "aliases": [
+        "Cevian Capital"
+      ]
+    },
+    {
+      "cik": "0001138995",
+      "name": "Glenview Capital Management, LLC"
+    },
+    {
+      "cik": "0001079114",
+      "name": "Greenlight Capital, Inc."
+    },
+    {
+      "cik": "0001695459",
+      "name": "Mantle Ridge LP"
+    },
+    {
+      "cik": "0001885245",
+      "name": "Politan Capital Management LP"
+    },
+    {
+      "cik": "0001510281",
+      "name": "Saba Capital Management, L.P."
+    },
+    {
+      "cik": "0001720183",
+      "name": "Blackwells Capital LLC"
+    },
+    {
+      "cik": "0001929389",
+      "name": "Irenic Capital Management LP"
+    },
+    {
+      "cik": "0001665590",
+      "name": "Engine Capital Management, LP"
+    },
+    {
+      "cik": "0001491072",
+      "name": "Anson Funds Management LP"
+    },
+    {
+      "cik": "0001640326",
+      "name": "Macellum Advisors GP, LLC"
+    },
+    {
+      "cik": "0001430308",
+      "name": "FrontFour Capital Group LLC"
+    },
+    {
+      "cik": "0001563530",
+      "name": "Voce Capital Management LLC"
+    },
+    {
+      "cik": "0001458425",
+      "name": "Kingstown Capital Management L.P."
+    },
+    {
+      "cik": "0001643354",
+      "name": "Lion Point Capital, LP"
+    },
+    {
+      "cik": "0001756372",
+      "name": "Driver Management Co LLC"
+    },
+    {
+      "cik": "0001397076",
+      "name": "Stilwell Value LLC"
+    },
+    {
+      "cik": "0001626127",
+      "name": "Harbert Discovery Fund, LP"
+    },
+    {
+      "cik": "0001525362",
+      "name": "HG Vora Capital Management, LLC"
+    },
+    {
+      "cik": "0001058854",
+      "name": "Cannell Capital LLC"
+    },
+    {
+      "cik": "0001535392",
+      "name": "Mangrove Partners IM, LLC",
+      "aliases": [
+        "Mangrove Partners"
+      ]
+    },
+    {
+      "cik": "0001107310",
+      "name": "Eminence Capital, LP"
+    },
+    {
+      "cik": "0001460612",
+      "name": "GAMCO Asset Management Inc."
+    },
+    {
+      "cik": "0000807985",
+      "name": "Southeastern Asset Management, Inc."
+    },
+    {
+      "cik": "0001232621",
+      "name": "Tang Capital Management, LLC"
+    },
+    {
+      "cik": "0001406313",
+      "name": "P2 Capital Partners, LLC"
+    },
+    {
+      "cik": "0001056835",
+      "name": "Wynnefield Capital Management, LLC"
+    },
+    {
+      "cik": "0001687509",
+      "name": "Rubric Capital Management LP"
+    },
+    {
+      "cik": "0001786767",
+      "name": "Impactive Capital LP"
+    },
+    {
+      "cik": "0001541996",
+      "name": "Marcato Capital Management LP"
+    },
+    {
+      "cik": "0001815344",
+      "name": "Hestia Capital Management, LLC"
+    },
+    {
+      "cik": "0001577524",
+      "name": "Sarissa Capital Management LP"
+    },
+    {
+      "cik": "0001280190",
+      "name": "Accipiter Capital Management, LLC"
+    },
+    {
+      "cik": "0001461945",
+      "name": "JCP Investment Management, LLC"
+    },
+    {
+      "cik": "0001727492",
+      "name": "Caligan Partners LP"
+    },
+    {
+      "cik": "0001804502",
+      "name": "Ortelius Advisors, L.P."
+    },
+    {
+      "cik": "0001320769",
+      "name": "Praesidium Investment Management Company, LLC"
+    },
+    {
+      "cik": "0001315420",
+      "name": "Ader Investment Management LP"
+    },
+    {
+      "cik": "0001063296",
+      "name": "Atlantic Investment Management, Inc."
+    },
+    {
+      "cik": "0001409751",
+      "name": "Coliseum Capital Management, LLC"
+    },
+    {
+      "cik": "0001531612",
+      "name": "Cove Street Capital, LLC"
+    },
+    {
+      "cik": "0001383838",
+      "name": "Shah Capital Management"
+    },
+    {
+      "cik": "0001580144",
+      "name": "Pleasant Lake Partners LLC"
+    },
+    {
+      "cik": "0001743937",
+      "name": "TOMS Capital Investment Management LP"
+    },
+    {
+      "cik": "0001633362",
+      "name": "Simcoe Capital Management, LLC"
+    }
+  ]
+}

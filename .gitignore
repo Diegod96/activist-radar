@@ -20,6 +20,9 @@ build/
 # Local caches, DuckDB & downloaded SEC bulk data
 .cache/
 data/raw/
+data/releases/
+data/cache/
+data/eval/
 *.duckdb
 *.duckdb.wal
 *.sqlite

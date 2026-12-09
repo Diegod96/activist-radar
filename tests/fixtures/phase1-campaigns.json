@@ -1,0 +1,528 @@
+[
+  {
+    "campaignKey": "0001944048:0001517137",
+    "issuerCik": "0001944048",
+    "ticker": "KVUE",
+    "issuerName": "Kenvue Inc.",
+    "leadReportingGroupKey": "0001517137",
+    "leadActivistName": "Starboard Value LP",
+    "has13gSwitch": true,
+    "filings": [
+      {
+        "accession": "0000921895-25-000214",
+        "formType": "SCHEDULE 13D",
+        "amendmentNo": 0,
+        "filingDate": "2025-01-21",
+        "edgarAcceptanceTime": "2025-01-21T16:31:07-05:00",
+        "previouslyFiledFlag": true,
+        "item4Text": "The Reporting Persons acquired the Shares based on their belief that the Shares, when purchased, were undervalued and represented an attractive investment opportunity. The Reporting Persons previously reported their holdings on Schedule 13G.\n\nThe Reporting Persons intend to engage in discussions with management and the Board of Directors of the Issuer regarding operational improvements, the cost structure of the consumer health portfolio and the composition of the Board.\n\nExcept as set forth herein, no Reporting Person has any present plan or proposal that would relate to or result in any of the matters set forth in subparagraphs (a) - (j) of Item 4 of Schedule 13D.",
+        "item4Blocks": [
+          "The Reporting Persons acquired the Shares based on their belief that the Shares, when purchased, were undervalued and represented an attractive investment opportunity. The Reporting Persons previously reported their holdings on Schedule 13G.",
+          "The Reporting Persons intend to engage in discussions with management and the Board of Directors of the Issuer regarding operational improvements, the cost structure of the consumer health portfolio and the composition of the Board.",
+          "Except as set forth herein, no Reporting Person has any present plan or proposal that would relate to or result in any of the matters set forth in subparagraphs (a) - (j) of Item 4 of Schedule 13D."
+        ],
+        "reportingPersons": [
+          {
+            "name": "Starboard Value LP",
+            "cik": "0001517137",
+            "aggregateAmountBeneficiallyOwned": 96420000,
+            "percentOfClass": 5.03,
+            "soleVotingPower": 96420000,
+            "sharedVotingPower": 0,
+            "soleDispositivePower": 96420000,
+            "sharedDispositivePower": 0,
+            "typeOfReportingPerson": [
+              "PN",
+              "IA"
+            ]
+          },
+          {
+            "name": "Starboard Value and Opportunity Master Fund Ltd",
+            "cik": "0001517121",
+            "aggregateAmountBeneficiallyOwned": 58310500,
+            "percentOfClass": 3.04,
+            "soleVotingPower": 58310500,
+            "sharedVotingPower": 0,
+            "soleDispositivePower": 58310500,
+            "sharedDispositivePower": 0,
+            "typeOfReportingPerson": [
+              "CO"
+            ]
+          }
+        ],
+        "exhibits": [],
+        "exhibitBlocks": [],
+        "edgarUrl": "https://www.sec.gov/Archives/edgar/data/1944048/000092189525000214/0000921895-25-000214-index.htm"
+      },
+      {
+        "accession": "0000921895-25-000498",
+        "formType": "SCHEDULE 13D/A",
+        "amendmentNo": 1,
+        "filingDate": "2025-02-18",
+        "edgarAcceptanceTime": "2025-02-18T08:02:44-05:00",
+        "previouslyFiledFlag": false,
+        "item4Text": "Item 4 of the Schedule 13D is hereby amended and supplemented by adding the following:\n\nOn February 18, 2025, Starboard delivered a letter and an investor presentation to the Board of Directors of the Issuer, copies of which are attached hereto as Exhibits 99, 99.1 and 99.2 and incorporated herein by reference.",
+        "item4Blocks": [
+          "On February 18, 2025, Starboard delivered a letter and an investor presentation to the Board of Directors of the Issuer, copies of which are attached hereto as Exhibits 99, 99.1 and 99.2 and incorporated herein by reference."
+        ],
+        "reportingPersons": [
+          {
+            "name": "Starboard Value LP",
+            "cik": "0001517137",
+            "aggregateAmountBeneficiallyOwned": 96420000,
+            "percentOfClass": 5.03,
+            "soleVotingPower": 96420000,
+            "sharedVotingPower": 0,
+            "soleDispositivePower": 96420000,
+            "sharedDispositivePower": 0,
+            "typeOfReportingPerson": [
+              "PN",
+              "IA"
+            ]
+          },
+          {
+            "name": "Starboard Value and Opportunity Master Fund Ltd",
+            "cik": "0001517121",
+            "aggregateAmountBeneficiallyOwned": 58310500,
+            "percentOfClass": 3.04,
+            "soleVotingPower": 58310500,
+            "sharedVotingPower": 0,
+            "soleDispositivePower": 58310500,
+            "sharedDispositivePower": 0,
+            "typeOfReportingPerson": [
+              "CO"
+            ]
+          }
+        ],
+        "exhibits": [
+          {
+            "accession": "0000921895-25-000498",
+            "sequence": "EX99",
+            "docType": "EX-99",
+            "filename": "letter.htm",
+            "description": "LETTER TO THE BOARD",
+            "edgarUrl": "https://www.sec.gov/Archives/edgar/data/1944048/000092189525000498/letter.htm",
+            "kind": "html",
+            "parseQuality": "local_clean",
+            "parseState": "clean",
+            "totalPages": null,
+            "unresolvedScannedPages": [],
+            "complexFallbackPages": [],
+            "blockCount": 3,
+            "errorMessage": null
+          },
+          {
+            "accession": "0000921895-25-000498",
+            "sequence": "EX99.1",
+            "docType": "EX-99.1",
+            "filename": "a991_deck.pdf",
+            "description": "INVESTOR PRESENTATION",
+            "edgarUrl": "https://www.sec.gov/Archives/edgar/data/1944048/000092189525000498/a991_deck.pdf",
+            "kind": "pdf",
+            "parseQuality": "unresolved_scanned_page",
+            "parseState": "clean",
+            "totalPages": 3,
+            "unresolvedScannedPages": [
+              2
+            ],
+            "complexFallbackPages": [
+              3
+            ],
+            "blockCount": 3,
+            "errorMessage": null
+          },
+          {
+            "accession": "0000921895-25-000498",
+            "sequence": "EX99.2",
+            "docType": "EX-99.2",
+            "filename": "slides_img.htm",
+            "description": "PRESENTATION SLIDES (IMAGES)",
+            "edgarUrl": "https://www.sec.gov/Archives/edgar/data/1944048/000092189525000498/slides_img.htm",
+            "kind": "html",
+            "parseQuality": "unresolved_image_only_exhibit",
+            "parseState": "clean",
+            "totalPages": null,
+            "unresolvedScannedPages": [],
+            "complexFallbackPages": [],
+            "blockCount": 0,
+            "errorMessage": null
+          }
+        ],
+        "exhibitBlocks": [
+          {
+            "id": "0000921895-25-000498-EX99-p0-b0",
+            "filingAccession": "0000921895-25-000498",
+            "exhibitSeq": "EX99",
+            "pageNum": 0,
+            "blockIndex": 0,
+            "text": "Dear Members of the Board of Directors:",
+            "sha256": "6e847d1003c3e1adcf378d7f3666e84e7fa4040e7ddfd2d7cdbfafbabde3c405",
+            "parseQuality": "local_clean"
+          },
+          {
+            "id": "0000921895-25-000498-EX99-p0-b1",
+            "filingAccession": "0000921895-25-000498",
+            "exhibitSeq": "EX99",
+            "pageNum": 0,
+            "blockIndex": 1,
+            "text": "Starboard Value LP, together with its affiliates, owns approximately 8.1% of the outstanding common stock of Kenvue Inc., making us one of the Company’s largest shareholders.",
+            "sha256": "05151973b9fc20563d8b08978f6dcb34bffebdb42fad2b88b9551d02fcd4e5cb",
+            "parseQuality": "local_clean"
+          },
+          {
+            "id": "0000921895-25-000498-EX99-p0-b2",
+            "filingAccession": "0000921895-25-000498",
+            "exhibitSeq": "EX99",
+            "pageNum": 0,
+            "blockIndex": 2,
+            "text": "We believe there are significant opportunities to improve margins, reduce corporate overhead and refresh the Board with directors who bring consumer health operating experience. We look forward to a constructive dialogue.",
+            "sha256": "bb3577202369fb4808194b75ed56e555c2c4f8fb2a9936dc59b57b62766771c8",
+            "parseQuality": "local_clean"
+          },
+          {
+            "id": "0000921895-25-000498-EX99.1-p1-b0",
+            "filingAccession": "0000921895-25-000498",
+            "exhibitSeq": "EX99.1",
+            "pageNum": 1,
+            "blockIndex": 0,
+            "text": "Kenvue: A Clear Path to Unlocking Value — Presentation to the Board of Directors, February 2025",
+            "sha256": "0ffafa1b40c3520e87fc99b604191c2d51bb13148ba4655680a38a6a45180dd4",
+            "parseQuality": "local_clean"
+          },
+          {
+            "id": "0000921895-25-000498-EX99.1-p1-b1",
+            "filingAccession": "0000921895-25-000498",
+            "exhibitSeq": "EX99.1",
+            "pageNum": 1,
+            "blockIndex": 1,
+            "text": "Kenvue has underperformed its consumer health peers by more than 30 percentage points of total shareholder return since its May 2023 IPO.",
+            "sha256": "c12e732ce923ed57829bf137b2e816c215deced611f8876953352ddf12f6cac8",
+            "parseQuality": "local_clean"
+          },
+          {
+            "id": "0000921895-25-000498-EX99.1-p3-b0",
+            "filingAccession": "0000921895-25-000498",
+            "exhibitSeq": "EX99.1",
+            "pageNum": 3,
+            "blockIndex": 0,
+            "text": "| Metric | Kenvue FY2024 | Peer median |\n| --- | --- | --- |\n| Adjusted operating margin | 21.6% | 24.9% |\n| SG&A as % of sales | 33.8% | 29.1% |",
+            "sha256": "498ba04cf646fdd990191152877e126ee0b4f0bf4cd21dac6979783dfcae05e3",
+            "parseQuality": "local_complex_layout_fallback"
+          }
+        ],
+        "edgarUrl": "https://www.sec.gov/Archives/edgar/data/1944048/000092189525000498/0000921895-25-000498-index.htm"
+      },
+      {
+        "accession": "0000921895-25-000811",
+        "formType": "SCHEDULE 13D/A",
+        "amendmentNo": 2,
+        "filingDate": "2025-03-24",
+        "edgarAcceptanceTime": "2025-03-24T17:15:30-04:00",
+        "previouslyFiledFlag": false,
+        "item4Text": "Item 4 is hereby amended as follows: The second paragraph of Item 4 is hereby deleted and replaced with the following:\n\nThe Reporting Persons have engaged in constructive discussions with management and the Board of Directors of the Issuer regarding margin expansion, the cost structure of the self care portfolio, a review of strategic alternatives for the skin health segment and the composition of the Board, including the appointment of two independent directors.",
+        "item4Blocks": [
+          "The Reporting Persons have engaged in constructive discussions with management and the Board of Directors of the Issuer regarding margin expansion, the cost structure of the self care portfolio, a review of strategic alternatives for the skin health segment and the composition of the Board, including the appointment of two independent directors."
+        ],
+        "reportingPersons": [
+          {
+            "name": "Starboard Value LP",
+            "cik": "0001517137",
+            "aggregateAmountBeneficiallyOwned": 102205200,
+            "percentOfClass": 5.33,
+            "soleVotingPower": 102205200,
+            "sharedVotingPower": 0,
+            "soleDispositivePower": 102205200,
+            "sharedDispositivePower": 0,
+            "typeOfReportingPerson": [
+              "PN",
+              "IA"
+            ]
+          },
+          {
+            "name": "Starboard Value and Opportunity Master Fund Ltd",
+            "cik": "0001517121",
+            "aggregateAmountBeneficiallyOwned": 61809130,
+            "percentOfClass": 3.22,
+            "soleVotingPower": 61809130,
+            "sharedVotingPower": 0,
+            "soleDispositivePower": 61809130,
+            "sharedDispositivePower": 0,
+            "typeOfReportingPerson": [
+              "CO"
+            ]
+          }
+        ],
+        "exhibits": [],
+        "exhibitBlocks": [],
+        "edgarUrl": "https://www.sec.gov/Archives/edgar/data/1944048/000092189525000811/0000921895-25-000811-index.htm"
+      }
+    ]
+  },
+  {
+    "campaignKey": "0000092380:0001791786",
+    "issuerCik": "0000092380",
+    "ticker": "LUV",
+    "issuerName": "Southwest Airlines Co.",
+    "leadReportingGroupKey": "0001791786",
+    "leadActivistName": "Elliott Investment Management L.P.",
+    "filings": [
+      {
+        "accession": "0001193125-25-004417",
+        "formType": "SCHEDULE 13D",
+        "amendmentNo": 0,
+        "filingDate": "2025-01-10",
+        "edgarAcceptanceTime": "2025-01-10T16:45:12-05:00",
+        "previouslyFiledFlag": false,
+        "item4Text": "The Reporting Persons believe that the Board of Directors of the Issuer must undertake a comprehensive strategic review, including leadership changes and a reconstitution of the Board with directors who bring airline operating experience.\n\nThe Reporting Persons may also engage with the Issuer regarding capital allocation, including the size and pace of share repurchases, fleet investment and the dividend.",
+        "item4Blocks": [
+          "The Reporting Persons believe that the Board of Directors of the Issuer must undertake a comprehensive strategic review, including leadership changes and a reconstitution of the Board with directors who bring airline operating experience.",
+          "The Reporting Persons may also engage with the Issuer regarding capital allocation, including the size and pace of share repurchases, fleet investment and the dividend."
+        ],
+        "reportingPersons": [
+          {
+            "name": "Elliott Investment Management L.P.",
+            "cik": "0001791786",
+            "aggregateAmountBeneficiallyOwned": 65020000,
+            "percentOfClass": 10.9,
+            "soleVotingPower": 0,
+            "sharedVotingPower": 65020000,
+            "soleDispositivePower": 0,
+            "sharedDispositivePower": 65020000,
+            "typeOfReportingPerson": [
+              "PN",
+              "IA"
+            ]
+          },
+          {
+            "name": "Elliott Associates, L.P.",
+            "cik": "0000904495",
+            "aggregateAmountBeneficiallyOwned": 20806400,
+            "percentOfClass": 3.49,
+            "soleVotingPower": 20806400,
+            "sharedVotingPower": 0,
+            "soleDispositivePower": 20806400,
+            "sharedDispositivePower": 0,
+            "typeOfReportingPerson": [
+              "PN"
+            ]
+          }
+        ],
+        "exhibits": [],
+        "exhibitBlocks": [],
+        "edgarUrl": "https://www.sec.gov/Archives/edgar/data/92380/000119312525004417/0001193125-25-004417-index.htm"
+      },
+      {
+        "accession": "0001193125-25-031902",
+        "formType": "SCHEDULE 13D/A",
+        "amendmentNo": 1,
+        "filingDate": "2025-02-20",
+        "edgarAcceptanceTime": "2025-02-20T06:05:41-05:00",
+        "previouslyFiledFlag": false,
+        "item4Text": "Item 4 is hereby amended so that the last paragraph thereof is deleted and replaced with the following:\n\nThe Reporting Persons intend to continue discussions with the Issuer regarding governance and the composition of the Board, and may nominate director candidates.",
+        "item4Blocks": [
+          "The Reporting Persons intend to continue discussions with the Issuer regarding governance and the composition of the Board, and may nominate director candidates."
+        ],
+        "reportingPersons": [
+          {
+            "name": "Elliott Investment Management L.P.",
+            "cik": "0001791786",
+            "aggregateAmountBeneficiallyOwned": 66400000,
+            "percentOfClass": 11.1,
+            "soleVotingPower": 0,
+            "sharedVotingPower": 66400000,
+            "soleDispositivePower": 0,
+            "sharedDispositivePower": 66400000,
+            "typeOfReportingPerson": [
+              "PN",
+              "IA"
+            ]
+          },
+          {
+            "name": "Elliott Associates, L.P.",
+            "cik": "0000904495",
+            "aggregateAmountBeneficiallyOwned": 21248000,
+            "percentOfClass": 3.55,
+            "soleVotingPower": 21248000,
+            "sharedVotingPower": 0,
+            "soleDispositivePower": 21248000,
+            "sharedDispositivePower": 0,
+            "typeOfReportingPerson": [
+              "PN"
+            ]
+          }
+        ],
+        "exhibits": [],
+        "exhibitBlocks": [],
+        "edgarUrl": "https://www.sec.gov/Archives/edgar/data/92380/000119312525031902/0001193125-25-031902-index.htm"
+      },
+      {
+        "accession": "0001193125-25-058236",
+        "formType": "SCHEDULE 13D/A",
+        "amendmentNo": 2,
+        "filingDate": "2025-03-12",
+        "edgarAcceptanceTime": "2025-03-12T07:30:00-04:00",
+        "previouslyFiledFlag": false,
+        "item4Text": "Item 4 of the Schedule 13D is hereby amended and supplemented by adding the following:\n\nOn March 12, 2025, an affiliate of the Reporting Persons delivered to the Issuer a notice requesting that the Issuer call a special meeting of shareholders to consider the election of ten director candidates nominated by the Reporting Persons.",
+        "item4Blocks": [
+          "On March 12, 2025, an affiliate of the Reporting Persons delivered to the Issuer a notice requesting that the Issuer call a special meeting of shareholders to consider the election of ten director candidates nominated by the Reporting Persons."
+        ],
+        "reportingPersons": [
+          {
+            "name": "Elliott Investment Management L.P.",
+            "cik": "0001791786",
+            "aggregateAmountBeneficiallyOwned": 66400000,
+            "percentOfClass": 11.1,
+            "soleVotingPower": 0,
+            "sharedVotingPower": 66400000,
+            "soleDispositivePower": 0,
+            "sharedDispositivePower": 66400000,
+            "typeOfReportingPerson": [
+              "PN",
+              "IA"
+            ]
+          },
+          {
+            "name": "Elliott Associates, L.P.",
+            "cik": "0000904495",
+            "aggregateAmountBeneficiallyOwned": 21248000,
+            "percentOfClass": 3.55,
+            "soleVotingPower": 21248000,
+            "sharedVotingPower": 0,
+            "soleDispositivePower": 21248000,
+            "sharedDispositivePower": 0,
+            "typeOfReportingPerson": [
+              "PN"
+            ]
+          }
+        ],
+        "exhibits": [],
+        "exhibitBlocks": [],
+        "edgarUrl": "https://www.sec.gov/Archives/edgar/data/92380/000119312525058236/0001193125-25-058236-index.htm"
+      }
+    ]
+  },
+  {
+    "campaignKey": "0001864843:0001510281",
+    "issuerCik": "0001864843",
+    "ticker": "ECAT",
+    "issuerName": "BlackRock ESG Capital Allocation Term Trust",
+    "leadReportingGroupKey": "0001510281",
+    "leadActivistName": "Saba Capital Management, L.P.",
+    "filings": [
+      {
+        "accession": "0001062993-25-002291",
+        "formType": "SCHEDULE 13D/A",
+        "amendmentNo": 5,
+        "filingDate": "2025-02-05",
+        "edgarAcceptanceTime": "2025-02-05T16:12:09-05:00",
+        "previouslyFiledFlag": false,
+        "item4Text": "Item 4 is hereby supplemented as follows:\n\nOn February 5, 2025, Saba Capital Master Fund, Ltd. submitted a shareholder proposal requesting that the Board of Trustees of the Issuer conduct a tender offer for all outstanding common shares at or close to net asset value.",
+        "item4Blocks": [
+          "On February 5, 2025, Saba Capital Master Fund, Ltd. submitted a shareholder proposal requesting that the Board of Trustees of the Issuer conduct a tender offer for all outstanding common shares at or close to net asset value."
+        ],
+        "reportingPersons": [
+          {
+            "name": "Saba Capital Management, L.P.",
+            "cik": "0001510281",
+            "aggregateAmountBeneficiallyOwned": 17843211,
+            "percentOfClass": 19.42,
+            "soleVotingPower": 0,
+            "sharedVotingPower": 17843211,
+            "soleDispositivePower": 0,
+            "sharedDispositivePower": 17843211,
+            "typeOfReportingPerson": [
+              "PN",
+              "IA"
+            ]
+          },
+          {
+            "name": "Saba Capital Management GP, LLC",
+            "cik": "0001510247",
+            "aggregateAmountBeneficiallyOwned": 17843211,
+            "percentOfClass": 19.42,
+            "soleVotingPower": 0,
+            "sharedVotingPower": 17843211,
+            "soleDispositivePower": 0,
+            "sharedDispositivePower": 17843211,
+            "typeOfReportingPerson": [
+              "OO"
+            ]
+          },
+          {
+            "name": "Boaz R. Weinstein",
+            "cik": "0001510262",
+            "aggregateAmountBeneficiallyOwned": 17843211,
+            "percentOfClass": 19.42,
+            "soleVotingPower": 0,
+            "sharedVotingPower": 17843211,
+            "soleDispositivePower": 0,
+            "sharedDispositivePower": 17843211,
+            "typeOfReportingPerson": [
+              "IN"
+            ]
+          }
+        ],
+        "exhibits": [],
+        "exhibitBlocks": [],
+        "edgarUrl": "https://www.sec.gov/Archives/edgar/data/1864843/000106299325002291/0001062993-25-002291-index.htm"
+      },
+      {
+        "accession": "0001062993-25-006874",
+        "formType": "SCHEDULE 13D/A",
+        "amendmentNo": 6,
+        "filingDate": "2025-04-02",
+        "edgarAcceptanceTime": "2025-04-02T17:40:55-04:00",
+        "previouslyFiledFlag": false,
+        "item4Text": "Item 4 is hereby supplemented as follows:\n\nOn April 2, 2025, Saba Capital Management, L.P. delivered a notice to the Issuer of its intent to nominate four candidates for election as Trustees at the 2025 annual meeting of shareholders.",
+        "item4Blocks": [
+          "On April 2, 2025, Saba Capital Management, L.P. delivered a notice to the Issuer of its intent to nominate four candidates for election as Trustees at the 2025 annual meeting of shareholders."
+        ],
+        "reportingPersons": [
+          {
+            "name": "Saba Capital Management, L.P.",
+            "cik": "0001510281",
+            "aggregateAmountBeneficiallyOwned": 18902644,
+            "percentOfClass": 20.57,
+            "soleVotingPower": 0,
+            "sharedVotingPower": 18902644,
+            "soleDispositivePower": 0,
+            "sharedDispositivePower": 18902644,
+            "typeOfReportingPerson": [
+              "PN",
+              "IA"
+            ]
+          },
+          {
+            "name": "Saba Capital Management GP, LLC",
+            "cik": "0001510247",
+            "aggregateAmountBeneficiallyOwned": 18902644,
+            "percentOfClass": 20.57,
+            "soleVotingPower": 0,
+            "sharedVotingPower": 18902644,
+            "soleDispositivePower": 0,
+            "sharedDispositivePower": 18902644,
+            "typeOfReportingPerson": [
+              "OO"
+            ]
+          },
+          {
+            "name": "Boaz R. Weinstein",
+            "cik": "0001510262",
+            "aggregateAmountBeneficiallyOwned": 18902644,
+            "percentOfClass": 20.57,
+            "soleVotingPower": 0,
+            "sharedVotingPower": 18902644,
+            "soleDispositivePower": 0,
+            "sharedDispositivePower": 18902644,
+            "typeOfReportingPerson": [
+              "IN"
+            ]
+          }
+        ],
+        "exhibits": [],
+        "exhibitBlocks": [],
+        "edgarUrl": "https://www.sec.gov/Archives/edgar/data/1864843/000106299325006874/0001062993-25-006874-index.htm"
+      }
+    ]
+  }
+]

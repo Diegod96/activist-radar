@@ -1,0 +1,212 @@
+import { describe, expect, it } from 'vitest';
+import { Form13fFilingRawInputSchema } from '../../../src/shared/contracts.ts';
+import {
+  enrichAcceptanceTimesFromSubmissions,
+  extractForm13fZip,
+  inferSecurityType,
+  parseCompanyTickersJson,
+  parseForm13fTsvTables,
+  parseForm13fZip,
+  type Form13fTsvTables,
+} from '../../../src/ingest/13f/bulk-tsv-parser.ts';
+import { buildZip } from '../form4/helpers.ts';
+
+const tsv = (rows: string[][]) => `${rows.map((row) => row.join('\t')).join('\n')}\n`;
+
+const SEED = '0001791786';
+const PEER = '0001900099';
+
+const TABLES: Form13fTsvTables = {
+  submissionTsv: tsv([
+    ['ACCESSION_NUMBER', 'FILING_DATE', 'SUBMISSIONTYPE', 'CIK', 'PERIODOFREPORT'],
+    ['0001791786-26-000010', '14-NOV-2026', '13F-HR', '1791786', '30-SEP-2026'],
+    ['0001791786-26-000011', '20-NOV-2026', '13F-HR/A', '1791786', '30-SEP-2026'],
+    ['0001900099-26-000001', '13-NOV-2026', '13F-NT', '1900099', '30-SEP-2026'],
+    ['0001900099-26-000002', '13-NOV-2026', '10-K', '1900099', '30-SEP-2026'],
+  ]),
+  coverPageTsv: tsv([
+    ['ACCESSION_NUMBER', 'REPORTCALENDARORQUARTER', 'ISAMENDMENT', 'AMENDMENTNO', 'AMENDMENTTYPE', 'FILINGMANAGER_NAME', 'REPORTTYPE'],
+    ['0001791786-26-000010', '30-SEP-2026', '', '', '', 'Elliott Investment Management L.P.', '13F HOLDINGS REPORT'],
+    ['0001791786-26-000011', '30-SEP-2026', 'Y', '1', 'NEW HOLDINGS', 'Elliott Investment Management L.P.', '13F HOLDINGS REPORT'],
+    ['0001900099-26-000001', '30-SEP-2026', '', '', '', 'Peer Capital LLC', '13F NOTICE'],
+  ]),
+  summaryPageTsv: tsv([
+    ['ACCESSION_NUMBER', 'TABLEENTRYTOTAL', 'TABLEVALUETOTAL', 'ISCONFIDENTIALOMITTED'],
+    ['0001791786-26-000010', '3', '1,250,000', 'N'],
+    ['0001791786-26-000011', '1', '5000', ''],
+  ]),
+  infoTableTsv: tsv([
+    [
+      'ACCESSION_NUMBER',
+      'INFOTABLE_SK',
+      'NAMEOFISSUER',
+      'TITLEOFCLASS',
+      'CUSIP',
+      'FIGI',
+      'VALUE',
+      'SSHPRNAMT',
+      'SSHPRNAMTTYPE',
+      'PUTCALL',
+      'INVESTMENTDISCRETION',
+    ],
+    ['0001791786-26-000010', '12', 'ACME CORP', 'PUT', '000111222', '', '50000', '1000', 'SH', 'Put', 'SOLE'],
+    ['0001791786-26-000010', '10', 'ACME CORP', 'COM', '000111222', 'BBG000ACME01', '1000000', '20000', 'SH', '', 'SOLE'],
+    ['0001791786-26-000010', '11', 'GLOBAL ADR CO', 'SPONSORED ADR', '000333444', '', '200000', '4000', 'SH', '', 'DFND'],
+    ['0001791786-26-000011', '20', 'NEW CO', 'CL A', '000555666', '', '5000', '100', 'SH', '', 'SOLE'],
+  ]),
+};
+
+describe('inferSecurityType', () => {
+  it.each([
+    ['SPDR S&P 500 ETF TR', 'etf'],
+    ['EXCHANGE TRADED FD', 'etf'],
+    ['SPONSORED ADR', 'adr'],
+    ['ADS', 'adr'],
+    ['TERM TRUST', 'closed_end_fund'],
+    ['CLOSED-END FUND', 'closed_end_fund'],
+    ['PFD SER A', 'preferred'],
+    ['PREFERRED', 'preferred'],
+    ['COM', 'common_stock'],
+    ['COM NEW', 'common_stock'],
+    ['CL A', 'common_stock'],
+    ['CL B', 'common_stock'],
+    ['ORD SHS', 'common_stock'],
+    ['COMMON STOCK', 'common_stock'],
+    ['NOTE 2.000% 6/1', 'other'],
+    ['', 'other'],
+  ])('%s -> %s', (title, expected) => {
+    expect(inferSecurityType(title)).toBe(expected);
+  });
+});
+
+describe('parseForm13fTsvTables', () => {
+  it('maps SUBMISSION / COVERPAGE / SUMMARYPAGE / INFOTABLE rows into validated raw filings', () => {
+    const filings = parseForm13fTsvTables(TABLES, { seedCiks: new Set([SEED]) });
+    expect(filings.map((f) => f.accessionNumber)).toEqual([
+      '0001791786-26-000010',
+      '0001791786-26-000011',
+      '0001900099-26-000001',
+    ]);
+    for (const f of filings) Form13fFilingRawInputSchema.parse(f);
+
+    const [initial, amendment, notice] = filings;
+    expect(initial).toMatchObject({
+      managerCik: SEED,
+      managerName: 'Elliott Investment Management L.P.',
+      formType: '13F-HR',
+      reportType: '13F HOLDINGS REPORT',
+      periodOfReport: '2026-09-30',
+      filingDate: '2026-11-14',
+      edgarAcceptanceTime: '2026-11-14T23:59:59.000Z',
+      timestampPrecision: 'filing_date',
+      amendmentNo: null,
+      amendmentType: null,
+      isConfidentialOmitted: 'N',
+      tableEntryTotal: 3,
+      tableValueTotal: 1_250_000,
+      sourceUrl: 'https://www.sec.gov/Archives/edgar/data/1791786/000179178626000010/0001791786-26-000010-index.htm',
+      isSeedCohort: true,
+    });
+    // Rows are ordered by INFOTABLE_SK; options and FIGI are kept; type inferred from title.
+    expect(initial!.holdings.map((h) => [h.infotableSk, h.securityType, h.putCall, h.figi, h.value])).toEqual([
+      ['10', 'common_stock', null, 'BBG000ACME01', 1_000_000],
+      ['11', 'adr', null, null, 200_000],
+      ['12', 'other', 'Put', null, 50_000],
+    ]);
+    expect(initial!.holdings[0]).toMatchObject({ cusip: '000111222', sshPrnamt: 20_000, sshPrnamtType: 'SH', investmentDiscretion: 'SOLE' });
+
+    expect(amendment).toMatchObject({
+      formType: '13F-HR/A',
+      amendmentNo: 1,
+      amendmentType: 'NEW HOLDINGS',
+      isConfidentialOmitted: null,
+      tableEntryTotal: 1,
+    });
+    expect(notice).toMatchObject({
+      formType: '13F-NT',
+      reportType: '13F NOTICE',
+      isSeedCohort: false,
+      tableEntryTotal: null,
+      tableValueTotal: null,
+      holdings: [],
+    });
+  });
+
+  it('marks every manager as seed without seedCiks, and drops peers with includeNonSeed: false', () => {
+    expect(parseForm13fTsvTables(TABLES).every((f) => f.isSeedCohort)).toBe(true);
+    const seedOnly = parseForm13fTsvTables(TABLES, { seedCiks: new Set([SEED]), includeNonSeed: false });
+    expect(seedOnly.map((f) => f.managerCik)).toEqual([SEED, SEED]);
+  });
+
+  it('throws on an unknown report type for a holdings filing', () => {
+    const bad = { ...TABLES, coverPageTsv: TABLES.coverPageTsv.replace('13F HOLDINGS REPORT\n', 'SOMETHING\n') };
+    expect(() => parseForm13fTsvTables(bad)).toThrow(/REPORTTYPE/);
+  });
+});
+
+describe('form13f.zip', () => {
+  const zip = buildZip([
+    { name: '2026q3_form13f/SUBMISSION.tsv', method: 8, data: Buffer.from(TABLES.submissionTsv) },
+    { name: '2026q3_form13f/COVERPAGE.tsv', method: 8, data: Buffer.from(TABLES.coverPageTsv) },
+    { name: '2026q3_form13f/SUMMARYPAGE.tsv', method: 0, data: Buffer.from(TABLES.summaryPageTsv) },
+    { name: '2026q3_form13f/INFOTABLE.tsv', method: 8, data: Buffer.from(TABLES.infoTableTsv) },
+  ]);
+
+  it('extracts the four tables by basename and parses them', () => {
+    expect(extractForm13fZip(zip).infoTableTsv).toBe(TABLES.infoTableTsv);
+    expect(parseForm13fZip(zip, { seedCiks: new Set([SEED]) })).toEqual(parseForm13fTsvTables(TABLES, { seedCiks: new Set([SEED]) }));
+  });
+
+  it('reports a missing table', () => {
+    const partial = buildZip([{ name: 'SUBMISSION.tsv', method: 0, data: Buffer.from(TABLES.submissionTsv) }]);
+    expect(() => extractForm13fZip(partial)).toThrow(/missing COVERPAGE\.TSV/);
+  });
+});
+
+describe('enrichAcceptanceTimesFromSubmissions', () => {
+  it('upgrades filings found in submissions JSON to acceptance_datetime and leaves the rest at filing_date', () => {
+    const filings = parseForm13fTsvTables(TABLES, { seedCiks: new Set([SEED]) });
+    const enriched = enrichAcceptanceTimesFromSubmissions(filings, {
+      '1791786': {
+        cik: '1791786',
+        filings: {
+          recent: {
+            accessionNumber: ['0001791786-26-000011', '0001791786-26-000010', 'garbage'],
+            acceptanceDateTime: ['2026-11-20T16:31:02.000Z', '2026-11-14T21:05:44.000Z', '2026-01-01T00:00:00.000Z'],
+          },
+        },
+      },
+    });
+    expect(enriched.map((f) => [f.accessionNumber, f.edgarAcceptanceTime, f.timestampPrecision])).toEqual([
+      ['0001791786-26-000010', '2026-11-14T21:05:44.000Z', 'acceptance_datetime'],
+      ['0001791786-26-000011', '2026-11-20T16:31:02.000Z', 'acceptance_datetime'],
+      ['0001900099-26-000001', '2026-11-13T23:59:59.000Z', 'filing_date'],
+    ]);
+    // Input is not mutated.
+    expect(filings[0]!.timestampPrecision).toBe('filing_date');
+    for (const f of enriched) Form13fFilingRawInputSchema.parse(f);
+  });
+
+  it('accepts a Map and ignores malformed submissions JSON', () => {
+    const filings = parseForm13fTsvTables(TABLES);
+    const enriched = enrichAcceptanceTimesFromSubmissions(filings, new Map([[SEED, { filings: {} }]]));
+    expect(enriched.every((f) => f.timestampPrecision === 'filing_date')).toBe(true);
+  });
+});
+
+describe('parseCompanyTickersJson', () => {
+  it('parses SEC company_tickers.json into normalized { cik, ticker, title } rows', () => {
+    expect(
+      parseCompanyTickersJson({
+        '0': { cik_str: 320193, ticker: 'AAPL', title: 'Apple Inc.' },
+        '1': { cik_str: '789019', ticker: 'msft', title: 'MICROSOFT CORP' },
+        '2': { cik_str: 0, ticker: 'BAD', title: 'zero cik' },
+        '3': { ticker: 'NOCIK' },
+      }),
+    ).toEqual([
+      { cik: '0000320193', ticker: 'AAPL', title: 'Apple Inc.' },
+      { cik: '0000789019', ticker: 'MSFT', title: 'MICROSOFT CORP' },
+    ]);
+    expect(parseCompanyTickersJson(null)).toEqual([]);
+  });
+});

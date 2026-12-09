@@ -1,0 +1,154 @@
+import { describe, expect, it } from 'vitest';
+import type { Form13fHoldingRawInput, Form13fSecurityMappingInput } from '../../../src/shared/contracts.ts';
+import {
+  hashCusip,
+  normalizeCusip,
+  periodToQuarterLabel,
+  priorQuarterLabel,
+  resolveHoldingSecurity,
+  SecurityResolver,
+} from '../../../src/ingest/13f/security-resolver.ts';
+import { sha256String } from '../../../src/shared/hash.ts';
+
+const CUSIP = '037833100';
+const PERIOD = '2026-09-30';
+
+function holding(overrides: Partial<Form13fHoldingRawInput> = {}): Form13fHoldingRawInput {
+  return {
+    cusip: CUSIP,
+    figi: null,
+    nameOfIssuer: 'APPLE INC',
+    titleOfClass: 'COM',
+    value: 1_000_000,
+    sshPrnamt: 5_000,
+    sshPrnamtType: 'SH',
+    putCall: null,
+    securityType: 'common_stock',
+    ...overrides,
+  };
+}
+
+function mapping(overrides: Partial<Form13fSecurityMappingInput> & Pick<Form13fSecurityMappingInput, 'source'>): Form13fSecurityMappingInput {
+  return {
+    cusip: CUSIP,
+    securityId: `sec:${overrides.source}`,
+    issuerCik: '0000320193',
+    ticker: 'AAPL',
+    issuerName: `Apple via ${overrides.source}`,
+    securityType: 'common_stock',
+    effectiveDate: '2026-01-01',
+    ...overrides,
+  };
+}
+
+const ALL_TIERS: Form13fSecurityMappingInput[] = [
+  mapping({ source: 'openfigi', shareClassFigi: 'BBG001S5N8V8', compositeFigi: 'BBG000B9XRY4', figi: 'BBG000B9Y5X2' }),
+  mapping({ source: 'infotable_figi' }),
+  mapping({ source: 'company_tickers' }),
+  mapping({ source: '13d_xml' }),
+];
+
+describe('CUSIP helpers and quarter labels', () => {
+  it('normalizes and hashes CUSIPs', () => {
+    expect(normalizeCusip(' 0378-33 10a ')).toBe('03783310A');
+    expect(hashCusip(' 037833100 ')).toBe(sha256String('037833100').slice(0, 16));
+    expect(hashCusip('037833100')).toHaveLength(16);
+  });
+
+  it.each([
+    ['2026-03-31', '2026Q1'],
+    ['2026-06-30', '2026Q2'],
+    ['2026-09-30', '2026Q3'],
+    ['2026-12-31', '2026Q4'],
+  ])('periodToQuarterLabel(%s) = %s', (period, label) => {
+    expect(periodToQuarterLabel(period)).toBe(label);
+  });
+
+  it('steps back one quarter across the year boundary', () => {
+    expect(priorQuarterLabel('2026Q1')).toBe('2025Q4');
+    expect(priorQuarterLabel('2026Q3')).toBe('2026Q2');
+    expect(() => priorQuarterLabel('2026Q5')).toThrow();
+    expect(() => periodToQuarterLabel('2026-13-01')).toThrow();
+  });
+});
+
+describe('SecurityResolver priority', () => {
+  it('walks 13d_xml > company_tickers > infotable_figi > openfigi > unresolved', () => {
+    const order: string[] = [];
+    let remaining = [...ALL_TIERS];
+    for (let i = 0; i < 4; i++) {
+      const resolved = resolveHoldingSecurity(holding(), PERIOD, remaining);
+      order.push(resolved.source);
+      remaining = remaining.filter((m) => m.source !== resolved.source);
+    }
+    expect(order).toEqual(['13d_xml', 'company_tickers', 'infotable_figi', 'openfigi']);
+    expect(resolveHoldingSecurity(holding(), PERIOD, [])).toEqual({
+      securityId: `unresolved:${hashCusip(CUSIP)}`,
+      mapped: false,
+      issuerCik: null,
+      ticker: null,
+      issuerName: 'APPLE INC',
+      securityType: 'common_stock',
+      source: 'unresolved',
+    });
+  });
+
+  it('builds the OpenFIGI securityId from shareClassFigi, then compositeFigi, then figi', () => {
+    const base = { source: 'openfigi' as const };
+    expect(
+      resolveHoldingSecurity(holding(), PERIOD, [mapping({ ...base, shareClassFigi: 'SC1', compositeFigi: 'CO1', figi: 'F1' })]).securityId,
+    ).toBe('figi:SC1');
+    expect(resolveHoldingSecurity(holding(), PERIOD, [mapping({ ...base, compositeFigi: 'CO1', figi: 'F1' })]).securityId).toBe('figi:CO1');
+    expect(resolveHoldingSecurity(holding(), PERIOD, [mapping({ ...base, figi: 'F1' })]).securityId).toBe('figi:F1');
+  });
+
+  it('uses the row FIGI (directly or via an infotable_figi mapping) before OpenFIGI', () => {
+    const openfigi = mapping({ source: 'openfigi', figi: 'BBGOPEN' });
+    const direct = resolveHoldingSecurity(holding({ figi: 'bbg000b9xry4' }), PERIOD, [openfigi]);
+    expect(direct).toMatchObject({ securityId: 'figi:BBG000B9XRY4', mapped: true, source: 'infotable_figi' });
+
+    const byFigi = mapping({ source: 'infotable_figi', cusip: undefined, figi: 'BBG000B9XRY4', securityId: 'sec:figi-map' });
+    expect(resolveHoldingSecurity(holding({ figi: 'BBG000B9XRY4' }), PERIOD, [byFigi, openfigi])).toMatchObject({
+      securityId: 'sec:figi-map',
+      source: 'infotable_figi',
+    });
+  });
+
+  it('honors effectiveDate: ignores future mappings and picks the latest effective one', () => {
+    const mappings = [
+      mapping({ source: '13d_xml', securityId: 'old', effectiveDate: '2025-01-01' }),
+      mapping({ source: '13d_xml', securityId: 'mid', effectiveDate: '2026-06-30' }),
+      mapping({ source: '13d_xml', securityId: 'future', effectiveDate: '2026-10-01' }),
+    ];
+    expect(resolveHoldingSecurity(holding(), PERIOD, mappings).securityId).toBe('mid');
+    expect(resolveHoldingSecurity(holding(), '2025-12-31', mappings).securityId).toBe('old');
+    // A future-dated top-tier mapping does not block a lower tier that is already effective.
+    const tiers = [mapping({ source: '13d_xml', effectiveDate: '2027-01-01' }), mapping({ source: 'company_tickers' })];
+    expect(resolveHoldingSecurity(holding(), PERIOD, tiers).source).toBe('company_tickers');
+  });
+
+  it('matches mappings that carry only a cusipHash, and holdings that carry only a cusipHash', () => {
+    const hashed = mapping({ source: '13d_xml', cusip: undefined, cusipHash: hashCusip(CUSIP), securityId: 'hashed' });
+    expect(resolveHoldingSecurity(holding(), PERIOD, [hashed]).securityId).toBe('hashed');
+    const hashOnlyHolding = holding({ cusip: undefined, cusipHash: hashCusip(CUSIP) });
+    expect(resolveHoldingSecurity(hashOnlyHolding, PERIOD, [mapping({ source: '13d_xml', securityId: 'raw' })]).securityId).toBe('raw');
+  });
+
+  it('fills a missing ticker or issuer CIK from company_tickers', () => {
+    const tickers = [{ cik: '0000320193', ticker: 'AAPL', title: 'Apple Inc.' }];
+    const resolver = new SecurityResolver(
+      [mapping({ source: '13d_xml', ticker: null }), mapping({ source: 'openfigi', cusip: '594918104', issuerCik: null, ticker: 'AAPL' })],
+      tickers,
+    );
+    expect(resolver.resolve(holding(), PERIOD)).toMatchObject({ issuerCik: '0000320193', ticker: 'AAPL' });
+    expect(resolver.resolve(holding({ cusip: '594918104' }), PERIOD)).toMatchObject({ issuerCik: '0000320193', ticker: 'AAPL' });
+  });
+
+  it('never returns the raw CUSIP', () => {
+    for (const mappings of [ALL_TIERS, []]) {
+      const resolved = resolveHoldingSecurity(holding(), PERIOD, mappings);
+      expect(Object.keys(resolved)).not.toContain('cusip');
+      expect(JSON.stringify(resolved)).not.toContain(CUSIP);
+    }
+  });
+});

@@ -1,0 +1,704 @@
+[
+  {
+    "accession": "0001910001-26-000101",
+    "formType": "4",
+    "sourceKind": "daily_xml",
+    "timestampPrecision": "acceptance_datetime",
+    "issuerCik": "0001900001",
+    "issuerName": "Acme Industrial Corp",
+    "ticker": "ACMI",
+    "filingDate": "2026-11-12",
+    "edgarAcceptanceTime": "2026-11-12T21:15:00.000Z",
+    "dateOfOrigSub": null,
+    "aff10b5One": "0",
+    "remarks": null,
+    "reportingOwners": [
+      {
+        "cik": "0001910001",
+        "name": "RIVERA MARIA",
+        "relationships": [
+          "DIRECTOR",
+          "OFFICER"
+        ],
+        "isOfficer": true,
+        "isDirector": true,
+        "isTenPercentOwner": false,
+        "officerTitle": "Chief Executive Officer"
+      }
+    ],
+    "footnotes": [
+      {
+        "id": "F1",
+        "text": "The shares were purchased in multiple open market transactions at prices ranging from $49.80 to $50.20. The price reported is a weighted average price."
+      }
+    ],
+    "transactions": [
+      {
+        "lineId": "0001910001-26-000101:ND:1",
+        "accession": "0001910001-26-000101",
+        "securityTitle": "Common Stock",
+        "transDate": "2026-11-10",
+        "transCode": "P",
+        "acquiredDisposedCode": "A",
+        "shares": 2400,
+        "pricePerShare": 50,
+        "directOrIndirect": "D",
+        "natureOfOwnership": null,
+        "footnoteIds": [
+          "F1"
+        ]
+      }
+    ],
+    "edgarUrl": "https://www.sec.gov/Archives/edgar/data/1900001/000191000126000101/0001910001-26-000101-index.htm"
+  },
+  {
+    "accession": "0001910002-26-000102",
+    "formType": "4",
+    "sourceKind": "daily_xml",
+    "timestampPrecision": "acceptance_datetime",
+    "issuerCik": "0001900001",
+    "issuerName": "Acme Industrial Corp",
+    "ticker": "ACMI",
+    "filingDate": "2026-11-10",
+    "edgarAcceptanceTime": "2026-11-10T20:30:00.000Z",
+    "dateOfOrigSub": null,
+    "aff10b5One": "0",
+    "remarks": null,
+    "reportingOwners": [
+      {
+        "cik": "0001910002",
+        "name": "CHEN DAVID",
+        "relationships": [
+          "OFFICER"
+        ],
+        "isOfficer": true,
+        "isDirector": false,
+        "isTenPercentOwner": false,
+        "officerTitle": "Chief Financial Officer"
+      }
+    ],
+    "footnotes": [],
+    "transactions": [
+      {
+        "lineId": "0001910002-26-000102:ND:1",
+        "accession": "0001910002-26-000102",
+        "securityTitle": "Common Stock",
+        "transDate": "2026-11-09",
+        "transCode": "P",
+        "acquiredDisposedCode": "A",
+        "shares": 1000,
+        "pricePerShare": 49,
+        "directOrIndirect": "D",
+        "natureOfOwnership": null,
+        "footnoteIds": []
+      }
+    ],
+    "edgarUrl": "https://www.sec.gov/Archives/edgar/data/1900001/000191000226000102/0001910002-26-000102-index.htm"
+  },
+  {
+    "accession": "0001910002-26-000103",
+    "formType": "4",
+    "sourceKind": "daily_xml",
+    "timestampPrecision": "acceptance_datetime",
+    "issuerCik": "0001900001",
+    "issuerName": "Acme Industrial Corp",
+    "ticker": "ACMI",
+    "filingDate": "2026-11-12",
+    "edgarAcceptanceTime": "2026-11-12T22:05:00.000Z",
+    "dateOfOrigSub": null,
+    "aff10b5One": "0",
+    "remarks": null,
+    "reportingOwners": [
+      {
+        "cik": "0001910002",
+        "name": "CHEN DAVID",
+        "relationships": [
+          "OFFICER"
+        ],
+        "isOfficer": true,
+        "isDirector": false,
+        "isTenPercentOwner": false,
+        "officerTitle": "Chief Financial Officer"
+      }
+    ],
+    "footnotes": [],
+    "transactions": [
+      {
+        "lineId": "0001910002-26-000103:ND:1",
+        "accession": "0001910002-26-000103",
+        "securityTitle": "Common Stock",
+        "transDate": "2026-11-11",
+        "transCode": "P",
+        "acquiredDisposedCode": "A",
+        "shares": 600,
+        "pricePerShare": 50.5,
+        "directOrIndirect": "D",
+        "natureOfOwnership": null,
+        "footnoteIds": []
+      }
+    ],
+    "edgarUrl": "https://www.sec.gov/Archives/edgar/data/1900001/000191000226000103/0001910002-26-000103-index.htm"
+  },
+  {
+    "accession": "0001910003-26-000104",
+    "formType": "4",
+    "sourceKind": "daily_xml",
+    "timestampPrecision": "acceptance_datetime",
+    "issuerCik": "0001900001",
+    "issuerName": "Acme Industrial Corp",
+    "ticker": "ACMI",
+    "filingDate": "2026-11-13",
+    "edgarAcceptanceTime": "2026-11-13T21:00:00.000Z",
+    "dateOfOrigSub": null,
+    "aff10b5One": "0",
+    "remarks": null,
+    "reportingOwners": [
+      {
+        "cik": "0001910003",
+        "name": "PATEL ANIL",
+        "relationships": [
+          "OFFICER"
+        ],
+        "isOfficer": true,
+        "isDirector": false,
+        "isTenPercentOwner": false,
+        "officerTitle": "Chief Operating Officer"
+      }
+    ],
+    "footnotes": [],
+    "transactions": [
+      {
+        "lineId": "0001910003-26-000104:ND:1",
+        "accession": "0001910003-26-000104",
+        "securityTitle": "Common Stock",
+        "transDate": "2026-11-12",
+        "transCode": "P",
+        "acquiredDisposedCode": "A",
+        "shares": 1500,
+        "pricePerShare": 51,
+        "directOrIndirect": "D",
+        "natureOfOwnership": null,
+        "footnoteIds": []
+      }
+    ],
+    "edgarUrl": "https://www.sec.gov/Archives/edgar/data/1900001/000191000326000104/0001910003-26-000104-index.htm"
+  },
+  {
+    "accession": "0001910003-26-000105",
+    "formType": "4/A",
+    "sourceKind": "daily_xml",
+    "timestampPrecision": "acceptance_datetime",
+    "issuerCik": "0001900001",
+    "issuerName": "Acme Industrial Corp",
+    "ticker": "ACMI",
+    "filingDate": "2026-11-16",
+    "edgarAcceptanceTime": "2026-11-16T20:45:00.000Z",
+    "dateOfOrigSub": "2026-11-13",
+    "aff10b5One": "0",
+    "remarks": null,
+    "reportingOwners": [
+      {
+        "cik": "0001910003",
+        "name": "PATEL ANIL",
+        "relationships": [
+          "OFFICER"
+        ],
+        "isOfficer": true,
+        "isDirector": false,
+        "isTenPercentOwner": false,
+        "officerTitle": "Chief Operating Officer"
+      }
+    ],
+    "footnotes": [
+      {
+        "id": "F1",
+        "text": "This amendment corrects the number of shares originally reported as 1,500 shares; the correct amount is 2,000 shares."
+      }
+    ],
+    "transactions": [
+      {
+        "lineId": "0001910003-26-000105:ND:1",
+        "accession": "0001910003-26-000105",
+        "securityTitle": "Common Stock",
+        "transDate": "2026-11-12",
+        "transCode": "P",
+        "acquiredDisposedCode": "A",
+        "shares": 2000,
+        "pricePerShare": 51,
+        "directOrIndirect": "D",
+        "natureOfOwnership": null,
+        "footnoteIds": [
+          "F1"
+        ]
+      }
+    ],
+    "edgarUrl": "https://www.sec.gov/Archives/edgar/data/1900001/000191000326000105/0001910003-26-000105-index.htm"
+  },
+  {
+    "accession": "0001910004-26-000106",
+    "formType": "4",
+    "sourceKind": "daily_xml",
+    "timestampPrecision": "acceptance_datetime",
+    "issuerCik": "0001900001",
+    "issuerName": "Acme Industrial Corp",
+    "ticker": "ACMI",
+    "filingDate": "2026-11-12",
+    "edgarAcceptanceTime": "2026-11-12T23:10:00.000Z",
+    "dateOfOrigSub": null,
+    "aff10b5One": "0",
+    "remarks": null,
+    "reportingOwners": [
+      {
+        "cik": "0001910004",
+        "name": "STONE ROBERT",
+        "relationships": [
+          "TENPERCENTOWNER"
+        ],
+        "isOfficer": false,
+        "isDirector": false,
+        "isTenPercentOwner": true,
+        "officerTitle": "Chief Executive Officer"
+      }
+    ],
+    "footnotes": [],
+    "transactions": [
+      {
+        "lineId": "0001910004-26-000106:ND:1",
+        "accession": "0001910004-26-000106",
+        "securityTitle": "Common Stock",
+        "transDate": "2026-11-11",
+        "transCode": "P",
+        "acquiredDisposedCode": "A",
+        "shares": 10000,
+        "pricePerShare": 50,
+        "directOrIndirect": "D",
+        "natureOfOwnership": null,
+        "footnoteIds": []
+      }
+    ],
+    "edgarUrl": "https://www.sec.gov/Archives/edgar/data/1900001/000191000426000106/0001910004-26-000106-index.htm"
+  },
+  {
+    "accession": "0001910005-26-000107",
+    "formType": "4",
+    "sourceKind": "daily_xml",
+    "timestampPrecision": "acceptance_datetime",
+    "issuerCik": "0001900001",
+    "issuerName": "Acme Industrial Corp",
+    "ticker": "ACMI",
+    "filingDate": "2026-11-11",
+    "edgarAcceptanceTime": "2026-11-11T21:20:00.000Z",
+    "dateOfOrigSub": null,
+    "aff10b5One": "1",
+    "remarks": null,
+    "reportingOwners": [
+      {
+        "cik": "0001910005",
+        "name": "KIM LAURA",
+        "relationships": [
+          "OFFICER"
+        ],
+        "isOfficer": true,
+        "isDirector": false,
+        "isTenPercentOwner": false,
+        "officerTitle": "General Counsel"
+      }
+    ],
+    "footnotes": [],
+    "transactions": [
+      {
+        "lineId": "0001910005-26-000107:ND:1",
+        "accession": "0001910005-26-000107",
+        "securityTitle": "Common Stock",
+        "transDate": "2026-11-10",
+        "transCode": "P",
+        "acquiredDisposedCode": "A",
+        "shares": 1000,
+        "pricePerShare": 50,
+        "directOrIndirect": "D",
+        "natureOfOwnership": null,
+        "footnoteIds": []
+      }
+    ],
+    "edgarUrl": "https://www.sec.gov/Archives/edgar/data/1900001/000191000526000107/0001910005-26-000107-index.htm"
+  },
+  {
+    "accession": "0001920001-26-000201",
+    "formType": "4",
+    "sourceKind": "daily_xml",
+    "timestampPrecision": "acceptance_datetime",
+    "issuerCik": "0001900002",
+    "issuerName": "Vertex Components Inc",
+    "ticker": "VRTX",
+    "filingDate": "2026-11-03",
+    "edgarAcceptanceTime": "2026-11-03T21:00:00.000Z",
+    "dateOfOrigSub": null,
+    "aff10b5One": "0",
+    "remarks": null,
+    "reportingOwners": [
+      {
+        "cik": "0001920001",
+        "name": "NGUYEN THOMAS",
+        "relationships": [
+          "OFFICER"
+        ],
+        "isOfficer": true,
+        "isDirector": false,
+        "isTenPercentOwner": false,
+        "officerTitle": "Chief Executive Officer"
+      }
+    ],
+    "footnotes": [],
+    "transactions": [
+      {
+        "lineId": "0001920001-26-000201:ND:1",
+        "accession": "0001920001-26-000201",
+        "securityTitle": "Common Stock",
+        "transDate": "2026-11-01",
+        "transCode": "P",
+        "acquiredDisposedCode": "A",
+        "shares": 1200,
+        "pricePerShare": 50,
+        "directOrIndirect": "D",
+        "natureOfOwnership": null,
+        "footnoteIds": []
+      }
+    ],
+    "edgarUrl": "https://www.sec.gov/Archives/edgar/data/1900002/000192000126000201/0001920001-26-000201-index.htm"
+  },
+  {
+    "accession": "0001920002-26-000202",
+    "formType": "4",
+    "sourceKind": "bulk_tsv",
+    "timestampPrecision": "filing_date",
+    "issuerCik": "0001900002",
+    "issuerName": "Vertex Components Inc",
+    "ticker": "VRTX",
+    "filingDate": "2026-11-20",
+    "edgarAcceptanceTime": "2026-11-20T23:59:59.000Z",
+    "dateOfOrigSub": null,
+    "aff10b5One": "0",
+    "remarks": null,
+    "reportingOwners": [
+      {
+        "cik": "0001920002",
+        "name": "MORALES ANA",
+        "relationships": [
+          "OFFICER"
+        ],
+        "isOfficer": true,
+        "isDirector": false,
+        "isTenPercentOwner": false,
+        "officerTitle": "Chief Financial Officer"
+      }
+    ],
+    "footnotes": [],
+    "transactions": [
+      {
+        "lineId": "0001920002-26-000202:ND:1",
+        "accession": "0001920002-26-000202",
+        "securityTitle": "Common Stock",
+        "transDate": "2026-11-19",
+        "transCode": "P",
+        "acquiredDisposedCode": "A",
+        "shares": 1500,
+        "pricePerShare": 50,
+        "directOrIndirect": "D",
+        "natureOfOwnership": null,
+        "footnoteIds": []
+      }
+    ],
+    "edgarUrl": "https://www.sec.gov/Archives/edgar/data/1900002/000192000226000202/0001920002-26-000202-index.htm"
+  },
+  {
+    "accession": "0001930001-26-000301",
+    "formType": "4",
+    "sourceKind": "daily_xml",
+    "timestampPrecision": "acceptance_datetime",
+    "issuerCik": "0001900003",
+    "issuerName": "Beacon Logistics Corp",
+    "ticker": "BLDR",
+    "filingDate": "2026-11-06",
+    "edgarAcceptanceTime": "2026-11-06T21:00:00.000Z",
+    "dateOfOrigSub": null,
+    "aff10b5One": "0",
+    "remarks": null,
+    "reportingOwners": [
+      {
+        "cik": "0001930001",
+        "name": "WALSH KEVIN",
+        "relationships": [
+          "OFFICER",
+          "DIRECTOR"
+        ],
+        "isOfficer": true,
+        "isDirector": true,
+        "isTenPercentOwner": false,
+        "officerTitle": "President"
+      }
+    ],
+    "footnotes": [],
+    "transactions": [
+      {
+        "lineId": "0001930001-26-000301:ND:1",
+        "accession": "0001930001-26-000301",
+        "securityTitle": "Common Stock",
+        "transDate": "2026-11-05",
+        "transCode": "P",
+        "acquiredDisposedCode": "A",
+        "shares": 1100,
+        "pricePerShare": 50,
+        "directOrIndirect": "D",
+        "natureOfOwnership": null,
+        "footnoteIds": []
+      }
+    ],
+    "edgarUrl": "https://www.sec.gov/Archives/edgar/data/1900003/000193000126000301/0001930001-26-000301-index.htm"
+  },
+  {
+    "accession": "0001930002-26-000302",
+    "formType": "4",
+    "sourceKind": "daily_xml",
+    "timestampPrecision": "acceptance_datetime",
+    "issuerCik": "0001900003",
+    "issuerName": "Beacon Logistics Corp",
+    "ticker": "BLDR",
+    "filingDate": "2026-11-17",
+    "edgarAcceptanceTime": "2026-11-17T21:00:00.000Z",
+    "dateOfOrigSub": null,
+    "aff10b5One": "0",
+    "remarks": null,
+    "reportingOwners": [
+      {
+        "cik": "0001930002",
+        "name": "OKAFOR GRACE",
+        "relationships": [
+          "OFFICER"
+        ],
+        "isOfficer": true,
+        "isDirector": false,
+        "isTenPercentOwner": false,
+        "officerTitle": "Chief Accounting Officer"
+      }
+    ],
+    "footnotes": [],
+    "transactions": [
+      {
+        "lineId": "0001930002-26-000302:ND:1",
+        "accession": "0001930002-26-000302",
+        "securityTitle": "Common Stock",
+        "transDate": "2026-11-15",
+        "transCode": "P",
+        "acquiredDisposedCode": "A",
+        "shares": 1300,
+        "pricePerShare": 50,
+        "directOrIndirect": "D",
+        "natureOfOwnership": null,
+        "footnoteIds": []
+      }
+    ],
+    "edgarUrl": "https://www.sec.gov/Archives/edgar/data/1900003/000193000226000302/0001930002-26-000302-index.htm"
+  },
+  {
+    "accession": "0001940001-26-000401",
+    "formType": "4",
+    "sourceKind": "daily_xml",
+    "timestampPrecision": "acceptance_datetime",
+    "issuerCik": "0001900004",
+    "issuerName": "JointCo Holdings",
+    "ticker": "JNTF",
+    "filingDate": "2026-11-23",
+    "edgarAcceptanceTime": "2026-11-23T21:00:00.000Z",
+    "dateOfOrigSub": null,
+    "aff10b5One": "0",
+    "remarks": null,
+    "reportingOwners": [
+      {
+        "cik": "0001940001",
+        "name": "DOE JANE",
+        "relationships": [
+          "DIRECTOR",
+          "OFFICER"
+        ],
+        "isOfficer": true,
+        "isDirector": true,
+        "isTenPercentOwner": false,
+        "officerTitle": "Chief Executive Officer"
+      },
+      {
+        "cik": "0001940002",
+        "name": "DOE FAMILY TRUST",
+        "relationships": [
+          "TENPERCENTOWNER"
+        ],
+        "isOfficer": false,
+        "isDirector": false,
+        "isTenPercentOwner": true,
+        "officerTitle": null
+      }
+    ],
+    "footnotes": [
+      {
+        "id": "F1",
+        "text": "The shares are held jointly by the reporting persons as tenants in common."
+      }
+    ],
+    "transactions": [
+      {
+        "lineId": "0001940001-26-000401:ND:1",
+        "accession": "0001940001-26-000401",
+        "securityTitle": "Common Stock",
+        "transDate": "2026-11-20",
+        "transCode": "P",
+        "acquiredDisposedCode": "A",
+        "shares": 4000,
+        "pricePerShare": 50,
+        "directOrIndirect": "I",
+        "natureOfOwnership": "See footnote",
+        "footnoteIds": [
+          "F1"
+        ]
+      }
+    ],
+    "edgarUrl": "https://www.sec.gov/Archives/edgar/data/1900004/000194000126000401/0001940001-26-000401-index.htm"
+  },
+  {
+    "accession": "0001940003-26-000402",
+    "formType": "4",
+    "sourceKind": "daily_xml",
+    "timestampPrecision": "acceptance_datetime",
+    "issuerCik": "0001900004",
+    "issuerName": "JointCo Holdings",
+    "ticker": "JNTF",
+    "filingDate": "2026-11-19",
+    "edgarAcceptanceTime": "2026-11-19T21:00:00.000Z",
+    "dateOfOrigSub": null,
+    "aff10b5One": "0",
+    "remarks": null,
+    "reportingOwners": [
+      {
+        "cik": "0001940003",
+        "name": "PARK STEVEN",
+        "relationships": [
+          "OFFICER"
+        ],
+        "isOfficer": true,
+        "isDirector": false,
+        "isTenPercentOwner": false,
+        "officerTitle": "Chief Financial Officer"
+      }
+    ],
+    "footnotes": [],
+    "transactions": [
+      {
+        "lineId": "0001940003-26-000402:ND:1",
+        "accession": "0001940003-26-000402",
+        "securityTitle": "Common Stock",
+        "transDate": "2026-11-18",
+        "transCode": "P",
+        "acquiredDisposedCode": "A",
+        "shares": 800,
+        "pricePerShare": 50,
+        "directOrIndirect": "D",
+        "natureOfOwnership": null,
+        "footnoteIds": []
+      }
+    ],
+    "edgarUrl": "https://www.sec.gov/Archives/edgar/data/1900004/000194000326000402/0001940003-26-000402-index.htm"
+  },
+  {
+    "accession": "0001950001-26-000501",
+    "formType": "4",
+    "sourceKind": "daily_xml",
+    "timestampPrecision": "acceptance_datetime",
+    "issuerCik": "0001900005",
+    "issuerName": "Meridian Bio",
+    "ticker": "AMND",
+    "filingDate": "2026-11-04",
+    "edgarAcceptanceTime": "2026-11-04T21:00:00.000Z",
+    "dateOfOrigSub": null,
+    "aff10b5One": "0",
+    "remarks": null,
+    "reportingOwners": [
+      {
+        "cik": "0001950001",
+        "name": "ORTIZ ELENA",
+        "relationships": [
+          "OFFICER"
+        ],
+        "isOfficer": true,
+        "isDirector": false,
+        "isTenPercentOwner": false,
+        "officerTitle": "Chief Executive Officer"
+      }
+    ],
+    "footnotes": [],
+    "transactions": [
+      {
+        "lineId": "0001950001-26-000501:ND:1",
+        "accession": "0001950001-26-000501",
+        "securityTitle": "Common Stock",
+        "transDate": "2026-11-03",
+        "transCode": "P",
+        "acquiredDisposedCode": "A",
+        "shares": 1000,
+        "pricePerShare": 30,
+        "directOrIndirect": "D",
+        "natureOfOwnership": null,
+        "footnoteIds": []
+      }
+    ],
+    "edgarUrl": "https://www.sec.gov/Archives/edgar/data/1900005/000195000126000501/0001950001-26-000501-index.htm"
+  },
+  {
+    "accession": "0001950001-26-000502",
+    "formType": "4/A",
+    "sourceKind": "daily_xml",
+    "timestampPrecision": "acceptance_datetime",
+    "issuerCik": "0001900005",
+    "issuerName": "Meridian Bio",
+    "ticker": "AMND",
+    "filingDate": "2026-11-06",
+    "edgarAcceptanceTime": "2026-11-06T21:00:00.000Z",
+    "dateOfOrigSub": "2026-11-04",
+    "aff10b5One": "0",
+    "remarks": null,
+    "reportingOwners": [
+      {
+        "cik": "0001950001",
+        "name": "ORTIZ ELENA",
+        "relationships": [
+          "OFFICER"
+        ],
+        "isOfficer": true,
+        "isDirector": false,
+        "isTenPercentOwner": false,
+        "officerTitle": "Chief Executive Officer"
+      }
+    ],
+    "footnotes": [
+      {
+        "id": "F1",
+        "text": "Shares were purchased through the reporting person's account at Example Brokerage LLC."
+      }
+    ],
+    "transactions": [
+      {
+        "lineId": "0001950001-26-000502:ND:1",
+        "accession": "0001950001-26-000502",
+        "securityTitle": "Common Stock",
+        "transDate": "2026-11-03",
+        "transCode": "P",
+        "acquiredDisposedCode": "A",
+        "shares": 1000,
+        "pricePerShare": 30,
+        "directOrIndirect": "D",
+        "natureOfOwnership": null,
+        "footnoteIds": [
+          "F1"
+        ]
+      }
+    ],
+    "edgarUrl": "https://www.sec.gov/Archives/edgar/data/1900005/000195000126000502/0001950001-26-000502-index.htm"
+  }
+]
