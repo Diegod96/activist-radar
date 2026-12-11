@@ -179,6 +179,8 @@ describe('refresh operations check', () => {
     ['a future completion time', { ...SUCCESS, completedAt: '2099-01-01T00:00:00.000Z' }],
     ['a lock skip record', { ...SUCCESS, status: 'skipped', stage: 'lock' }],
     ['a success without a release ID', { ...SUCCESS, releaseId: null }],
+    ['a success with an unfinished stage', { ...SUCCESS, stage: 'build' }],
+    ['a success with an error', { ...SUCCESS, error: 'build failed' }],
     ['an invalid release ID', { ...SUCCESS, releaseId: '../private' }],
   ])('rejects %s', async (_label, value) => {
     await record(value);
