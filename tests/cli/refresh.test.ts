@@ -7,10 +7,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { REFRESH_STATUS_FILE, runRefresh } from '../../src/cli/refresh.ts';
 import { cleanAttempt, promoteAttempt } from '../../src/cli/refresh-files.ts';
 import { scheduleInterval } from '../../src/cli/refresh-schedule.ts';
-import { readCheckpoint } from '../../src/cli/refresh-state.ts';
-import { isForm13fInput, MANIFEST_FILE, mergeForm13fBundles, readCurrentPointer, releasesDirFor } from '../../src/db/builder.ts';
+import { archiveWindow, readCheckpoint } from '../../src/cli/refresh-state.ts';
+import { buildRelease, CURRENT_POINTER_FILE, isCompanyTickersInput, isForm13fInput, MANIFEST_FILE, mergeForm13fBundles, readCurrentPointer, releasesDirFor } from '../../src/db/builder.ts';
+import { sha256String } from '../../src/shared/hash.ts';
 import { ReleaseManifestSchema } from '../../src/shared/contracts.ts';
 import { acquireBuildLock } from '../../src/db/lock.ts';
+import { SnapshotManager } from '../../src/db/snapshot-manager.ts';
 import {
   buildCompanyTickersUrl, buildFilingDocumentUrl, buildFilingIndexUrl, buildForm13fBulkZipUrl,
   buildQuarterlyMasterIdxUrl, buildSubmissionsUrl,
@@ -30,7 +32,8 @@ const FORM4_B = '0001900001-26-000002';
 const form4Path = (accession: string) => `edgar/data/1900001/${accession}.txt`;
 const form4Url = (accession: string) => `https://www.sec.gov/Archives/${form4Path(accession)}`;
 const form4Row = (accession: string) => `1900001|Example Corp|4|2026-11-13|${form4Path(accession)}`;
-const index = (...rows: string[]) => ['CIK|Company Name|Form Type|Date Filed|Filename', '-----', ...rows].join('\n');
+const index = (...rows: string[]) => ['CIK|Company Name|Form Type|Date Filed|Filename', '-----', ...rows].join('\n') + '\n';
+const initial13fRow = `1517137|Seed|13F-HR|2026-08-14|edgar/data/1517137/${ACCESSION_13F}.txt`;
 const initial13dRow = `1517137|Seed|SCHEDULE 13D|2026-11-13|edgar/data/1517137/${ACCESSION_13D}.txt`;
 const schedule13dXml = `<edgarSubmission>
   <headerData><submissionType>SCHEDULE 13D</submissionType></headerData>
@@ -69,19 +72,20 @@ async function fixture() {
   let today = '2026-11-16';
   let elapsed = 0;
   const statuses = new Map<string, number>();
+  const headers = new Map<string, Record<string, string>>();
   const requested: Array<{ url: string; at: number }> = [];
   let inFlight = 0;
   let peak = 0;
   const routes = new Map<string, string | Buffer>([
     [INDEX_Q4, index(initial13dRow, form4Row(FORM4_A), form4Row(FORM4_A))],
-    [INDEX_Q3, index(`1517137|Seed|13F-HR|2026-08-14|edgar/data/1517137/${ACCESSION_13F}.txt`)],
+    [INDEX_Q3, index(initial13fRow)],
     [INDEX_13D, 'Accepted</div><div class="info">2026-11-13 16:30:00'],
     [XML_13D, schedule13dXml],
     [form4Url(FORM4_A), form4Xml],
     [form4Url(FORM4_B), form4Xml],
     [ARCHIVE, archive()],
     [buildSubmissionsUrl(SEED), JSON.stringify({ filings: { recent: { accessionNumber: [], acceptanceDateTime: [] } } })],
-    [buildCompanyTickersUrl(), '{}'],
+    [buildCompanyTickersUrl(), JSON.stringify({ '0': { cik_str: 1900001, ticker: 'EXM', title: 'Example Corp' } })],
   ]);
   const env = { SEC_USER_AGENT: 'offline-fixture' };
   const fakeFetch: typeof fetch = async (input, init) => {
@@ -95,7 +99,7 @@ async function fixture() {
     if (status) return new Response('test error body should never be logged', { status });
     const contents = routes.get(url);
     if (contents === undefined) throw new Error(`Unexpected offline route ${url}`);
-    return new Response(typeof contents === 'string' ? contents : Uint8Array.from(contents));
+    return new Response(typeof contents === 'string' ? contents : Uint8Array.from(contents), { headers: headers.get(url) });
   };
   const runtime = {
     env,
@@ -103,7 +107,7 @@ async function fixture() {
     sec: { now: () => elapsed, sleep: async (ms: number) => { elapsed += ms; }, fetchImpl: fakeFetch, maxRetries: 0 },
   };
   return {
-    args, dir, releases, statusPath, routes, statuses, runtime, requested,
+    args, dir, releases, statusPath, routes, statuses, headers, runtime, requested,
     peak: () => peak,
     setToday: (day: string) => { today = day; },
     checkpoint: async (release: string) => readCheckpoint(join(releases, release)),
@@ -121,7 +125,7 @@ describe('incremental refresh', () => {
     const manifest = JSON.parse(await readFile(join(f.releases, first.releaseId!, MANIFEST_FILE), 'utf8'));
     expect(manifest.inputs.map(({ path }: { path: string }) => path)).toEqual(expect.arrayContaining([
       expect.stringMatching(/^raw\/13d\/campaign-/), expect.stringMatching(/^raw\/form4\/form4-daily-/),
-      expect.stringMatching(/^raw\/13f\/zz-refresh-/),
+      expect.stringMatching(/^raw\/13f\/form13f-refresh-/),
     ]));
     expect(f.requested.filter(({ url }) => url === form4Url(FORM4_A))).toHaveLength(1);
     expect(f.requested.filter(({ url }) => url === ARCHIVE)).toHaveLength(1);
@@ -171,18 +175,22 @@ describe('incremental refresh', () => {
     expect(failedArchive).toMatchObject({ status: 'failed', stage: '13f', releaseId: first.releaseId });
     expect(await f.checkpoint(first.releaseId!)).toEqual(checkpoint);
     f.statuses.clear();
-    await writeFile(join(f.dir, 'raw/13d/bad-bundle.json'), '{ bad json');
-    expect(await f.run()).toMatchObject({ status: 'failed', stage: 'build', releaseId: first.releaseId });
+    const buildLock = await acquireBuildLock(f.releases);
+    try {
+      expect(await f.run()).toMatchObject({ status: 'failed', stage: 'build', releaseId: first.releaseId });
+    } finally {
+      await buildLock.release();
+    }
     expect(await readCurrentPointer(f.releases)).toMatchObject({ releaseId: first.releaseId });
     expect(await readdir(join(f.dir, 'raw', 'form4'))).toHaveLength(1);
-    expect((await readdir(join(f.dir, 'raw', '13f'))).filter((file) => file.startsWith('zz-refresh-'))).toHaveLength(1);
-    await rm(join(f.dir, 'raw/13d/bad-bundle.json'));
+    expect((await readdir(join(f.dir, 'raw', '13f'))).filter((file) => file.startsWith('form13f-refresh-'))).toHaveLength(1);
     const retried = await f.run();
     expect(retried.status).toBe('success');
     expect(await f.checkpoint(retried.releaseId!)).toMatchObject({ archives: { '2026-Q3': { checkedOn: '2026-11-23' } } });
     const manifest = ReleaseManifestSchema.parse(JSON.parse(await readFile(join(f.releases, retried.releaseId!, MANIFEST_FILE), 'utf8')));
     const raw = await Promise.all(manifest.inputs.filter(isForm13fInput).map(async ({ path }) => [path, await readFile(join(f.dir, path))] as const));
-    expect(raw).toHaveLength(2);
+    expect(raw).toHaveLength(1);
+    expect((await readdir(join(f.dir, 'raw', '13f'))).filter((file) => file.startsWith('form13f-refresh-'))).toHaveLength(2);
     expect(mergeForm13fBundles(manifest.inputs, new Map(raw)).filings).toMatchObject([{
       accessionNumber: ACCESSION_13F, managerName: 'Updated Seed Capital',
     }]);
@@ -191,7 +199,150 @@ describe('incremental refresh', () => {
     f.requested.length = 0;
     const unchanged = await f.run();
     expect(unchanged.status).toBe('success');
-    expect(f.requested.map(({ url }) => url)).toEqual([INDEX_Q4, ARCHIVE]);
+    expect(f.requested.map(({ url }) => url)).toEqual([INDEX_Q4, INDEX_Q3, ARCHIVE]);
+  });
+
+  it('uses the rolled-back manifest and archive digest without bringing back an inactive quarter edition', async () => {
+    const f = await fixture();
+    const first = await f.run();
+    expect(first.status).toBe('success');
+    const manifestPath = join(f.releases, first.releaseId!, MANIFEST_FILE);
+    const firstManifest = ReleaseManifestSchema.parse(JSON.parse(await readFile(manifestPath, 'utf8')));
+    const firstCheckpoint = await f.checkpoint(first.releaseId!);
+    f.setToday('2026-11-23');
+    f.routes.set(ARCHIVE, archive('Corrected Seed Capital'));
+    const corrected = await f.run();
+    expect(corrected.status).toBe('success');
+    const correctedCheckpoint = await f.checkpoint(corrected.releaseId!);
+    expect(correctedCheckpoint?.archives['2026-Q3']?.sha256).not.toEqual(firstCheckpoint?.archives['2026-Q3']?.sha256);
+
+    await writeFile(join(f.releases, CURRENT_POINTER_FILE), JSON.stringify({
+      releaseId: first.releaseId, builtAt: firstManifest.builtAt, previousReleaseId: null,
+    }));
+    f.routes.set(ARCHIVE, archive());
+    const refreshed = await f.run();
+    expect(refreshed.status).toBe('success');
+    const refreshedManifestPath = join(f.releases, refreshed.releaseId!, MANIFEST_FILE);
+    const refreshedManifest = ReleaseManifestSchema.parse(JSON.parse(await readFile(refreshedManifestPath, 'utf8')));
+    const refreshedCheckpoint = await f.checkpoint(refreshed.releaseId!);
+    expect(refreshedCheckpoint?.archives['2026-Q3']).toMatchObject({
+      sha256: firstCheckpoint?.archives['2026-Q3']?.sha256,
+      bundlePath: firstCheckpoint?.archives['2026-Q3']?.bundlePath,
+    });
+    const raw = await Promise.all(refreshedManifest.inputs.filter(isForm13fInput)
+      .map(async ({ path }) => [path, await readFile(join(f.dir, path))] as const));
+    expect(raw).toHaveLength(1);
+    expect(mergeForm13fBundles(refreshedManifest.inputs, new Map(raw)).filings).toMatchObject([{ managerName: 'Seed Capital' }]);
+    const reader = new SnapshotManager({ releasesDir: f.releases });
+    try {
+      await reader.start();
+      const published = await reader.getManagerHoldings(SEED, { quarter: '2026Q2' });
+      expect(published?.data.manager.managerName).toBe('Seed Capital');
+    } finally {
+      await reader.close();
+    }
+    await expect(readFile(join(f.dir, correctedCheckpoint!.archives['2026-Q3']!.bundlePath))).resolves.toBeInstanceOf(Buffer);
+    const datedTickerSupport = isCompanyTickersInput({ kind: 'raw', path: 'raw/13f/company_tickers-2026-11-16.json' });
+    const tickers = firstManifest.inputs.filter(isCompanyTickersInput);
+    expect(tickers).toHaveLength(1);
+    if (datedTickerSupport) expect(tickers[0]!.path).toMatch(/company_tickers-\d{4}-\d{2}-\d{2}-[a-f0-9]{64}\.json$/);
+    expect(refreshedManifest.inputs.filter(isCompanyTickersInput)).toEqual(tickers);
+    const replay = await buildRelease({ dataDir: f.dir, fromManifestPath: refreshedManifestPath, releaseId: 'replay-refresh-fixture' });
+    expect(replay.inputs.filter(isCompanyTickersInput)).toEqual(tickers);
+    expect(replay.inputs.filter(isForm13fInput)).toEqual(refreshedManifest.inputs.filter(isForm13fInput));
+  });
+
+  it.each(['missing', 'changed'] as const)('fails before contacting the SEC when a retained input is %s', async (problem) => {
+    const f = await fixture();
+    const first = await f.run();
+    expect(first.status).toBe('success');
+    const manifest = ReleaseManifestSchema.parse(JSON.parse(await readFile(join(f.releases, first.releaseId!, MANIFEST_FILE), 'utf8')));
+    const path = join(f.dir, manifest.inputs.find((input) => input.path.startsWith('raw/form4/'))!.path);
+    if (problem === 'missing') await rm(path);
+    else {
+      const before = await readFile(path, 'utf8');
+      await writeFile(path, `${before.slice(0, -1)} `);
+    }
+    f.setToday('2026-11-24');
+    f.requested.length = 0;
+    expect(await f.run()).toMatchObject({ status: 'failed', stage: 'config', releaseId: first.releaseId, error: expect.stringContaining('retained input') });
+    expect(f.requested).toEqual([]);
+  });
+
+  it('rejects cut-off rows, incomplete responses, and a seed amendment missing from an unchanged ZIP', async () => {
+    const f = await fixture();
+    f.routes.set(INDEX_Q4, index(initial13dRow, '1900001|Example Corp|4|2026-11-13'));
+    expect(await f.run()).toMatchObject({ status: 'failed', stage: '13d', error: expect.stringContaining('truncated') });
+    f.routes.set(INDEX_Q4, index(initial13dRow, form4Row(FORM4_A)).trimEnd());
+    expect(await f.run()).toMatchObject({ status: 'failed', stage: '13d', error: expect.stringContaining('incomplete') });
+    f.routes.set(INDEX_Q4, index(initial13dRow, form4Row(FORM4_A)));
+    f.statuses.set(INDEX_Q4, 206);
+    expect(await f.run()).toMatchObject({ status: 'failed', stage: '13d', error: expect.stringContaining('partial') });
+    f.statuses.clear();
+    f.headers.set(INDEX_Q4, { 'content-length': '99999' });
+    expect(await f.run()).toMatchObject({ status: 'failed', stage: '13d', error: expect.stringContaining('incomplete') });
+    f.headers.clear();
+    const first = await f.run();
+    expect(first.status).toBe('success');
+    const amend = '1517137|Seed|13F-HR/A|2026-08-15|edgar/data/1517137/0001517137-26-000003.txt';
+    f.routes.set(INDEX_Q3, index(initial13fRow, amend));
+    f.setToday('2026-11-23');
+    expect(await f.run()).toMatchObject({ status: 'failed', stage: '13f', releaseId: first.releaseId, error: expect.stringContaining('missing seed accessions') });
+    f.routes.set(ARCHIVE, archive('Updated copy missing amendment'));
+    expect(await f.run()).toMatchObject({ status: 'failed', stage: '13f', releaseId: first.releaseId, error: expect.stringContaining('missing seed accessions') });
+  });
+
+  it('only attests a clean selection and keeps a pre-existing unknown release unknown', async () => {
+    const clean = await fixture();
+    const cleanResult = await clean.run();
+    expect(cleanResult.status).toBe('success');
+    const cleanManifest = JSON.parse(await readFile(join(clean.releases, cleanResult.releaseId!, MANIFEST_FILE), 'utf8'));
+    if ('sourceMode' in cleanManifest) expect(cleanManifest.sourceMode).toBe('edgar_release');
+
+    const manual = await fixture();
+    await mkdir(join(manual.dir, 'raw/form4'), { recursive: true });
+    await writeFile(join(manual.dir, 'raw/form4/manual.json'), '[]');
+    await buildRelease({ dataDir: manual.dir, releaseId: 'manual-unknown' });
+    const blended = await manual.run();
+    expect(blended.status).toBe('success');
+    const blendedManifest = JSON.parse(await readFile(join(manual.releases, blended.releaseId!, MANIFEST_FILE), 'utf8'));
+    expect(blendedManifest.sourceMode ?? 'unknown').toBe('unknown');
+    expect(blendedManifest.inputs).toContainEqual(expect.objectContaining({ path: 'raw/form4/manual.json' }));
+  });
+
+  it('verifies the selected bytes under the builder lock and rejects missing paths', async () => {
+    const f = await fixture();
+    const path = 'raw/form4/expected.json';
+    const inputHashes = new Map([[path, sha256String('[]')]]);
+    await mkdir(join(f.dir, 'raw/form4'), { recursive: true });
+    await expect(buildRelease({ dataDir: f.dir, inputHashes })).rejects.toThrow('A selected build input is missing');
+    await writeFile(join(f.dir, path), '[]');
+    await expect(buildRelease({ dataDir: f.dir, inputHashes,
+      onLockAcquired: () => writeFile(join(f.dir, path), '[ ]'),
+    })).rejects.toThrow('A selected build input changed');
+    expect(await readCurrentPointer(f.releases)).toBeNull();
+  });
+
+  it('leaves both explicit and environment data directories untouched for unknown flags', async () => {
+    const explicit = await fixture();
+    const other = await fixture();
+    const baseline = await other.run();
+    expect(baseline.status).toBe('success');
+    const attempt = join(other.releases, '.refresh', 'attempt');
+    await mkdir(attempt);
+    await writeFile(join(attempt, 'sentinel'), 'unchanged');
+    const result = await runRefresh([...explicit.args, '--unknown-flag'], {
+      ...explicit.runtime, env: { ...explicit.runtime.env, ACTIVIST_DATA_DIR: other.dir },
+    });
+    expect(result).toMatchObject({ status: 'failed', stage: 'config', releaseId: null });
+    expect(JSON.parse(await readFile(other.statusPath, 'utf8'))).toEqual(baseline);
+    expect(await readFile(join(attempt, 'sentinel'), 'utf8')).toBe('unchanged');
+    expect(await readdir(explicit.dir)).toEqual([]);
+  });
+
+  it('starts quarterly eligibility on the 21st UTC day after quarter end', () => {
+    expect(() => archiveWindow(null, '2026-10-20', '2026-Q3', 1)).toThrow('Invalid refresh archive range');
+    expect(archiveWindow(null, '2026-10-21', '2026-Q3', 1)).toMatchObject({ first: '2026-Q3', through: '2026-Q3', due: [2026 * 4 + 2] });
   });
 
   it('advances bounded catch-up dates and defers optional extraction until enabled', async () => {
@@ -211,6 +362,28 @@ describe('incremental refresh', () => {
     expect(extracted.status).toBe('success');
     expect(modelInvoker).toHaveBeenCalledOnce();
     expect(await readdir(join(f.dir, 'cache/extractions'))).toContainEqual(expect.stringMatching(/\.json$/));
+  });
+
+  it('reuses validated extraction progress when a retry has the same cap', async () => {
+    const f = await fixture();
+    const accession = '0001517137-26-000004';
+    const second = `1517137|Seed|SCHEDULE 13D|2026-11-13|edgar/data/1517137/${accession}.txt`;
+    f.routes.set(INDEX_Q4, index(initial13dRow, second));
+    f.routes.set(buildFilingIndexUrl(SEED, accession), 'Accepted</div><div class="info">2026-11-13 16:31:00');
+    f.routes.set(buildFilingDocumentUrl(SEED, accession, 'primary_doc.xml'), schedule13dXml.replace('320193', '320194'));
+    const modelInvoker = vi.fn(async ({ user }: { user: string }) => ({
+      parsedOutput: { catalysts: [{ catalystType: 'other_stated_plan', actionStance: 'proposing', summary: 'Stated plan.', paragraphIds: [/^\[([^\]]+)\] /m.exec(user)?.[1]] }] },
+      refusalReason: null,
+    }));
+    const runtime = { ...f.runtime, modelInvoker };
+    const args = [...f.args, '--extract', '--max-campaigns', '1'];
+    expect(await runRefresh(args, runtime)).toMatchObject({ status: 'failed', stage: 'extract', releaseId: null });
+    expect(modelInvoker).toHaveBeenCalledOnce();
+    expect(await readCurrentPointer(f.releases)).toBeNull();
+    expect(await runRefresh(args, runtime)).toMatchObject({ status: 'success' });
+    expect(modelInvoker).toHaveBeenCalledTimes(2);
+    expect(modelInvoker.mock.calls[0]![0].user).not.toBe(modelInvoker.mock.calls[1]![0].user);
+    expect(await readdir(join(f.dir, 'cache/extractions'))).toHaveLength(2);
   });
 
   it('reports contention without replacing the persisted completed attempt', async () => {
@@ -233,7 +406,7 @@ describe('incremental refresh', () => {
     expect(f.requested).toHaveLength(0);
     await rm(join(f.dir, 'raw/13d/phase1-campaigns.json'));
     f.routes.set(INDEX_Q4, '<html>unexpected sensitive response</html>');
-    expect(await f.run()).toMatchObject({ status: 'failed', stage: '13d', releaseId: null, error: 'SEC returned an invalid master index.' });
+    expect(await f.run()).toMatchObject({ status: 'failed', stage: '13d', releaseId: null, error: 'SEC returned an incomplete or invalid master index.' });
     expect(await readCurrentPointer(f.releases)).toBeNull();
   });
 

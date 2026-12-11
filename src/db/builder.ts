@@ -131,6 +131,8 @@ export interface BuildReleaseOptions {
   builtAt?: string;
   activeAiProfile?: string | null;
   fromManifestPath?: string;
+  /** Optional allowlist of data-root-relative paths and their expected SHA-256 for a fresh build. */
+  inputHashes?: ReadonlyMap<string, string>;
   onLockAcquired?: () => Promise<void> | void;
   onBeforeCommit?: () => Promise<void> | void;
 }
@@ -178,6 +180,7 @@ export async function buildRelease(options: BuildReleaseOptions): Promise<Releas
   if (options.releaseId !== undefined && !isValidReleaseId(options.releaseId)) {
     throw new Error(`Invalid releaseId ${JSON.stringify(options.releaseId)}: use letters, digits, '.', '_' or '-'`);
   }
+  if (options.fromManifestPath && options.inputHashes) throw new Error('Cannot combine manifest replay and input hashes');
   const builtAt = options.builtAt ?? new Date().toISOString();
 
   const lock = await acquireBuildLock(releasesDir);
@@ -186,7 +189,7 @@ export async function buildRelease(options: BuildReleaseOptions): Promise<Releas
 
     const selection = options.fromManifestPath
       ? await verifyManifestSelection(dataDir, options.fromManifestPath)
-      : await scanInputs(dataDir, options.activeAiProfile ?? null);
+      : await scanInputs(dataDir, options.activeAiProfile ?? null, options.inputHashes);
     const campaigns = deriveCampaigns(selection);
     const form4 = buildForm4Clusters(mergeForm4Filings(selection));
     const companyTickers = mergeCompanyTickers(selection.inputs, selection.contents);
@@ -361,16 +364,22 @@ function isCampaignSidecarPath(path: string): boolean {
   return CAMPAIGN_SIDECAR_PATH_RE.test(path);
 }
 
-async function scanInputs(dataDir: string, activeAiProfile: string | null): Promise<InputSelection> {
+async function scanInputs(dataDir: string, activeAiProfile: string | null, inputHashes?: ReadonlyMap<string, string>): Promise<InputSelection> {
   const candidates: Array<{ path: string; kind: ManifestInputKind }> = [];
   for (const root of INPUT_ROOTS) {
     for (const path of await listFiles(join(dataDir, ...root.dir.split('/')), root.dir)) {
+      if (inputHashes && !inputHashes.has(path)) continue;
       candidates.push({ path, kind: root.kind });
     }
   }
+  if (inputHashes && candidates.length !== inputHashes.size) throw new Error('A selected build input is missing');
   candidates.sort((a, b) => comparePaths(a.path, b.path));
 
   const scanned = new Map<string, ManifestInput>();
+  const addInput = (candidate: Pick<ManifestInput, 'path' | 'kind'>, sha256: string, bytes: number) => {
+    if (inputHashes && inputHashes.get(candidate.path) !== sha256) throw new Error('A selected build input changed');
+    scanned.set(candidate.path, { ...candidate, sha256, bytes });
+  };
   const contents = new Map<string, Buffer>();
   const extractionCandidates: Array<{ path: string; kind: ManifestInputKind }> = [];
   for (const candidate of candidates) {
@@ -386,10 +395,10 @@ async function scanInputs(dataDir: string, activeAiProfile: string | null): Prom
     ) {
       const data = await readFile(absPath);
       contents.set(candidate.path, data);
-      scanned.set(candidate.path, { ...candidate, sha256: sha256Buffer(data), bytes: data.length });
+      addInput(candidate, sha256Buffer(data), data.length);
     } else {
       const [sha256, info] = await Promise.all([sha256File(absPath), stat(absPath)]);
-      scanned.set(candidate.path, { ...candidate, sha256, bytes: info.size });
+      addInput(candidate, sha256, info.size);
     }
   }
 
@@ -409,7 +418,7 @@ async function scanInputs(dataDir: string, activeAiProfile: string | null): Prom
       const data = await readFile(join(dataDir, ...candidate.path.split('/')));
       if (!isCampaignSidecar && !sidecarMatchesProfile(candidate.path, data, activeAiProfile)) continue;
       contents.set(candidate.path, data);
-      scanned.set(candidate.path, { ...candidate, sha256: sha256Buffer(data), bytes: data.length });
+      addInput(candidate, sha256Buffer(data), data.length);
     }
   }
 

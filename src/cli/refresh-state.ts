@@ -12,7 +12,11 @@ const MIN_QUARTER = 2023 * 4;
 const ISO_DATE = z.iso.date();
 const QUARTER = z.string().regex(/^\d{4}-Q[1-4]$/);
 const ACCESSIONS = z.array(z.string().regex(/^\d{10}-\d{2}-\d{6}$/));
-const ArchiveSchema = z.object({ sha256: z.string().regex(/^[0-9a-f]{64}$/), checkedOn: ISO_DATE });
+const ArchiveSchema = z.object({
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  checkedOn: ISO_DATE,
+  bundlePath: z.string(),
+});
 const CheckpointSchema = z.object({
   version: z.literal(1),
   seedHash: z.string().regex(/^[0-9a-f]{64}$/),
@@ -71,7 +75,7 @@ export function dateWindow(
 export function archiveWindow(
   checkpoint: Checkpoint | null, today: string, from: string | undefined, maxQuarters: number,
 ): { first: string; through: string; due: number[] } {
-  const eligible = quarterNumber(new Date(shiftDay(today, -ARCHIVE_LAG_DAYS))) - 1;
+  const eligible = quarterNumber(new Date(shiftDay(today, 1 - ARCHIVE_LAG_DAYS))) - 1;
   const first = parseQuarter(checkpoint?.firstQuarter ?? from ?? quarterParts(Math.max(MIN_QUARTER, eligible - 1)).id);
   const through = checkpoint ? parseQuarter(checkpoint.throughQuarter) : first - 1;
   if (first < MIN_QUARTER || first > eligible || through > eligible || through < first - 1) {
