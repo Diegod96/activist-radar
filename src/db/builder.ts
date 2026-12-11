@@ -50,6 +50,7 @@ import { canonicalJson, sha256Buffer, sha256File } from '../shared/hash.ts';
 import { reconstructCampaignAndCacheKey, type ReconstructCampaignInput } from '../ingest/13d/state-machine.ts';
 import { CLUSTER_WINDOWS, buildForm4Clusters, type Form4ClusterBuild } from '../ingest/form4/clusters.ts';
 import { tryParsePinnedAiProfile } from '../shared/ai-profile.ts';
+import { parseForm13fBundle } from '../ingest/13f/bundle-codec.ts';
 import { managerQuarterKey, run13fPipeline, SecurityResolver, type Computed13fCohort, type Evaluate13fBundleOptions } from '../ingest/13f/index.ts';
 import { parseCompanyTickersJson, type CompanyTickerEntry } from '../ingest/13f/bulk-tsv-parser.ts';
 import { form4PriceTrades, harvestForm4PriceAnchors, type Form4PriceTrade } from '../ingest/13f/form4-price-anchors.ts';
@@ -663,7 +664,7 @@ export function mergeForm13fBundles(
     if (!isForm13fInput(input)) continue;
     const data = contents.get(input.path);
     if (!data) throw new Error(`Build input ${input.path} was not loaded`);
-    const bundle = parseJsonInput(input.path, data, Form13fBundleInputSchema);
+    const bundle = parseForm13fBundle(input.path, data);
     for (const filing of bundle.filings) filings.set(filing.accessionNumber, filing);
     for (const m of bundle.securityMappings ?? []) {
       mappings.set(canonicalJson([m.cusip ?? null, m.cusipHash ?? null, m.securityId, m.source, m.effectiveDate, m.issuerCik ?? null]), m);
