@@ -25,7 +25,7 @@ const RefreshResultSchema = z.object({
   completedAt: z.iso.datetime(),
   releaseId: RELEASE_ID.nullable(),
   error: z.string().nullable(),
-});
+}).refine((run) => run.status !== 'success' || (run.stage === 'complete' && run.error === null));
 
 // Report known operational stages, while keeping arbitrary text from the source record out of alerts.
 const REFRESH_STAGES = new Set(['config', 'lock', '13d', 'form4', '13f', 'extract', 'build', 'status', 'checkpoint']);
