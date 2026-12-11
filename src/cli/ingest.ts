@@ -64,6 +64,7 @@ import {
 import { parsePrimaryDoc13dXml } from '../ingest/13d/xml-parser.ts';
 import { enrichAcceptanceTimesFromSubmissions, parseForm13fZip } from '../ingest/13f/bulk-tsv-parser.ts';
 import { parseForm345Zip } from '../ingest/form4/bulk-tsv-parser.ts';
+import type { Form13fParseOptions } from '../ingest/13f/bulk-tsv-parser.ts';
 import { compareFilingChronology } from '../ingest/form4/reconciler.ts';
 import { parseForm4Xml } from '../ingest/form4/xml-parser.ts';
 import { disableLangSmithUnlessEnabled } from './env.ts';
@@ -296,6 +297,8 @@ export interface IngestForm4Options {
   limit?: number;
   /** Keep only index rows filed under these CIKs (issuer or reporting owner). */
   allowedCiks?: ReadonlySet<string>;
+  /** Inclusive filing dates, applied before the filing limit. */
+  filingDates?: { from: string; through: string };
   log?: (message: string) => void;
 }
 
@@ -327,6 +330,7 @@ export async function ingestForm4Filings(options: IngestForm4Options): Promise<I
   const byAccession = new Map<string, MasterIdxEntry>();
   for (const url of options.indexUrls) {
     for (const entry of await discoverForm4FromMasterIdx(options.fetcher, url, { allowedCiks: options.allowedCiks })) {
+      if (options.filingDates && (entry.dateFiled < options.filingDates.from || entry.dateFiled > options.filingDates.through)) continue;
       // master.idx lists a Form 4 under both the issuer and each reporting owner; keep one row.
       if (!byAccession.has(entry.accession)) byAccession.set(entry.accession, entry);
     }
@@ -430,6 +434,8 @@ export interface Ingest13fOptions {
   quarter: 1 | 2 | 3 | 4;
   /** `master.idx` URLs used to discover which seed managers filed 13Fs. */
   indexUrls: ReadonlyArray<string>;
+  /** Bound ingestion to complete filings by selected seed managers for an exact report period. */
+  sample?: Form13fParseOptions['sample'];
   log?: (message: string) => void;
 }
 
@@ -460,7 +466,9 @@ export async function ingest13fFilings(options: Ingest13fOptions): Promise<Inges
   log(`[ingest] ${discovered.size} seed 13F filing(s) discovered in master.idx`);
 
   const zipUrl = buildForm13fBulkZipUrl(options.year, options.quarter);
-  const filings = parseForm13fZip(await options.fetcher.fetchBuffer(zipUrl), { seedCiks });
+  const filings = parseForm13fZip(await options.fetcher.fetchBuffer(zipUrl), {
+    seedCiks, includeNonSeed: options.sample === undefined, sample: options.sample,
+  });
   log(`[ingest] ${filings.length} 13F filing(s) parsed from ${zipUrl}`);
 
   const managerCiks = new Set<string>([...discovered.values()].map((e) => e.cik).filter((cik) => seedCiks.has(cik)));

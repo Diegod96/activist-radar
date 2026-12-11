@@ -3,13 +3,13 @@ import { tmpdir } from 'node:os';
 import { join, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { buildRelease, isCampaign13dInput, isForm13fInput, isForm4Input, releasesDirFor } from '../db/builder.ts';
+import { buildRelease, isCampaign13dInput, isCompanyTickersInput, isForm13fInput, isForm4Input, releasesDirFor } from '../db/builder.ts';
 import { SnapshotManager } from '../db/snapshot-manager.ts';
 import { prevQuarter } from '../ingest/13f/portfolio.ts';
 import { buildQuarterlyMasterIdxUrl, normalizeCik } from '../sec/edgar-index.ts';
 import { MissingUserAgentError, SecFetcher } from '../sec/fetcher.ts';
 import { createApp } from '../server/app.ts';
-import { SeedActivistsConfigSchema, type ReleaseManifest, type SeedActivistsConfig } from '../shared/contracts.ts';
+import { Form13fBundleInputSchema, SeedActivistsConfigSchema, type ReleaseManifest, type SeedActivistsConfig } from '../shared/contracts.ts';
 import {
   DEFAULT_INGEST_LIMIT,
   DEFAULT_SEED_FILE,
@@ -20,14 +20,21 @@ import {
   type Ingest13dResult,
 } from './ingest.ts';
 import { releaseApi, verifyCampaign, verifyCluster, verifyOverlap, verifyPivot } from './verify-sec-api.ts';
+import { collectForm4Coverage, reportEnd } from './verify-sec-coverage.ts';
 
 const MAX_FILING_LIMIT = 75;
 const MAX_REQUESTS = 400;
+const MAX_RESPONSE_BYTES = 128 * 1024 * 1024;
+const MAX_EXPANDED_ARCHIVE_BYTES = 450 * 1024 * 1024;
+const MAX_ARCHIVE_FILINGS = 16;
+const MAX_ARCHIVE_HOLDINGS = 20_000;
+const MAX_EXTRA_PRICE_ISSUERS = 7;
 const REQUEST_TIMEOUT_MS = 180_000;
 const SEC_HOSTS = new Set(['www.sec.gov', 'data.sec.gov', 'sec.gov']);
 const USAGE = `Usage: pnpm exec tsx --env-file-if-exists=.env src/cli/verify-sec.ts --live
   --issuer-cik <CIK> --13d-quarter <YYYY-QN> [--13d-quarter <next YYYY-QN>]
   --form4-quarter <YYYY-QN> --13f-archive-quarter <latest YYYY-QN>
+  --13f-manager-cik <CIK> --13f-manager-cik <CIK> [--price-issuer-cik <CIK>]...
   [--13d-seed-cik <CIK>] [--limit <1-${MAX_FILING_LIMIT}>]
 
 Uses two consecutive 13F archives ending in the supplied archive quarter.
@@ -49,6 +56,8 @@ export function validationScope(args: string[], today = new Date()) {
       '13d-quarter': { type: 'string', multiple: true },
       'form4-quarter': { type: 'string' },
       '13f-archive-quarter': { type: 'string' },
+      '13f-manager-cik': { type: 'string', multiple: true },
+      'price-issuer-cik': { type: 'string', multiple: true },
       '13d-seed-cik': { type: 'string' },
       limit: { type: 'string' },
     },
@@ -56,6 +65,13 @@ export function validationScope(args: string[], today = new Date()) {
   if (values.help) return null;
   if (!values.live) throw new Error('Pass --live to opt in to SEC downloads.');
   const issuer = readCik(values['issuer-cik'], '--issuer-cik');
+  const managerCiks = [...new Set((values['13f-manager-cik'] ?? []).map((value) => readCik(value, '--13f-manager-cik')))];
+  if (values['13f-manager-cik']?.length !== 2 || managerCiks.length !== 2) {
+    throw new Error('Supply two distinct --13f-manager-cik values from the configured seed cohort.');
+  }
+  const extraIssuers = values['price-issuer-cik'] ?? [];
+  if (extraIssuers.length > MAX_EXTRA_PRICE_ISSUERS) throw new Error(`Use at most ${MAX_EXTRA_PRICE_ISSUERS} --price-issuer-cik values.`);
+  const priceIssuers = [...new Set([issuer, ...extraIssuers.map((value) => readCik(value, '--price-issuer-cik'))])];
   const seedCik = values['13d-seed-cik'] === undefined ? undefined : readCik(values['13d-seed-cik'], '--13d-seed-cik');
   const currentQuarter = `${today.getUTCFullYear()}Q${Math.floor(today.getUTCMonth() / 3) + 1}`;
   const completedQuarter = (input: string | undefined, flag: string, earliest: string) => {
@@ -81,7 +97,7 @@ export function validationScope(args: string[], today = new Date()) {
     throw new Error(`--limit must be an integer from 1 to ${MAX_FILING_LIMIT}.`);
   }
   return {
-    issuer, seedCik, campaignQuarters, clusterQuarter, limit,
+    issuer, seedCik, managerCiks, priceIssuers, campaignQuarters, clusterQuarter, limit,
     archives: [priorArchive, latestArchive] as const,
     reportQuarters: [prevQuarter(priorArchive), priorArchive] as const,
   };
@@ -96,12 +112,30 @@ function quarterIndex(label: string): string {
   return buildQuarterlyMasterIdxUrl(year, quarter);
 }
 
+export async function limitSecResponse(response: Response, maxBytes: number): Promise<Response> {
+  if (!response.ok || !response.body) return response;
+  const error = () => new Error(`SEC response exceeds the ${maxBytes} byte download limit.`);
+  if (Number(response.headers.get('content-length')) > maxBytes) {
+    await response.body.cancel();
+    throw error();
+  }
+  let bytes = 0;
+  const body = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      bytes += chunk.byteLength;
+      if (bytes > maxBytes) throw error();
+      controller.enqueue(chunk);
+    },
+  }));
+  return new Response(body, { status: response.status, headers: response.headers });
+}
+
 function boundedSecClient() {
   let requests = 0;
   const deadline = AbortSignal.timeout(15 * 60_000);
   const fetcher = SecFetcher.fromEnv(process.env, {
     maxRetries: 0,
-    fetchImpl: (input, init) => {
+    fetchImpl: async (input, init) => {
       // SecFetcher calls this transport on every request start, including redirects.
       const url = new URL(String(input));
       if (url.protocol !== 'https:' || !SEC_HOSTS.has(url.hostname) || url.port || url.username || url.password) {
@@ -112,7 +146,7 @@ function boundedSecClient() {
       requests++;
       const signals = [deadline, AbortSignal.timeout(REQUEST_TIMEOUT_MS)];
       if (init?.signal) signals.push(init.signal);
-      return fetch(input, { ...init, signal: AbortSignal.any(signals) });
+      return limitSecResponse(await fetch(input, { ...init, signal: AbortSignal.any(signals) }), MAX_RESPONSE_BYTES);
     },
   });
   return { fetcher, requestCount: () => requests };
@@ -134,7 +168,7 @@ export function requireFilingSample(
 export function requireLiveInputs(
   dataDir: string,
   manifest: ReleaseManifest,
-  outputs: { campaigns: readonly string[]; form4: string; archives: readonly [string, string] },
+  outputs: { campaigns: readonly string[]; form4: readonly string[]; archives: readonly [string, string]; tickers: readonly string[] },
 ): void {
   if ('sourceMode' in manifest && manifest.sourceMode !== 'edgar_release') {
     throw new Error('The built release did not declare EDGAR provenance.');
@@ -146,8 +180,9 @@ export function requireLiveInputs(
     }
   };
   requireOutputs('Schedule 13D', outputs.campaigns, isCampaign13dInput);
-  requireOutputs('Form 4', [outputs.form4], isForm4Input);
+  requireOutputs('Form 4', outputs.form4, isForm4Input);
   requireOutputs('Form 13F', outputs.archives, isForm13fInput);
+  requireOutputs('SEC company ticker', outputs.tickers, isCompanyTickersInput);
   if (manifest.stats.filingCount === 0) throw new Error('The release manifest has zero filings.');
 }
 
@@ -190,26 +225,45 @@ async function run(scope: ValidationScope, seeds: SeedActivistsConfig, client: R
       return { path: result.bundle.path, detail };
     });
 
-    async function ingestArchive(label: string) {
+    const periods = scope.reportQuarters.map(reportEnd);
+    const priorPrices = await check(`Form 4 price and issuer coverage ${periods[0]}`, () =>
+      collectForm4Coverage(fetcher, dataDir, periods[0]!, scope.priceIssuers));
+    const latestPrices = await check(`Form 4 price and issuer coverage ${periods[1]}`, () =>
+      collectForm4Coverage(fetcher, dataDir, periods[1]!, scope.priceIssuers));
+
+    const selectedManagers = { ...seeds, activists: seeds.activists.filter((row) => scope.managerCiks.includes(row.cik)) };
+    async function ingestArchive(label: string, period: string) {
       return check(`13F ingest ${label}`, async () => {
         const result = await ingest13fFilings({
-          fetcher, dataDir, seedConfig: seeds, ...archiveQuarter(label), indexUrls: [quarterIndex(label)],
+          fetcher, dataDir, seedConfig: selectedManagers, ...archiveQuarter(label), indexUrls: [quarterIndex(label)],
+          sample: { reportPeriod: period, maxFilings: MAX_ARCHIVE_FILINGS, maxHoldings: MAX_ARCHIVE_HOLDINGS,
+            maxUncompressedBytes: MAX_EXPANDED_ARCHIVE_BYTES },
         });
         const counts = `${result.filingCount} filings, ${result.seedFilingCount} seed filings, ${result.discoveredSeedFilings} seed index hits.`;
         if (result.failures.length > 0) {
           const examples = result.failures.slice(0, 3).map((failure) => `${failure.cik} ${failure.message}`).join(' | ');
           throw new Error(`${counts} ${result.failures.length} submissions download(s) failed. ${examples}`);
         }
-        if (result.filingCount === 0 || result.seedFilingCount < 2 || result.discoveredSeedFilings === 0) {
-          throw new Error(`${counts} Check archive availability and choose a quarter with cohort coverage.`);
+        const bundle = Form13fBundleInputSchema.parse(JSON.parse(await readFile(result.path, 'utf8')));
+        const managers = new Set(bundle.filings.map((filing) => filing.managerCik));
+        if (managers.size !== 2 || !scope.managerCiks.every((cik) => managers.has(cik))
+          || bundle.filings.some((filing) => filing.isSeedCohort !== true || filing.periodOfReport !== period)) {
+          throw new Error(`${counts} Expected only the two selected managers with complete filings for ${period}.`);
         }
-        return { path: result.path, detail: counts };
+        if (bundle.securityMappings?.length || bundle.form4PriceAnchors?.length) {
+          throw new Error('The 13F archive bundle unexpectedly supplied mappings or price anchors.');
+        }
+        return { path: result.path, companyTickers: result.companyTickersSnapshot, detail: counts };
       });
     }
-    const prior = await ingestArchive(scope.archives[0]);
-    const latest = await ingestArchive(scope.archives[1]);
-    if (!campaign || !cluster || !prior || !latest) {
-      console.error('[verify-sec] Snapshot and API verification require all four ingestion checks to pass.');
+    if (!campaign || !cluster || !priorPrices || !latestPrices) {
+      console.error('[verify-sec] 13F downloads skipped because Form 4 coverage or another prerequisite failed.');
+      return false;
+    }
+    const prior = await ingestArchive(scope.archives[0], periods[0]!);
+    const latest = await ingestArchive(scope.archives[1], periods[1]!);
+    if (!prior || !latest) {
+      console.error('[verify-sec] Snapshot and API verification require both 13F ingestion checks to pass.');
       return false;
     }
 
@@ -219,7 +273,9 @@ async function run(scope: ValidationScope, seeds: SeedActivistsConfig, client: R
       const options = { dataDir, activeAiProfile: null, sourceMode: 'edgar_release' as const };
       const manifest = await buildRelease(options);
       requireLiveInputs(dataDir, manifest, {
-        campaigns: campaign.paths, form4: cluster.path, archives: [prior.path, latest.path],
+        campaigns: campaign.paths,
+        form4: [cluster.path, ...priorPrices.paths, ...latestPrices.paths],
+        archives: [prior.path, latest.path], tickers: [prior.companyTickers, latest.companyTickers],
       });
       return { manifest, detail: `${manifest.releaseId}, ${manifest.stats.filingCount} filings.` };
     });
@@ -231,7 +287,8 @@ async function run(scope: ValidationScope, seeds: SeedActivistsConfig, client: R
       const api = releaseApi(createApp(manager), snapshot.manifest.releaseId, snapshot.manifest.builtAt);
       const amendment = await check('13D amendment and exhibit API', () => verifyCampaign(api, scope.issuer));
       const purchases = await check('Form 4 cluster API', () => verifyCluster(api, scope.issuer));
-      const overlap = await check('two-quarter 13F overlap API', () => verifyOverlap(api, scope.issuer, scope.reportQuarters));
+      const overlap = await check('two-quarter 13F overlap API', () =>
+        verifyOverlap(api, scope.issuer, scope.reportQuarters, [priorPrices.candidates, latestPrices.candidates]));
       if (!amendment || !purchases || !overlap) {
         console.error('[verify-sec] Issuer pivot verification requires API evidence from all three pillars.');
         return false;
@@ -259,11 +316,15 @@ async function main(): Promise<number> {
     if (scope.seedCik && !seeds.activists.some((row) => row.cik === scope.seedCik)) {
       throw new Error(`--13d-seed-cik ${scope.seedCik} is absent from ${DEFAULT_SEED_FILE}.`);
     }
+    if (!scope.managerCiks.every((cik) => seeds.activists.some((row) => row.cik === cik))) {
+      throw new Error(`Both --13f-manager-cik values must be in ${DEFAULT_SEED_FILE}.`);
+    }
 
     console.log(
       `[verify-sec] Issuer ${scope.issuer} | 13D ${scope.campaignQuarters.join(', ')} (${scope.seedCik ?? 'seed cohort'})`
       + ` | Form 4 ${scope.clusterQuarter} | 13F archives ${scope.archives.join(', ')}, reports ${scope.reportQuarters.join(', ')}`,
     );
+    console.log(`[verify-sec] 13F managers ${scope.managerCiks.join(', ')} | Form 4 price issuers ${scope.priceIssuers.join(', ')}`);
     const passed = await run(scope, seeds, client);
     console.log(`[verify-sec] ${passed ? 'LIVE PASS' : 'LIVE FAIL'} | ${client.requestCount()} SEC request(s).`);
     return passed ? 0 : 1;

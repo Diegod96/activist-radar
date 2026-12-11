@@ -166,5 +166,19 @@ describe('ingest13fFilings (online through SecFetcher)', () => {
       [SEED, '2026-11-14T21:05:44.000Z', 'acceptance_datetime'],
       ['0001900099', '2026-11-13T23:59:59.000Z', 'filing_date'],
     ]);
+
+    const sampled = await ingest13fFilings({
+      fetcher,
+      dataDir: dir,
+      seedConfig: { schemaVersion: '1', updatedAt: '2026-12-06', activists: [{ cik: SEED, name: 'Elliott' }] },
+      year: 2026,
+      quarter: 4,
+      indexUrls: [idxUrl],
+      sample: { reportPeriod: '2026-09-30', maxFilings: 1, maxHoldings: 1, maxUncompressedBytes: 4096 },
+    });
+    const sampledBundle = Form13fBundleInputSchema.parse(JSON.parse(await readFile(sampled.path, 'utf8')));
+    expect(sampledBundle.filings).toEqual([bundle.filings[0]]);
+    expect(sampledBundle.securityMappings).toBeUndefined();
+    expect(sampledBundle.form4PriceAnchors).toBeUndefined();
   });
 });
