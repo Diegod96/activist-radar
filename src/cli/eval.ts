@@ -16,6 +16,13 @@ import {
   type PinnedAiProfile,
 } from '../ai/config.ts';
 import { gradeEvalCase, loadEvalDataset, type EvalCase, type EvalCaseGrade } from '../ai/evaluation.ts';
+import {
+  InvalidProviderEnvelopeError,
+  ProviderDestinationError,
+  incompatibleRoutingKeys,
+  requireDirectProviderDestination,
+  verifyProviderEnvelope,
+} from '../ai/evaluation-transport.ts';
 import { MAX_EXTRACTION_ATTEMPTS, TRANSIENT_RETRY_MAX_ATTEMPTS, runCampaignExtraction } from '../ai/graph.ts';
 import { createLangChainExtractor, extractHttpStatus, isTransientHttpError, type ExtractionModelInvoker } from '../ai/providers.ts';
 import { MAX_PARAGRAPH_IDS_PER_CATALYST, buildExtractionMessages } from '../ai/schemas.ts';
@@ -66,7 +73,8 @@ interface EvalPlan {
     missingEnv: string | null;
   }>;
   cases: Array<{ caseId: string; promptChars: number; skipReason: SkipReason | null }>;
-  blockers: Array<'missing_provider_keys' | 'missing_langsmith_key' | 'request_budget_exceeded' | 'no_eligible_cases'>;
+  incompatibleRoutingEnv: string[];
+  blockers: Array<'missing_provider_keys' | 'missing_langsmith_key' | 'request_budget_exceeded' | 'no_eligible_cases' | 'incompatible_provider_routing'>;
 }
 
 type CaseOutcome = {
@@ -75,7 +83,7 @@ type CaseOutcome = {
 } & (
   | { status: 'pass' | 'model_failure'; extractionStatus: 'citations_valid' | 'withheld_extraction_failed'; attempt: number; grade: EvalCaseGrade }
   | { status: 'skipped'; reason: SkipReason }
-  | { status: 'execution_error'; error: 'provider_http' | 'provider_timeout' | 'provider_transport' | 'request_limit' | 'evaluation_error'; httpStatus: number | null; transient: boolean }
+  | { status: 'execution_error'; error: 'provider_http' | 'provider_timeout' | 'provider_transport' | 'provider_destination' | 'request_limit' | 'evaluation_error'; httpStatus: number | null; transient: boolean }
 );
 
 interface ProfileOutcome {
@@ -178,11 +186,13 @@ async function prepareEval(options: RunEvalOptions, env: NodeJS.ProcessEnv, star
   const eligibleCaseCount = cases.filter(({ skipReason }) => skipReason === null).length;
   const maxProviderRequests = eligibleCaseCount * profiles.length * MAX_REQUESTS_PER_CASE;
   const uploadLangSmith = options.uploadLangSmith ?? false;
+  const incompatibleRoutingEnv = incompatibleRoutingKeys(profiles.map(({ provider }) => provider), env);
   const blockers: EvalPlan['blockers'] = [];
   if (planProfiles.some(({ missingEnv }) => missingEnv !== null)) blockers.push('missing_provider_keys');
   if (uploadLangSmith && !env.LANGSMITH_API_KEY?.trim()) blockers.push('missing_langsmith_key');
   if (maxProviderRequests > requestBudget) blockers.push('request_budget_exceeded');
   if (eligibleCaseCount === 0) blockers.push('no_eligible_cases');
+  if (incompatibleRoutingEnv.length > 0) blockers.push('incompatible_provider_routing');
 
   const plan: EvalPlan = {
     schemaVersion: 1,
@@ -202,6 +212,7 @@ async function prepareEval(options: RunEvalOptions, env: NodeJS.ProcessEnv, star
     },
     profiles: planProfiles,
     cases: cases.map(({ caseId, promptChars, skipReason }) => ({ caseId, promptChars, skipReason })),
+    incompatibleRoutingEnv,
     blockers,
   };
   return { plan, cases };
@@ -220,21 +231,26 @@ async function evaluateCase(
   let requestLimitReached = false;
   let fetchFailed = false;
   let deadline: AbortSignal | undefined;
+  let boundaryError: ProviderDestinationError | InvalidProviderEnvelopeError | undefined;
   const boundedFetch: typeof globalThis.fetch = async (input, init) => {
     if (providerRequests >= MAX_REQUESTS_PER_CASE) {
       requestLimitReached = true;
       throw new Error('Provider request limit reached');
     }
-    const request = new Request(input, init);
-    deadline = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
-    fetchFailed = false;
-    providerRequests += 1;
     try {
-      return await (options.fetch ?? globalThis.fetch)(request, {
+      requireDirectProviderDestination(profile.provider, input);
+      const request = new Request(input, init);
+      deadline = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+      fetchFailed = false;
+      providerRequests += 1;
+      const response = await (options.fetch ?? globalThis.fetch)(request, {
         signal: AbortSignal.any([request.signal, deadline]),
         redirect: 'error',
       });
+      await verifyProviderEnvelope(profile.provider, response);
+      return response;
     } catch (error) {
+      if (error instanceof ProviderDestinationError || error instanceof InvalidProviderEnvelopeError) boundaryError = error;
       fetchFailed = true;
       throw error;
     }
@@ -242,13 +258,23 @@ async function evaluateCase(
   try {
     const extract = options.modelInvokerFactory?.(profile) ??
       createLangChainExtractor(profile, { apiKey, fetch: boundedFetch, maxOutputTokens: MAX_OUTPUT_TOKENS, quiet: true });
-    const modelInvoker: ExtractionModelInvoker = (args) => {
+    const modelInvoker: ExtractionModelInvoker = async (args) => {
       if (args.system.length + args.user.length > MAX_EXTRACTION_PROMPT_CHARS) {
-        return Promise.resolve({ parsedOutput: null, refusalReason: 'Targeted retry exceeded the prompt limit' });
+        return { parsedOutput: null, refusalReason: 'Targeted retry exceeded the prompt limit' };
       }
-      return extract(args);
+      boundaryError = undefined;
+      // Preserve the boundary error when an SDK wraps it or treats it as model output.
+      const result = await extract(args).catch((error: unknown) => { throw boundaryError ?? error; });
+      if (boundaryError) throw boundaryError;
+      return result;
     };
-    const run = await runCampaignExtraction(entry.campaign, { profile, modelInvoker, useCache: false, retryJitter: false });
+    const run = await runCampaignExtraction(entry.campaign, {
+      profile,
+      modelInvoker,
+      useCache: false,
+      retryJitter: false,
+      retryLogWarning: false,
+    });
     const extractionStatus = run.outcomeStatus;
     if (extractionStatus !== 'citations_valid' && extractionStatus !== 'withheld_extraction_failed') {
       throw new Error('Unexpected extraction status');
@@ -265,7 +291,8 @@ async function evaluateCase(
   } catch (error) {
     const httpStatus = extractHttpStatus(error);
     const transient = isTransientHttpError(error);
-    const kind = requestLimitReached ? 'request_limit' : httpStatus !== null ? 'provider_http' :
+    const kind = error instanceof ProviderDestinationError ? 'provider_destination' :
+      requestLimitReached ? 'request_limit' : httpStatus !== null ? 'provider_http' :
       deadline?.aborted ? 'provider_timeout' : fetchFailed || transient ? 'provider_transport' : 'evaluation_error';
     return { caseId, providerRequests, status: 'execution_error', error: kind, httpStatus, transient };
   }

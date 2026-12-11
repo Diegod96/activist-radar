@@ -121,6 +121,7 @@ export interface CreateExtractionGraphOptions {
   retryInitialIntervalMs?: number;
   retryBackoffFactor?: number;
   retryJitter?: boolean;
+  retryLogWarning?: boolean;
   /** Clock for `extractedAt` (tests). */
   now?: () => Date;
 }
@@ -355,6 +356,7 @@ export function createExtractionGraph(options: CreateExtractionGraphOptions) {
         initialInterval: options.retryInitialIntervalMs ?? 500,
         backoffFactor: options.retryBackoffFactor ?? 2,
         jitter: options.retryJitter ?? true,
+        logWarning: options.retryLogWarning,
       },
     })
     .addNode(NODE_VERIFY_EXTRACTION, verifyExtraction)

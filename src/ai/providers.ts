@@ -32,6 +32,7 @@ const TRANSIENT_ERROR_IDS: ReadonlySet<string> = new Set([
   'APIConnectionTimeoutError',
   'RateLimitError',
   'InternalServerError',
+  'InvalidProviderEnvelopeError',
 ]);
 /** Errors that are never worth retrying even if they carry a transient-looking name or code. */
 const PERMANENT_ERROR_NAMES: ReadonlySet<string> = new Set([
