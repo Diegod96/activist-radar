@@ -1,6 +1,6 @@
 import { DuckDBInstance } from '@duckdb/node-api';
 import { spawnSync } from 'node:child_process';
-import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,6 +18,8 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 
 const CLI = fileURLToPath(new URL('../../src/cli/refresh-operations.ts', import.meta.url));
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
+const CLI_TIMEOUT_MS = 15_000;
+const CLI_TEST_TIMEOUT_MS = CLI_TIMEOUT_MS + 5_000;
 const PRIOR = 'prior-release';
 const CURRENT = 'current-release';
 const PRIOR_BUILT_AT = '2026-01-01T00:00:00.000Z';
@@ -57,12 +59,27 @@ function rollback() {
   return rollbackSnapshot({ dataDir, expectedCurrent: CURRENT, targetReleaseId: PRIOR });
 }
 
+async function mutateDatabase(releaseId: string, sql: string) {
+  const instance = await DuckDBInstance.create(join(releasesDir, releaseId, RELEASE_DB_FILE));
+  try {
+    const conn = await instance.connect();
+    try {
+      await conn.run(sql);
+      await conn.run('CHECKPOINT');
+    } finally {
+      conn.closeSync();
+    }
+  } finally {
+    instance.closeSync();
+  }
+}
+
 function runCli(...args: string[]) {
   const result = spawnSync(process.execPath, ['--import', 'tsx', CLI, ...args], {
     cwd: REPO_ROOT,
     env: { PATH: process.env.PATH, ACTIVIST_DATA_DIR: dataDir },
     encoding: 'utf8',
-    timeout: 15_000,
+    timeout: CLI_TIMEOUT_MS,
   });
   if (result.error) throw result.error;
   expect(result.stderr).toBe('');
@@ -77,7 +94,7 @@ describe('refresh operations check', () => {
     expect(code).toBe(1);
     expect(output).toMatchObject({ status: 'missing', stage: 'record', releaseId: null, completedAt: null });
     await expect(lstat(recordPath)).rejects.toMatchObject({ code: 'ENOENT' });
-  });
+  }, CLI_TEST_TIMEOUT_MS);
 
   it('uses refresh completion for freshness, including no-change runs against an older snapshot', async () => {
     await buildRelease({ dataDir, releaseId: CURRENT, builtAt: CURRENT_BUILT_AT });
@@ -90,7 +107,7 @@ describe('refresh operations check', () => {
     });
     await record({ ...SUCCESS, completedAt: new Date().toISOString() });
     expect(runCli('check', '--data-dir', dataDir)).toMatchObject({ code: 0, output: { status: 'healthy', releaseId: CURRENT } });
-  });
+  }, CLI_TEST_TIMEOUT_MS);
 
   it('preserves the safe stage and suppresses underlying failure text', async () => {
     await record({ ...SUCCESS, status: 'failed', stage: 'form4', error: 'provider payload with a private URL' });
@@ -101,7 +118,7 @@ describe('refresh operations check', () => {
 
     await record({ ...SUCCESS, status: 'failed', stage: 'sensitive text', error: null });
     expect(await checkRefresh({ dataDir, now: NOW })).toMatchObject({ status: 'failed', stage: 'refresh' });
-  });
+  }, CLI_TEST_TIMEOUT_MS);
 
   it('alerts when a recorded success names a different release from the active one', async () => {
     await publishPair();
@@ -119,12 +136,44 @@ describe('refresh operations check', () => {
     expect(await checkRefresh({ dataDir, now: NOW })).toMatchObject({ status: 'invalid', stage: 'publication' });
   });
 
-  it('alerts when a successful run points to a damaged release', async () => {
+  it.each(['', 'nonempty garbage'])('alerts when a successful run points to invalid DuckDB contents %j', async (contents) => {
     await buildRelease({ dataDir, releaseId: CURRENT, builtAt: CURRENT_BUILT_AT });
     await record(SUCCESS);
-    await writeFile(join(releasesDir, CURRENT, RELEASE_DB_FILE), '');
+    await writeFile(join(releasesDir, CURRENT, RELEASE_DB_FILE), contents);
     expect(await checkRefresh({ dataDir, now: NOW })).toMatchObject({ status: 'invalid', stage: 'publication' });
   });
+
+  it('alerts if the active database is a valid DuckDB from another release', async () => {
+    await publishPair();
+    await record(SUCCESS);
+    await copyFile(join(releasesDir, PRIOR, RELEASE_DB_FILE), join(releasesDir, CURRENT, RELEASE_DB_FILE));
+    expect(await checkRefresh({ dataDir, now: NOW })).toMatchObject({ status: 'invalid', stage: 'publication' });
+  });
+
+  it('requires exactly one release_meta row even when one row matches the active release', async () => {
+    await buildRelease({ dataDir, releaseId: CURRENT, builtAt: CURRENT_BUILT_AT });
+    await record(SUCCESS);
+    await mutateDatabase(CURRENT, "INSERT INTO release_meta SELECT 'extra-release', built_at, schema_version, active_ai_profile FROM release_meta");
+    expect(await checkRefresh({ dataDir, now: NOW })).toMatchObject({ status: 'invalid', stage: 'publication' });
+  });
+
+  it('can verify the active database while the API holds it open and serves reads', async () => {
+    await buildRelease({ dataDir, releaseId: CURRENT, builtAt: CURRENT_BUILT_AT });
+    await record({ ...SUCCESS, completedAt: new Date().toISOString() });
+    const manager = new SnapshotManager({ releasesDir });
+    try {
+      await manager.start();
+      const app = createApp(manager);
+      const [response, result] = await Promise.all([app.request('/api/overview'), checkRefresh({ dataDir })]);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ releaseId: CURRENT });
+      expect(result).toMatchObject({ status: 'healthy', releaseId: CURRENT });
+      expect(runCli('check')).toMatchObject({ code: 0, output: { status: 'healthy', releaseId: CURRENT } });
+      expect((await app.request('/api/overview')).status).toBe(200);
+    } finally {
+      await manager.close();
+    }
+  }, CLI_TEST_TIMEOUT_MS);
 
   it.each([
     ['a future completion time', { ...SUCCESS, completedAt: '2099-01-01T00:00:00.000Z' }],
@@ -141,7 +190,7 @@ describe('refresh operations check', () => {
     await writeFile(recordPath, '{unclosed');
     expect(await checkRefresh({ dataDir, now: NOW })).toMatchObject({ status: 'invalid', stage: 'record' });
     expect(runCli('check', '--max-age-hours', '0')).toMatchObject({ code: 2, output: { status: 'invalid', stage: 'arguments' } });
-  });
+  }, CLI_TEST_TIMEOUT_MS);
 });
 
 describe('snapshot rollback', () => {
@@ -169,7 +218,7 @@ describe('snapshot rollback', () => {
     } finally {
       await manager.close();
     }
-  });
+  }, CLI_TEST_TIMEOUT_MS);
 
   it.each(['refresh', 'publication'])('refuses to roll back under the %s lock across processes', async (which) => {
     await publishPair();
@@ -184,7 +233,7 @@ describe('snapshot rollback', () => {
     }
     expect(await readFile(pointerPath)).toEqual(before);
     expect(await rollback()).toMatchObject({ status: 'rolled_back' });
-  });
+  }, CLI_TEST_TIMEOUT_MS);
 
   it('rejects an unrelated target, unexpected current ID and path traversal', async () => {
     await publishPair();
@@ -212,18 +261,7 @@ describe('snapshot rollback', () => {
       }
       if (problem === 'unreadable database') await writeFile(dbPath, 'corrupt database');
       if (problem === 'wrong database metadata') {
-        const instance = await DuckDBInstance.create(dbPath);
-        try {
-          const conn = await instance.connect();
-          try {
-            await conn.run("UPDATE release_meta SET release_id = 'wrong-id'");
-            await conn.run('CHECKPOINT');
-          } finally {
-            conn.closeSync();
-          }
-        } finally {
-          instance.closeSync();
-        }
+        await mutateDatabase(PRIOR, "UPDATE release_meta SET release_id = 'wrong-id'");
       }
       if (problem === 'write-ahead log') await writeFile(`${dbPath}.wal`, 'unexpected WAL');
       if (problem === 'symlinked directory') {
@@ -235,6 +273,19 @@ describe('snapshot rollback', () => {
       expect(await readFile(pointerPath)).toEqual(before);
     },
   );
+
+  it.each([
+    ['the overview headline column', 'ALTER TABLE overview_items DROP COLUMN headline'],
+    ['the 13D exhibit detail table', 'DROP TABLE campaign_exhibits_13d'],
+    ['the Form 4 cluster trade detail table', 'DROP TABLE form4_cluster_trades'],
+    ['the 13F filing detail table', 'DROP TABLE form13f_filings'],
+  ])('leaves the pointer unchanged if the prior snapshot lacks %s', async (_label, sql) => {
+    await publishPair();
+    const before = await readFile(pointerPath);
+    await mutateDatabase(PRIOR, sql);
+    expect(await rollback()).toMatchObject({ status: 'invalid', stage: 'verification' });
+    expect(await readFile(pointerPath)).toEqual(before);
+  });
 
   it('keeps the original pointer and removes the temporary write if atomic rename fails', async () => {
     await publishPair();

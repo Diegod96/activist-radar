@@ -1,4 +1,4 @@
-import { DuckDBInstance } from '@duckdb/node-api';
+import { DuckDBInstance, type DuckDBConnection } from '@duckdb/node-api';
 import { randomUUID } from 'node:crypto';
 import { lstat, open, readFile, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -29,6 +29,13 @@ const RefreshResultSchema = z.object({
 
 // Report known operational stages, while keeping arbitrary text from the source record out of alerts.
 const REFRESH_STAGES = new Set(['config', 'lock', '13d', 'form4', '13f', 'extract', 'build', 'status', 'checkpoint']);
+
+const SNAPSHOT_SCHEMA_FILES = [
+  '../../sql/00_staging/01_init.sql',
+  '../../sql/10_13d/01_campaigns.sql',
+  '../../sql/20_form4/01_clusters.sql',
+  '../../sql/30_13f/01_overlap.sql',
+];
 
 export interface OperationsResult {
   status: 'healthy' | 'missing' | 'stale' | 'failed' | 'invalid' | 'blocked' | 'rolled_back';
@@ -147,8 +154,7 @@ export async function checkRefresh({
       return operationsError('invalid', 'publication',
         `Active snapshot ${pointer.releaseId} differs from recorded release ${run.releaseId}. Check for an in-progress refresh, status write failure, manual build, or rollback.`, run);
     }
-    const { manifest } = await readSnapshot(releasesDir, pointer.releaseId);
-    if (manifest.builtAt !== pointer.builtAt) throw new Error('Snapshot timestamp differs from pointer');
+    await verifySnapshot(releasesDir, pointer.releaseId, { expectedBuiltAt: pointer.builtAt });
   } catch {
     return operationsError('invalid', 'publication', 'The current snapshot files or pointer are invalid. Inspect the release or recover a verified prior snapshot.', run);
   }
@@ -159,38 +165,82 @@ export async function checkRefresh({
   return { status: 'healthy', stage: 'complete', completedAt: run.completedAt, releaseId: run.releaseId, errorSummary: null };
 }
 
-async function verifyRollbackTarget(releasesDir: string, releaseId: string): Promise<string> {
-  const { manifest, dbPath } = await readSnapshot(releasesDir, releaseId);
-  const instance = await DuckDBInstance.create(dbPath, { access_mode: 'READ_ONLY' });
+async function inspectDatabase<T>(
+  instance: DuckDBInstance,
+  inspect: (conn: DuckDBConnection) => Promise<T>,
+): Promise<T> {
   try {
     const conn = await instance.connect();
     try {
-      const metadata = (await conn.runAndReadAll('SELECT * FROM release_meta LIMIT 2')).getRowObjectsJson();
-      const row = metadata[0];
-      if (!row || metadata.length !== 1 || row.release_id !== releaseId || row.built_at !== manifest.builtAt ||
-        row.schema_version !== manifest.schemaVersion || row.active_ai_profile !== manifest.activeAiProfile) {
-        throw new Error('Database metadata does not match the release manifest');
-      }
-      const [stats] = (await conn.runAndReadAll(`SELECT
-        CAST(COUNT(DISTINCT issuer_cik) AS INTEGER) AS watchlist_count,
-        CAST(COUNT(*) FILTER (WHERE status = 'withheld') AS INTEGER) AS withheld_count,
-        CAST(COUNT(*) AS INTEGER) AS filing_count
-        FROM overview_items`)).getRowObjectsJson();
-      if (!stats || stats.watchlist_count !== manifest.stats.watchlistCount || stats.withheld_count !== manifest.stats.withheldCount ||
-        stats.filing_count !== manifest.stats.filingCount) {
-        throw new Error('Database counts do not match the release manifest');
-      }
-      await conn.run(`SELECT
-        (SELECT campaign_key FROM campaigns_13d LIMIT 1),
-        (SELECT cluster_id FROM form4_clusters LIMIT 1),
-        (SELECT manager_cik FROM form13f_managers LIMIT 1),
-        (SELECT edge_id FROM form13f_overlap_edges LIMIT 1)`);
+      return await inspect(conn);
     } finally {
       conn.closeSync();
     }
   } finally {
     instance.closeSync();
   }
+}
+
+async function tableColumns(conn: DuckDBConnection): Promise<string[]> {
+  const columns = await conn.runAndReadAll(`
+    SELECT table_name, column_name, data_type
+    FROM information_schema.columns
+    JOIN information_schema.tables USING (table_catalog, table_schema, table_name)
+    WHERE table_catalog = current_database() AND table_schema = 'main' AND table_type = 'BASE TABLE'`);
+  return columns.getRowObjectsJson().map(({ table_name, column_name, data_type }) =>
+    JSON.stringify([table_name, column_name, data_type]),
+  );
+}
+
+async function verifyReaderSchema(conn: DuckDBConnection): Promise<void> {
+  // Use the publisher's DDL so empty snapshots and detail tables get the same checks as populated ones.
+  const ddl = await Promise.all(SNAPSHOT_SCHEMA_FILES.map((path) => readFile(new URL(path, import.meta.url), 'utf8')));
+  const expected = await inspectDatabase(await DuckDBInstance.create(':memory:'), async (schema) => {
+    for (const sql of ddl) await schema.run(sql);
+    return tableColumns(schema);
+  });
+  const actual = new Set(await tableColumns(conn));
+  if (expected.length === 0 || expected.some((column) => !actual.has(column))) {
+    throw new Error('Database is missing required tables or columns or has incompatible column types');
+  }
+}
+
+async function verifySnapshot(
+  releasesDir: string,
+  releaseId: string,
+  { expectedBuiltAt, verifyContents }: { expectedBuiltAt?: string; verifyContents?: boolean },
+): Promise<string> {
+  const { manifest, dbPath } = await readSnapshot(releasesDir, releaseId);
+  if (expectedBuiltAt !== undefined && manifest.builtAt !== expectedBuiltAt) {
+    throw new Error('Snapshot timestamp differs from pointer');
+  }
+  const instance = await DuckDBInstance.create(dbPath, { access_mode: 'READ_ONLY' });
+  await inspectDatabase(instance, async (conn) => {
+    const metadata = (await conn.runAndReadAll(`
+      SELECT release_id, built_at, schema_version, active_ai_profile FROM release_meta LIMIT 2`)).getRowObjectsJson();
+    const row = metadata[0];
+    if (!row || metadata.length !== 1 || row.release_id !== manifest.releaseId || row.built_at !== manifest.builtAt ||
+      row.schema_version !== manifest.schemaVersion || row.active_ai_profile !== manifest.activeAiProfile) {
+      throw new Error('Database metadata does not match the release manifest');
+    }
+    if (!verifyContents) return;
+
+    await verifyReaderSchema(conn);
+    const [stats] = (await conn.runAndReadAll(`SELECT
+      CAST(COUNT(DISTINCT issuer_cik) AS INTEGER) AS watchlist_count,
+      CAST(COUNT(*) FILTER (WHERE status = 'withheld') AS INTEGER) AS withheld_count,
+      CAST(COUNT(*) AS INTEGER) AS filing_count
+      FROM overview_items`)).getRowObjectsJson();
+    if (!stats || stats.watchlist_count !== manifest.stats.watchlistCount || stats.withheld_count !== manifest.stats.withheldCount ||
+      stats.filing_count !== manifest.stats.filingCount) {
+      throw new Error('Database counts do not match the release manifest');
+    }
+    await conn.run(`SELECT
+      (SELECT campaign_key FROM campaigns_13d LIMIT 1),
+      (SELECT cluster_id FROM form4_clusters LIMIT 1),
+      (SELECT manager_cik FROM form13f_managers LIMIT 1),
+      (SELECT edge_id FROM form13f_overlap_edges LIMIT 1)`);
+  });
   return manifest.builtAt;
 }
 
@@ -277,7 +327,7 @@ async function rollbackWithPublicationLock(releasesDir: string, expectedCurrent:
 
     let builtAt;
     try {
-      builtAt = await verifyRollbackTarget(releasesDir, targetReleaseId);
+      builtAt = await verifySnapshot(releasesDir, targetReleaseId, { verifyContents: true });
     } catch {
       return operationsError('invalid', 'verification', 'The prior snapshot could not be verified. Check its manifest and DuckDB database.');
     }

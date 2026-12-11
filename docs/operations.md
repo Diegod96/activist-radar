@@ -16,7 +16,7 @@ The monitor prints one JSON line with `status`, `stage`, `completedAt`, `release
 
 | Result | Exit | Operator action |
 | --- | --- | --- |
-| `healthy` | `0` | The last refresh is recent and its release matches the current pointer and snapshot files. |
+| `healthy` | `0` | The last refresh is recent and its release matches the current pointer, manifest, and the active DuckDB database's single release metadata row. |
 | `missing` | `1` | Confirm that the scheduler ran and that the job and monitor use the same volume. Check `refresh-status.json` or `current.json` as indicated by `stage`. |
 | `failed` | `1` | Inspect the refresh job exit and logs for the reported stage. Resolve the cause before retrying. |
 | `stale` | `1` | Check the job schedule and the last completion time. Run a refresh when the data volume is ready. |
@@ -40,7 +40,7 @@ Configure the job runner to alert on nonzero exits from both the refresh command
      --expected-current release-b --to release-a
    ```
 
-   Rollback takes the refresh lock first and then the publication lock. It rereads the pointer under both locks and checks that the two IDs still match. It validates the prior release's manifest and opens its DuckDB file read-only to check the release metadata, overview counts, and pillar tables. It then atomically replaces `current.json` and returns `rolled_back` with exit `0`. Failure returns a structured diagnostic with exit `1` or exit `2` for invalid arguments. If a lock is held, wait for its process to finish and recheck the IDs before retrying. The lock files persist across runs.
+   Rollback takes the refresh lock first and then the publication lock. It rereads the pointer under both locks and checks that the two IDs still match. It validates the prior release's manifest and opens its DuckDB file read-only to check the release metadata, overview counts, and required tables and column types for the overview, lists, and detail pages. It then atomically replaces `current.json` and returns `rolled_back` with exit `0`. Failure returns a structured diagnostic with exit `1` or exit `2` for invalid arguments. If a lock is held, wait for its process to finish and recheck the IDs before retrying. The lock files persist across runs.
 
 3. Check `/api/releases/current` on the service and confirm it reports the restored ID. The running reader picks up the pointer change through its directory watcher or poll. Confirm that `/api/overview` returns the same ID. Rollback removes the displaced release from the pointer's retained IDs and leaves both releases' files on disk. A subsequent normal publish can prune old unreferenced releases.
 
