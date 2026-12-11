@@ -148,6 +148,33 @@ describe('analyst workspace edge states', () => {
     expect(within(status).queryByText('SEC EDGAR snapshot')).toBeNull();
   });
 
+  it('clears sample rows and their drawer while Return to latest waits for EDGAR data', async () => {
+    let resolveLatest!: (response: Response) => void;
+    const latest = new Promise<Response>((resolve) => { resolveLatest = resolve; });
+    const api = stubApi({
+      overview: (url) => url.searchParams.get('releaseId') === 'sample' ? json(overview('sample', [ACME])) : latest,
+      current: () => json({ releaseId: 'edgar', builtAt: BUILT_AT, manifest: { ...manifest('edgar'), sourceMode: 'edgar_release' } }),
+      retained: () => json({ releaseId: 'sample', builtAt: BUILT_AT, manifest: { ...manifest('sample'), sourceMode: 'sample_fixtures' } }),
+    });
+    renderWorkspace(`/?releaseId=sample&selected=${ACME.id}`);
+    const status = await screen.findByTestId('snapshot-pill');
+    await within(status).findByText('Sample data');
+    expect((await screen.findByTestId('evidence-row')).textContent).toContain('Acme Corp');
+    expect((await screen.findByTestId('evidence-drawer')).textContent).toContain('Acme Corp');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Return to latest' }));
+    await screen.findByText('Loading filings…');
+    expect(api.overviewCalls().at(-1)!.searchParams.get('releaseId')).toBeNull();
+    expect(screen.queryByTestId('evidence-row')).toBeNull();
+    expect(screen.queryByTestId('evidence-drawer')).toBeNull();
+    expect(within(status).queryByText('SEC EDGAR snapshot')).toBeNull();
+
+    resolveLatest(json(overview('edgar', [GLOBEX])));
+    await within(status).findByText('SEC EDGAR snapshot');
+    expect((await screen.findByTestId('evidence-row')).textContent).toContain('Globex Holdings');
+    expect(screen.queryByText('Acme Corp')).toBeNull();
+  });
+
   it('shows onboarding when no release has been published (503)', async () => {
     stubApi({ overview: () => json(NO_RELEASE, 503), current: () => json(NO_RELEASE, 503) });
     renderWorkspace('/');

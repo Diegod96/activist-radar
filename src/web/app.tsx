@@ -56,7 +56,9 @@ function SnapshotStatusPill({ releaseId }: { releaseId: string | undefined }): R
     enabled: showPinned,
     refetchInterval: 30_000,
   });
-  const release = showPinned ? pinned.data : currentRelease;
+  // The workspace captures the release from its data response. The current metadata request
+  // may resolve before that response or during a publish, so it cannot label unpinned results.
+  const release = releaseId === undefined ? undefined : showPinned ? pinned.data : currentRelease;
   if (!release) {
     let label = 'Checking snapshot…';
     if (showPinned && pinned.data === null) label = 'Snapshot details unavailable';

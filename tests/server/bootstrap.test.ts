@@ -1,11 +1,14 @@
 import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
-import { DEFAULT_AI_PROFILE } from '../../src/ai/config.ts';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { readExtractionSidecar, reconstructCampaignForExtraction } from '../../src/ai/cache.ts';
+import { DEFAULT_AI_PROFILE, parsePinnedAiProfile } from '../../src/ai/config.ts';
 import { exportDemoSnapshot } from '../../src/cli/export-demo.ts';
-import { buildRelease, CURRENT_POINTER_FILE, MANIFEST_FILE, readCurrentPointer, releasesDirFor } from '../../src/db/builder.ts';
-import { acquireBuildLock } from '../../src/db/lock.ts';
+import { extractCampaigns } from '../../src/cli/extract.ts';
+import { writeForm13fBundle } from '../../src/cli/ingest.ts';
+import { bootstrapSampleRelease, buildRelease, CURRENT_POINTER_FILE, MANIFEST_FILE, readCurrentPointer, releasesDirFor } from '../../src/db/builder.ts';
+import { acquireBuildLock, acquireInputCommitLock } from '../../src/db/lock.ts';
 import { SnapshotManager } from '../../src/db/snapshot-manager.ts';
 import { createApp } from '../../src/server/app.ts';
 import { maybeBootstrapSampleRelease } from '../../src/server/index.ts';
@@ -93,6 +96,47 @@ describe('maybeBootstrapSampleRelease', () => {
     }
   });
 
+  it('abandons sample publication when live ingest commits during staging', async () => {
+    const dataDir = await tempDataDir();
+    let staged!: () => void;
+    let resume!: () => void;
+    const ready = new Promise<void>((resolve) => { staged = resolve; });
+    const ingested = new Promise<void>((resolve) => { resume = resolve; });
+    const bootstrap = bootstrapSampleRelease(dataDir, DEFAULT_AI_PROFILE, async (inputDir) => {
+      const raw = join(inputDir, 'raw', 'form4');
+      await mkdir(raw, { recursive: true });
+      await copyFile(new URL('../fixtures/phase3-form4.json', import.meta.url), join(raw, 'fixture.json'));
+      staged();
+      await ingested;
+    });
+    const releasesDir = releasesDirFor(dataDir);
+    try {
+      await Promise.race([ready, bootstrap]);
+      await writeForm13fBundle(dataDir, 'offline-ingest', []);
+    } finally {
+      resume();
+    }
+    expect(await bootstrap).toBe(false);
+    expect(await readCurrentPointer(releasesDir)).toBeNull();
+    expect((await readdir(dataDir)).sort()).toEqual(['raw', 'releases']);
+    const manifest = await buildRelease({ dataDir, sourceMode: 'edgar_release' });
+    expect(manifest.inputs.map(({ path }) => path)).toEqual([expect.stringMatching(/^raw\/13f\/offline-ingest-/)]);
+  });
+
+  it('does not publish while a writer holds the input commit lock and can retry immediately', async () => {
+    const dataDir = await tempDataDir();
+    const releasesDir = releasesDirFor(dataDir);
+    const lock = await acquireInputCommitLock(releasesDir);
+    try {
+      expect(await maybeBootstrapSampleRelease(dataDir, SAMPLE_OPT_IN)).toBe(false);
+      expect(await readCurrentPointer(releasesDir)).toBeNull();
+      expect((await readdir(dataDir)).sort()).toEqual(['releases']);
+    } finally {
+      await lock.release();
+    }
+    expect(await maybeBootstrapSampleRelease(dataDir, SAMPLE_OPT_IN)).toBe(true);
+  });
+
   it('isolates fixture data across replay and a subsequent EDGAR build on the same volume', async () => {
     const dataDir = await tempDataDir();
     await maybeBootstrapSampleRelease(dataDir, SAMPLE_OPT_IN);
@@ -129,7 +173,55 @@ describe('maybeBootstrapSampleRelease', () => {
     }
   }, 60_000);
 
-  it('rejects legacy fixture input and matching unmarked synthetic sidecars in live roots', async () => {
+  it('rejects renamed and reserialized demo bundles on live roots in either source mode', async () => {
+    const dataDir = await tempDataDir();
+    await maybeBootstrapSampleRelease(dataDir, SAMPLE_OPT_IN);
+    const releasesDir = releasesDirFor(dataDir);
+    const previous = await readCurrentPointer(releasesDir);
+    const sampleRoot = join(dataDir, 'sample-inputs', 'raw');
+    const candidates = [
+      { pillar: '13d', fixture: 'phase1-campaigns.json' },
+      { pillar: '13f', fixture: 'phase4-13f.json' },
+      { pillar: 'form4', fixture: 'phase3-form4.json' },
+    ];
+    for (const { pillar, fixture } of candidates) {
+      const raw = join(dataDir, 'raw', pillar);
+      await mkdir(raw, { recursive: true });
+      const input = join(raw, 'renamed.json');
+      const enriched = JSON.parse(await readFile(join(sampleRoot, pillar, fixture), 'utf8'));
+      const versions = pillar === 'form4'
+        ? [
+            enriched,
+            enriched.slice(-2), // The simulated KVUE rows also survive if copied into a different bundle.
+            JSON.parse(await readFile(new URL('../fixtures/phase3-form4.json', import.meta.url), 'utf8')),
+          ]
+        : [enriched];
+      for (const version of versions) {
+        await writeFile(input, JSON.stringify(version));
+        for (const sourceMode of ['unknown', 'edgar_release'] as const) {
+          await expect(buildRelease({ dataDir, sourceMode })).rejects.toThrow(/Sample inputs in live roots/);
+          expect(await readCurrentPointer(releasesDir)).toEqual(previous);
+        }
+      }
+      await rm(input);
+    }
+
+    const form4 = JSON.parse(await readFile(join(sampleRoot, 'form4/phase3-form4.json'), 'utf8'));
+    const sameIssuer = form4.at(-2);
+    const accession = '0001960001-26-991001';
+    await writeFile(join(dataDir, 'raw/form4/import.json'), JSON.stringify([{
+      ...sameIssuer,
+      accession,
+      edgarUrl: `https://www.sec.gov/Archives/edgar/data/1944048/${accession.replace(/-/g, '')}/${accession}-index.htm`,
+      transactions: sameIssuer.transactions.map((trade: { lineId: string }) => ({
+        ...trade, accession, lineId: `${accession}:ND:1`,
+      })),
+    }]));
+    const manifest = await buildRelease({ dataDir, sourceMode: 'edgar_release' });
+    expect(manifest.filingCoverage?.form4?.latest).toBe('2026-11-18');
+  }, 60_000);
+
+  it('rejects legacy synthetic sidecars in builds and extraction planning, preserving a genuine cache hit', async () => {
     const dataDir = await tempDataDir();
     await maybeBootstrapSampleRelease(dataDir, SAMPLE_OPT_IN);
     const releasesDir = releasesDirFor(dataDir);
@@ -139,17 +231,35 @@ describe('maybeBootstrapSampleRelease', () => {
     await copyFile(join(dataDir, 'sample-inputs', legacyRawPath), join(dataDir, legacyRawPath));
     await expect(buildRelease({ dataDir, sourceMode: 'edgar_release' })).rejects.toThrow(/Sample inputs in live roots: raw\/13d/);
     await rm(join(dataDir, legacyRawPath));
-    await copyFile(join(dataDir, 'sample-inputs', legacyRawPath), join(dataDir, 'raw/13d/test-import.json'));
+    const [campaign] = JSON.parse(await readFile(join(dataDir, 'sample-inputs', legacyRawPath), 'utf8'));
+    await writeFile(join(dataDir, 'raw/13d/test-import.json'), JSON.stringify([campaign]));
 
     const extractionRoot = 'cache/extractions';
     const sampleExtractions = join(dataDir, 'sample-inputs', extractionRoot);
     await mkdir(join(dataDir, extractionRoot), { recursive: true });
-    for (const name of await readdir(sampleExtractions)) {
-      const oldSidecar = JSON.parse(await readFile(join(sampleExtractions, name), 'utf8'));
-      delete oldSidecar.syntheticDemo;
-      await writeFile(join(dataDir, extractionRoot, name), JSON.stringify(oldSidecar));
-    }
+    const profile = parsePinnedAiProfile(DEFAULT_AI_PROFILE);
+    const { extractionCacheKey } = reconstructCampaignForExtraction(campaign, profile);
+    const name = `${extractionCacheKey}.json`;
+    const oldSidecar = JSON.parse(await readFile(join(sampleExtractions, name), 'utf8'));
+    const cacheDir = join(dataDir, extractionRoot);
+    const livePath = join(cacheDir, name);
+    await writeFile(livePath, JSON.stringify(oldSidecar));
+    await expect(readExtractionSidecar(cacheDir, oldSidecar.cacheKey)).rejects.toThrow(/simulated demo extraction/);
+    delete oldSidecar.syntheticDemo;
+    await writeFile(livePath, JSON.stringify(oldSidecar));
     await expect(buildRelease({ dataDir, activeAiProfile: DEFAULT_AI_PROFILE })).rejects.toThrow(/Sample inputs in live roots: cache\/extractions/);
+    const modelInvoker = vi.fn();
+    await expect(extractCampaigns({ dataDir, aiProfile: DEFAULT_AI_PROFILE, env: {}, modelInvoker }))
+      .rejects.toThrow(/Move it outside the live cache and re-run/);
+    expect(modelInvoker).not.toHaveBeenCalled();
+    expect(JSON.parse(await readFile(livePath, 'utf8'))).toEqual(oldSidecar);
+
+    oldSidecar.catalysts[0].summary = 'An independently extracted summary for the same campaign.';
+    await writeFile(livePath, JSON.stringify(oldSidecar));
+    await expect(readExtractionSidecar(cacheDir, oldSidecar.cacheKey)).resolves.toMatchObject({ status: 'citations_valid' });
+    const summary = await extractCampaigns({ dataDir, aiProfile: DEFAULT_AI_PROFILE, env: {}, modelInvoker });
+    expect(summary.results).toMatchObject([{ plan: 'cached_valid', fromCache: true }]);
+    expect(modelInvoker).not.toHaveBeenCalled();
     expect(await readCurrentPointer(releasesDir)).toEqual(sample);
   }, 60_000);
 });

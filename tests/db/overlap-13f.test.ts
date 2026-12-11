@@ -22,6 +22,7 @@ import {
   mergeForm13fBundles,
   releasesDirFor,
 } from '../../src/db/builder.ts';
+import { SAMPLE_INPUTS_DIR } from '../../src/db/snapshot-provenance.ts';
 import { SnapshotManager } from '../../src/db/snapshot-manager.ts';
 import { run13fPipeline } from '../../src/ingest/13f/index.ts';
 import {
@@ -62,7 +63,7 @@ async function makeDataDir(): Promise<string> {
   const dataDir = await mkdtemp(join(tmpdir(), 'ar-13f-'));
   cleanups.push(() => rm(dataDir, { recursive: true, force: true }));
   for (const [rel, src] of INPUTS) {
-    const dest = join(dataDir, ...rel.split('/'));
+    const dest = join(dataDir, SAMPLE_INPUTS_DIR, ...rel.split('/'));
     await mkdir(join(dest, '..'), { recursive: true });
     await writeFile(dest, await readFile(src));
   }
@@ -78,7 +79,7 @@ async function startManager(dataDir: string): Promise<SnapshotManager> {
 
 async function buildAndStart() {
   const dataDir = await makeDataDir();
-  const manifest = await buildRelease({ dataDir, releaseId: 'rel-1', builtAt: '2026-12-07T12:00:00.000Z' });
+  const manifest = await buildRelease({ dataDir, sourceMode: 'sample_fixtures', releaseId: 'rel-1', builtAt: '2026-12-07T12:00:00.000Z' });
   return { dataDir, manifest, manager: await startManager(dataDir) };
 }
 
@@ -398,9 +399,9 @@ describe('Phase 4 13F overlap release', () => {
     };
 
     // A later 13F bundle must not leak into the replay.
-    await writeFile(join(dataDir, 'raw', '13f', 'later.json'), JSON.stringify({ filings: [] }));
+    await writeFile(join(dataDir, SAMPLE_INPUTS_DIR, 'raw', '13f', 'later.json'), JSON.stringify({ filings: [] }));
     const manifestPath = join(releasesDir, 'rel-1', MANIFEST_FILE);
-    const replay = await buildRelease({ dataDir, releaseId: 'rel-replay', fromManifestPath: manifestPath });
+    const replay = await buildRelease({ dataDir, sourceMode: 'sample_fixtures', releaseId: 'rel-replay', fromManifestPath: manifestPath });
     expect(replay.inputs).toEqual(release1.inputs);
     expect(replay.stats).toEqual(release1.stats);
     await manager.refresh();
@@ -413,11 +414,11 @@ describe('Phase 4 13F overlap release', () => {
       pivot: (await manager.getTickerPivot(ISSUER.ACMI))!.data,
     }).toEqual(original);
 
-    const bundlePath = join(dataDir, ...F13_REL.split('/'));
+    const bundlePath = join(dataDir, SAMPLE_INPUTS_DIR, ...F13_REL.split('/'));
     const bytes = await readFile(bundlePath);
     bytes[bytes.indexOf('KENVUE')] = 'Q'.charCodeAt(0);
     await writeFile(bundlePath, bytes);
-    const tampered = await buildRelease({ dataDir, releaseId: 'rel-tampered', fromManifestPath: manifestPath }).catch(
+    const tampered = await buildRelease({ dataDir, sourceMode: 'sample_fixtures', releaseId: 'rel-tampered', fromManifestPath: manifestPath }).catch(
       (error: unknown) => error,
     );
     expect(tampered).toBeInstanceOf(ManifestVerificationError);
@@ -432,17 +433,17 @@ describe('Phase 4 13F overlap release', () => {
     expect(isCompanyTickersInput({ path: `raw/13f/company_tickers-${'a'.repeat(64)}.json`, kind: 'raw' })).toBe(true);
 
     const dataDir = await makeDataDir();
-    await mkdir(join(dataDir, 'raw', '13f', 'submissions'), { recursive: true });
+    await mkdir(join(dataDir, SAMPLE_INPUTS_DIR, 'raw', '13f', 'submissions'), { recursive: true });
     await writeFile(
-      join(dataDir, 'raw', '13f', 'submissions', `CIK${ELLIOTT}-${'b'.repeat(64)}.json`),
+      join(dataDir, SAMPLE_INPUTS_DIR, 'raw', '13f', 'submissions', `CIK${ELLIOTT}-${'b'.repeat(64)}.json`),
       JSON.stringify({ cik: ELLIOTT, filings: { recent: { accessionNumber: [], acceptanceDateTime: [] } } }),
     );
     await writeFile(
-      join(dataDir, 'raw', '13f', `company_tickers-${'a'.repeat(64)}.json`),
+      join(dataDir, SAMPLE_INPUTS_DIR, 'raw', '13f', `company_tickers-${'a'.repeat(64)}.json`),
       JSON.stringify({ '0': { cik_str: 1944048, ticker: 'KVUE', title: 'Kenvue Inc.' } }),
     );
 
-    const manifest = await buildRelease({ dataDir, releaseId: 'rel-ingest-layout' });
+    const manifest = await buildRelease({ dataDir, sourceMode: 'sample_fixtures', releaseId: 'rel-ingest-layout' });
     expect(manifest.inputs.some((i) => i.path.startsWith('raw/13f/submissions/'))).toBe(true);
     expect(manifest.inputs.some((i) => i.path.includes('company_tickers-'))).toBe(true);
 

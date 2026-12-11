@@ -54,8 +54,8 @@ import { CLUSTER_WINDOWS, buildForm4Clusters, type Form4ClusterBuild } from '../
 import { tryParsePinnedAiProfile } from '../shared/ai-profile.ts';
 import { managerQuarterKey, run13fPipeline, type Computed13fCohort } from '../ingest/13f/index.ts';
 import { parseCompanyTickersJson, type CompanyTickerEntry } from '../ingest/13f/bulk-tsv-parser.ts';
-import { acquireBuildLock, BuildLockHeldError } from './lock.ts';
-import { assertNoSampleInputs, filingDateRange, SAMPLE_INPUTS_DIR } from './snapshot-provenance.ts';
+import { acquireBuildLock, acquireInputCommitLock, BuildLockHeldError } from './lock.ts';
+import { assertNoSampleInputs, assertNotSampleForm4Filing, filingDateRange, SAMPLE_INPUTS_DIR } from './snapshot-provenance.ts';
 
 export const SCHEMA_VERSION = 'phase4.0';
 export const RELEASES_DIR_NAME = 'releases';
@@ -132,7 +132,7 @@ export interface BuildReleaseOptions {
   releaseId?: string;
   builtAt?: string;
   activeAiProfile?: string | null;
-  sourceMode?: Exclude<SnapshotSourceMode, 'sample_fixtures'>;
+  sourceMode?: SnapshotSourceMode;
   fromManifestPath?: string;
   onLockAcquired?: () => Promise<void> | void;
   onBeforeCommit?: () => Promise<void> | void;
@@ -193,7 +193,8 @@ export async function buildRelease(options: BuildReleaseOptions): Promise<Releas
       selection = await verifyManifestSelection(inputDir, options.fromManifestPath, manifest);
     } else {
       sourceMode = options.sourceMode ?? 'unknown';
-      selection = await scanInputs(dataDir, options.activeAiProfile ?? null);
+      const inputDir = sourceMode === 'sample_fixtures' ? join(dataDir, SAMPLE_INPUTS_DIR) : dataDir;
+      selection = await scanInputs(inputDir, options.activeAiProfile ?? null);
     }
     assertNoSampleInputs(selection.inputs, selection.contents, sourceMode);
     return await publishRelease(releasesDir, options, selection, sourceMode);
@@ -201,6 +202,8 @@ export async function buildRelease(options: BuildReleaseOptions): Promise<Releas
     await lock.release();
   }
 }
+
+class BootstrapSupersededError extends Error {}
 
 /** Publishes only to an empty target, with separately stored, replayable fixture inputs. */
 export async function bootstrapSampleRelease(
@@ -228,17 +231,34 @@ export async function bootstrapSampleRelease(
     try {
       await seedInputs(stagingDir);
       const selection = await scanInputs(stagingDir, activeAiProfile);
-      if (await pathExists(sampleDir)) {
+      const sampleInputsInstalled = await pathExists(sampleDir);
+      if (sampleInputsInstalled) {
         // A prior interrupted bootstrap may already have installed exactly these inputs.
         const installed = await scanInputs(sampleDir, activeAiProfile);
         if (canonicalJson(installed.inputs) !== canonicalJson(selection.inputs)) {
           throw new Error(`Existing sample inputs in ${sampleDir} differ from the fixture seed. See docs/snapshot-provenance.md.`);
         }
-      } else {
-        await rename(stagingDir, sampleDir);
       }
-      await publishRelease(releasesDir, {}, selection, 'sample_fixtures');
+      const releaseId = `sample-${randomBytes(12).toString('hex')}`;
+      await publishRelease(releasesDir, { releaseId }, selection, 'sample_fixtures', async (publish) => {
+        const commitLock = await acquireInputCommitLock(releasesDir).catch((error: unknown) => {
+          if (error instanceof BuildLockHeldError) throw new BootstrapSupersededError();
+          throw error;
+        });
+        try {
+          if (await pathExists(join(releasesDir, CURRENT_POINTER_FILE)) || (await discoverInputs(dataDir)).length > 0) {
+            throw new BootstrapSupersededError();
+          }
+          if (!sampleInputsInstalled) await rename(stagingDir, sampleDir);
+          await publish();
+        } finally {
+          await commitLock.release();
+        }
+      });
       return true;
+    } catch (error) {
+      if (error instanceof BootstrapSupersededError) return false;
+      throw error;
     } finally {
       await rm(stagingDir, { recursive: true, force: true });
     }
@@ -262,20 +282,21 @@ async function publishRelease(
   options: Pick<BuildReleaseOptions, 'builtAt' | 'releaseId' | 'onBeforeCommit'>,
   selection: InputSelection,
   sourceMode: SnapshotSourceMode,
+  commitPointer: (publish: () => Promise<void>) => Promise<void> = (publish) => publish(),
 ): Promise<ReleaseManifest> {
   const builtAt = options.builtAt ?? new Date().toISOString();
   const campaigns = deriveCampaigns(selection);
-  const form4Filings = mergeForm4Filings(selection);
+  const form4Filings = mergeForm4Filings(selection, sourceMode);
   const form4 = buildForm4Clusters(form4Filings);
   const companyTickers = mergeCompanyTickers(selection.inputs, selection.contents);
   const form13fInput = mergeForm13fBundles(selection.inputs, selection.contents, form4.trades);
   const form13f = run13fPipeline(form13fInput, { companyTickers }).cohort;
-  const filingCoverage = {
-    schedule13d: filingDateRange(campaigns.flatMap(({ filings }) => filings)),
-    form4: filingDateRange(form4Filings),
-    form13f: filingDateRange(form13fInput.filings),
-  };
   const items = deriveOverviewItems(selection, campaigns, form4, form13f);
+  const filingCoverage = {
+    schedule13d: filingDateRange(campaigns.flatMap(({ filings }) => filings)) ?? overviewFilingDateRange(items, '13d'),
+    form4: filingDateRange(form4Filings) ?? overviewFilingDateRange(items, 'form4'),
+    form13f: filingDateRange(form13fInput.filings) ?? overviewFilingDateRange(items, '13f'),
+  };
 
   const releaseId = options.releaseId ?? defaultReleaseId(builtAt, selection);
   await reserveReleaseId(releasesDir, releaseId);
@@ -315,8 +336,10 @@ async function publishRelease(
       builtAt,
       previousReleaseId: previous?.releaseId ?? null,
     });
-    await writeFileAtomic(join(releasesDir, CURRENT_POINTER_FILE), `${JSON.stringify(pointer, null, 2)}\n`);
-    committed = true;
+    await commitPointer(async () => {
+      await writeFileAtomic(join(releasesDir, CURRENT_POINTER_FILE), `${JSON.stringify(pointer, null, 2)}\n`);
+      committed = true;
+    });
   } finally {
     if (!committed) await rm(releaseDir, { recursive: true, force: true }).catch(() => undefined);
   }
@@ -588,6 +611,15 @@ function compareItems(a: OverviewItem, b: OverviewItem): number {
   return comparePaths(a.id, b.id);
 }
 
+function overviewFilingDateRange(items: OverviewItem[], pillar: OverviewItem['pillar']) {
+  return filingDateRange(items.flatMap((item) => {
+    if (item.pillar !== pillar) return [];
+    if (IsoDateSchema.safeParse(item.filedAt).success) return [{ filingDate: item.filedAt }];
+    if (IsoDateTimeSchema.safeParse(item.filedAt).success) return [{ filingDate: item.filedAt.slice(0, 10) }];
+    return [];
+  }));
+}
+
 /** Exhibit qualities that keep a campaign's overview row withheld (nothing citable from them). */
 const BLOCKING_EXHIBIT_QUALITIES: ReadonlySet<ExhibitParseQuality> = new Set<ExhibitParseQuality>([
   'unresolved_scanned_page',
@@ -654,13 +686,14 @@ function mergeCampaignInputs(selection: InputSelection): ReconstructCampaignInpu
  * (exact acceptance time) beats a bulk TSV copy of the same accession; otherwise the later bundle
  * wins. A non-null `ticker` is never wiped by `null`.
  */
-function mergeForm4Filings(selection: InputSelection): Form4FilingInput[] {
+function mergeForm4Filings(selection: InputSelection, sourceMode: SnapshotSourceMode): Form4FilingInput[] {
   const byAccession = new Map<string, Form4FilingInput>();
   for (const input of selection.inputs) {
     if (!isForm4Input(input)) continue;
     const data = selection.contents.get(input.path);
     if (!data) throw new Error(`Build input ${input.path} was not loaded`);
     for (const filing of parseJsonInput(input.path, data, z.array(Form4FilingInputSchema))) {
+      if (sourceMode !== 'sample_fixtures') assertNotSampleForm4Filing(input.path, filing.accession);
       const prev = byAccession.get(filing.accession);
       if (prev && prev.sourceKind === 'daily_xml' && filing.sourceKind === 'bulk_tsv') {
         if (prev.ticker === null && filing.ticker !== null) byAccession.set(filing.accession, { ...prev, ticker: filing.ticker });

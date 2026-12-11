@@ -1,4 +1,4 @@
-import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { getRouteApi, useNavigate } from '@tanstack/react-router';
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactElement } from 'react';
 import type { ApiEnvelope, OverviewData, OverviewItem, OverviewQueryOptions, Pillar } from '../shared/contracts.ts';
@@ -11,7 +11,7 @@ import {
   shortReleaseId,
   STATUS_LABEL,
 } from './format.ts';
-import { usePinnedRelease, type StatusFilter, type WorkspaceSearch } from './state.ts';
+import { keepSnapshotData, usePinnedRelease, type StatusFilter, type WorkspaceSearch } from './state.ts';
 
 const rootApi = getRouteApi('__root__');
 const SEARCH_DEBOUNCE_MS = 250;
@@ -93,10 +93,10 @@ export function Workspace({ scope }: { scope: Pillar | null }): ReactElement {
     pillar,
     status: search.status,
   };
-  const overview = useQuery({
+  const overview = useQuery<OverviewResult>({
     queryKey: ['overview', params],
     queryFn: ({ signal }) => fetchOverview(params, signal),
-    placeholderData: keepPreviousData,
+    placeholderData: (previous) => keepSnapshotData(previous, params.releaseId),
     // While nothing is published, keep checking so the first snapshot appears on its own.
     refetchInterval: (query) => (query.state.data?.kind === 'no_release' ? 30_000 : false),
   });
@@ -115,7 +115,9 @@ export function Workspace({ scope }: { scope: Pillar | null }): ReactElement {
   }, [result, overview.isPlaceholderData, urlReleaseId, capturedReleaseId]);
 
   const conflict = result?.kind === 'evicted' ? result.conflict : null;
-  const envelope = result?.kind === 'ok' ? result.envelope : conflict ? lastOk : null;
+  const envelope = result?.kind === 'ok'
+    ? result.envelope
+    : conflict && lastOk?.releaseId === params.releaseId && params.releaseId === conflict.requestedReleaseId ? lastOk : null;
 
   const clearUnpinnedOverviewCache = () => {
     queryClient.removeQueries({

@@ -1,7 +1,8 @@
 import type { FilingCoverage, ManifestInput, SnapshotSourceMode } from '../shared/contracts.ts';
+import { canonicalJson, sha256String } from '../shared/hash.ts';
+import { isSyntheticDemoExtraction } from '../ai/sample-provenance.ts';
 
 export const SAMPLE_INPUTS_DIR = 'sample-inputs';
-export const SAMPLE_EXTRACTION_TIMESTAMP = '2026-12-01T15:00:00.000Z';
 
 const LEGACY_SAMPLE_PATHS = new Set(['raw/13d/phase1-campaigns.json', 'raw/form4/phase3-form4.json', 'raw/13f/phase4-13f.json']);
 // The old bootstrap wrote the test fixtures directly to raw/ and added synthetic Form 4 rows.
@@ -10,7 +11,21 @@ const LEGACY_COPIED_FIXTURE_SHA256 = new Set([
   'df3bb5c605f0ee87dbaaa3624607aab65561850cb292b162d8d1aa5c4de98d08',
   '389a16b0ae27eb8c827c2daab5b2572d9034d3baa08eb946007428edcc21f34e',
 ]);
-const LEGACY_SAMPLE_CAMPAIGNS = new Set(['0001944048:0001517137', '0000092380:0001791786', '0001864843:0001510281']);
+const FORM4_FIXTURE_ACCESSIONS = new Set([
+  '0001910001-26-000101', '0001910002-26-000102', '0001910002-26-000103',
+  '0001910003-26-000104', '0001910003-26-000105', '0001910004-26-000106',
+  '0001910005-26-000107', '0001920001-26-000201', '0001920002-26-000202',
+  '0001930001-26-000301', '0001930002-26-000302', '0001940001-26-000401',
+  '0001940003-26-000402', '0001950001-26-000501', '0001950001-26-000502',
+  '0001960001-26-000601', '0001960002-26-000602',
+]);
+
+// Bounded checks for small known demo bundles. The normal build scan streams other raw files.
+const MAX_FIXTURE_BYTES = 128 * 1024;
+const LEGACY_BUNDLE_DIGESTS = [
+  { anchor: '0000921895-25-000811', digest: '6edc08019b3ef85784867d364bfa2196aaa8b843a5607566f6999615992bb066' },
+  { anchor: '0001517137-26-000012', digest: '3dd860d061d16bb087b5a8c490041da50ad34e2c597931fc81fb1d7bc454067f' },
+];
 
 export function assertNoSampleInputs(
   inputs: ManifestInput[],
@@ -22,7 +37,8 @@ export function assertNoSampleInputs(
     input.path.startsWith(`${SAMPLE_INPUTS_DIR}/`) ||
     LEGACY_SAMPLE_PATHS.has(input.path) ||
     input.sha256 === LEGACY_ENRICHED_FORM4_SHA256 ||
-    (sourceMode === 'edgar_release' && LEGACY_COPIED_FIXTURE_SHA256.has(input.sha256)) ||
+    LEGACY_COPIED_FIXTURE_SHA256.has(input.sha256) ||
+    (input.kind === 'raw' && isReformattedFixture(contents.get(input.path))) ||
     (input.kind === 'extraction' && isSyntheticExtraction(contents.get(input.path))),
   );
   if (contaminated.length > 0) {
@@ -30,15 +46,27 @@ export function assertNoSampleInputs(
   }
 }
 
+export function assertNotSampleForm4Filing(path: string, accession: string): void {
+  if (FORM4_FIXTURE_ACCESSIONS.has(accession)) {
+    throw new Error(`Sample inputs in live roots: ${path} contains simulated Form 4 filing ${accession}. See docs/snapshot-provenance.md.`);
+  }
+}
+
+function isReformattedFixture(bytes: Buffer | undefined): boolean {
+  if (!bytes || bytes.length > MAX_FIXTURE_BYTES) return false;
+  const candidate = LEGACY_BUNDLE_DIGESTS.find(({ anchor }) => bytes.includes(anchor));
+  if (!candidate) return false;
+  try {
+    return sha256String(canonicalJson(JSON.parse(bytes.toString('utf8')))) === candidate.digest;
+  } catch {
+    return false;
+  }
+}
+
 function isSyntheticExtraction(bytes: Buffer | undefined): boolean {
   if (!bytes) return false;
   try {
-    const sidecar = JSON.parse(bytes.toString('utf8'));
-    return sidecar?.syntheticDemo === true || (
-      sidecar?.extractedAt === SAMPLE_EXTRACTION_TIMESTAMP &&
-      sidecar.status === 'citations_valid' &&
-      LEGACY_SAMPLE_CAMPAIGNS.has(sidecar.campaignKey)
-    );
+    return isSyntheticDemoExtraction(JSON.parse(bytes.toString('utf8')));
   } catch {
     // The builder reports malformed sidecars through its usual validation.
     return false;

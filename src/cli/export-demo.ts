@@ -22,7 +22,7 @@ import {
 } from '../ai/config.ts';
 import { bootstrapSampleRelease, campaignSidecarPath, releasesDirFor } from '../db/builder.ts';
 import { SnapshotManager } from '../db/snapshot-manager.ts';
-import { SAMPLE_EXTRACTION_TIMESTAMP } from '../db/snapshot-provenance.ts';
+import { SAMPLE_EXTRACTION_TIMESTAMP } from '../ai/sample-provenance.ts';
 import { deriveParserConfigDigest, reconstructCampaignAndCacheKey, type ReconstructCampaignInput } from '../ingest/13d/state-machine.ts';
 import {
   snapshotMetadata,
