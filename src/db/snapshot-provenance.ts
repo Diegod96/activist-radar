@@ -23,8 +23,8 @@ const FORM4_FIXTURE_ACCESSIONS = new Set([
 // Bounded checks for small known demo bundles. The normal build scan streams other raw files.
 const MAX_FIXTURE_BYTES = 128 * 1024;
 const LEGACY_BUNDLE_DIGESTS = [
-  { anchor: '0000921895-25-000811', digest: '6edc08019b3ef85784867d364bfa2196aaa8b843a5607566f6999615992bb066' },
-  { anchor: '0001517137-26-000012', digest: '3dd860d061d16bb087b5a8c490041da50ad34e2c597931fc81fb1d7bc454067f' },
+  { anchor: '0000921895-25-000811', digest: '04bb0a026429fdea0fd7bc8032ae62928437a3d1b05cd73c751894116b4b345e' },
+  { anchor: '0001517137-26-000012', digest: '02049372be94a553f0da6447900e22bd49f3ea708ad61b5890ae6a8366e4a5fe' },
 ];
 
 export function assertNoSampleInputs(
@@ -52,12 +52,23 @@ export function assertNotSampleForm4Filing(path: string, accession: string): voi
   }
 }
 
+// Only the outer campaign list and 13F collections are unordered. Preserve the
+// sequence within each record, including the filing history of a campaign.
+function fixtureDigest(bundle: unknown): string {
+  const sortedRecords = (rows: unknown[]) => rows.map(canonicalJson).sort();
+  if (Array.isArray(bundle)) return sha256String(canonicalJson(sortedRecords(bundle)));
+  const collections = Object.entries(bundle ?? {}).map(([key, value]) =>
+    [key, Array.isArray(value) ? sortedRecords(value) : value],
+  );
+  return sha256String(canonicalJson(Object.fromEntries(collections)));
+}
+
 function isReformattedFixture(bytes: Buffer | undefined): boolean {
   if (!bytes || bytes.length > MAX_FIXTURE_BYTES) return false;
   const candidate = LEGACY_BUNDLE_DIGESTS.find(({ anchor }) => bytes.includes(anchor));
   if (!candidate) return false;
   try {
-    return sha256String(canonicalJson(JSON.parse(bytes.toString('utf8')))) === candidate.digest;
+    return fixtureDigest(JSON.parse(bytes.toString('utf8'))) === candidate.digest;
   } catch {
     return false;
   }

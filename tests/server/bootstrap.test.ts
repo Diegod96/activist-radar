@@ -221,6 +221,31 @@ describe('maybeBootstrapSampleRelease', () => {
     expect(manifest.filingCoverage?.form4?.latest).toBe('2026-11-18');
   }, 60_000);
 
+  it.each([
+    ['13d', 'phase1-campaigns.json'],
+    ['13f', 'phase4-13f.json'],
+  ])('rejects reordered %s fixtures during both publication and replay', async (pillar, fixture) => {
+    const dataDir = await tempDataDir();
+    const bundle = JSON.parse(await readFile(new URL(`../fixtures/${fixture}`, import.meta.url), 'utf8'));
+    const records = pillar === '13d' ? bundle : bundle.filings;
+    records.reverse();
+    const bytes = JSON.stringify(bundle);
+    for (const root of [join(dataDir, 'sample-inputs'), dataDir]) {
+      const raw = join(root, 'raw', pillar);
+      await mkdir(raw, { recursive: true });
+      await writeFile(join(raw, 'renamed.json'), bytes);
+    }
+    const sample = await buildRelease({ dataDir, sourceMode: 'sample_fixtures', releaseId: 'reordered-sample' });
+    const previous = await readCurrentPointer(releasesDirFor(dataDir));
+    const fromManifestPath = join(dataDir, 'replay.json');
+    for (const sourceMode of ['unknown', 'edgar_release'] as const) {
+      await writeFile(fromManifestPath, JSON.stringify({ ...sample, sourceMode }));
+      await expect(buildRelease({ dataDir, sourceMode })).rejects.toThrow(/Sample inputs in live roots/);
+      await expect(buildRelease({ dataDir, fromManifestPath })).rejects.toThrow(/Sample inputs in live roots/);
+      expect(await readCurrentPointer(releasesDirFor(dataDir))).toEqual(previous);
+    }
+  });
+
   it('rejects legacy synthetic sidecars in builds and extraction planning, preserving a genuine cache hit', async () => {
     const dataDir = await tempDataDir();
     await maybeBootstrapSampleRelease(dataDir, SAMPLE_OPT_IN);
