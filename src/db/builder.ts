@@ -51,7 +51,7 @@ import { reconstructCampaignAndCacheKey, type ReconstructCampaignInput } from '.
 import { CLUSTER_WINDOWS, buildForm4Clusters, type Form4ClusterBuild } from '../ingest/form4/clusters.ts';
 import { tryParsePinnedAiProfile } from '../shared/ai-profile.ts';
 import { parseForm13fBundle } from '../ingest/13f/bundle-codec.ts';
-import { managerQuarterKey, run13fPipeline, SecurityResolver, type Computed13fCohort, type Evaluate13fBundleOptions } from '../ingest/13f/index.ts';
+import { managerQuarterKey, run13fPipeline, scope13fFilings, SecurityResolver, type Computed13fCohort, type Evaluate13fBundleOptions } from '../ingest/13f/index.ts';
 import { parseCompanyTickersJson, type CompanyTickerEntry } from '../ingest/13f/bulk-tsv-parser.ts';
 import { form4PriceTrades, harvestForm4PriceAnchors, type Form4PriceTrade } from '../ingest/13f/form4-price-anchors.ts';
 import { acquireBuildLock } from './lock.ts';
@@ -681,7 +681,7 @@ export function mergeForm13fBundles(
 
   if (filings.size > 0 && priceTrades.length > 0) {
     const explicitMappings = [...mappings.values()];
-    const holdingsFilings = [...filings.values()];
+    const { contributing: holdingsFilings } = scope13fFilings([...filings.values()]);
     const resolver = new SecurityResolver(explicitMappings, mappingInputs.companyTickers, mappingInputs, holdingsFilings);
     for (const { tradeId, anchor } of harvestForm4PriceAnchors(holdingsFilings, priceTrades, resolver, explicitMappings)) {
       const key = anchorKey(anchor);

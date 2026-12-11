@@ -106,7 +106,7 @@ describe('SecurityResolver priority', () => {
   it('uses the row FIGI (directly or via an infotable_figi mapping) before OpenFIGI', () => {
     const openfigi = mapping({ source: 'openfigi', figi: 'BBGOPEN' });
     const direct = resolveHoldingSecurity(holding({ figi: 'bbg000b9xry4' }), PERIOD, [openfigi]);
-    expect(direct).toMatchObject({ securityId: 'figi:BBG000B9XRY4', mapped: true, source: 'infotable_figi' });
+    expect(direct).toMatchObject({ securityId: `cusip:${hashCusip(CUSIP)}`, mapped: true, source: 'infotable_figi' });
 
     const byFigi = mapping({ source: 'infotable_figi', cusip: undefined, figi: 'BBG000B9XRY4', securityId: 'sec:figi-map' });
     expect(resolveHoldingSecurity(holding({ figi: 'BBG000B9XRY4' }), PERIOD, [byFigi, openfigi])).toMatchObject({

@@ -20,6 +20,7 @@ const GAMMA = { cik: '0001900003', ticker: 'GAMM', name: 'Gamma Corp.', holdingN
 const ISSUERS = [ALPHA, BETA, GAMMA];
 const MANAGER_A = '0001517137';
 const MANAGER_B = '0001791786';
+const PEER = '0001900100';
 const BETA_CLASS_B = '000222430';
 const BETA_FIGI = 'BBG001S5N8V8';
 
@@ -28,6 +29,8 @@ interface FixtureOptions {
   alphaOnly?: boolean;
   alphaTradeTitle?: string;
   alphaTradeCode?: 'P' | 'S';
+  alphaHoldingTitle?: string;
+  exactNamePeer?: 'pre-cutoff' | 'superseded' | 'contributing';
 }
 
 function zipTables(tables: Record<string, Array<Array<string | number>>>): Buffer {
@@ -38,33 +41,46 @@ function zipTables(tables: Record<string, Array<Array<string | number>>>): Buffe
   })));
 }
 
-function form13fZip({ secondClass, alphaOnly }: FixtureOptions): Buffer {
-  const makeFiling = (cik: string, number: string, filingDate: string, period: string, shares: number[]) => {
-    const accession = `${cik}-26-${number}`;
-    const rows = (alphaOnly ? [ALPHA] : ISSUERS).map((issuer) => {
+function form13fZip({ secondClass, alphaOnly, alphaHoldingTitle, exactNamePeer }: FixtureOptions): Buffer {
+  const makeFiling = (
+    cik: string, number: string, filingDate: string, period: string, shares: number[], restatement = false,
+  ) => {
+    const accession = `${cik}-${filingDate.slice(-2)}-${number}`;
+    const rows = (exactNamePeer ? [BETA] : alphaOnly ? [ALPHA] : ISSUERS).map((issuer) => {
       const i = ISSUERS.indexOf(issuer);
       const count = shares[i]!;
-      const holdingName = issuer === BETA && cik === MANAGER_B ? 'BETA LABORATORIES' : issuer.holdingName;
-      return [accession, i + 1, holdingName, alphaOnly ? 'CL A' : 'COM', issuer.cusip, issuer.price * count, count, 'SH'];
+      const alias = issuer === BETA && (cik === MANAGER_B || (exactNamePeer && (cik !== PEER || restatement)));
+      const holdingName = alias ? 'BETA LABORATORIES' : issuer.holdingName;
+      return [accession, i + 1, holdingName, alphaOnly ? alphaHoldingTitle ?? 'CL A' : 'COM',
+        issuer.cusip, issuer.price * count, count, 'SH'];
     });
     if (secondClass && cik === MANAGER_A && period === '30-SEP-2026') {
       rows.push([accession, 4, BETA.holdingName, 'CL B', BETA_CLASS_B, 500, 10, 'SH']);
     }
-    return { cik, accession, filingDate, period, rows, total: rows.reduce((sum, row) => sum + Number(row[5]), 0) };
+    return { cik, accession, filingDate, period, restatement, rows, total: rows.reduce((sum, row) => sum + Number(row[5]), 0) };
   };
   const filings = [
     makeFiling(MANAGER_A, '000001', '14-AUG-2026', '30-JUN-2026', [250, 60, 20]),
     makeFiling(MANAGER_A, '000002', '13-NOV-2026', '30-SEP-2026', [250, 60, 20]),
     makeFiling(MANAGER_B, '000001', '13-NOV-2026', '30-SEP-2026', [300, 40, 20]),
   ];
+  if (exactNamePeer === 'pre-cutoff') {
+    filings.push(makeFiling(PEER, '000001', '14-FEB-2023', '31-DEC-2022', [0, 60, 0]));
+  } else if (exactNamePeer) {
+    filings.push(makeFiling(PEER, '000001', '13-NOV-2026', '30-SEP-2026', [0, 60, 0]));
+    if (exactNamePeer === 'superseded') {
+      filings.push(makeFiling(PEER, '000002', '20-NOV-2026', '30-SEP-2026', [0, 60, 0], true));
+    }
+  }
   return zipTables({
     SUBMISSION: [
       ['ACCESSION_NUMBER', 'FILING_DATE', 'SUBMISSIONTYPE', 'CIK', 'PERIODOFREPORT'],
-      ...filings.map((f) => [f.accession, f.filingDate, '13F-HR', f.cik, f.period]),
+      ...filings.map((f) => [f.accession, f.filingDate, f.restatement ? '13F-HR/A' : '13F-HR', f.cik, f.period]),
     ],
     COVERPAGE: [
-      ['ACCESSION_NUMBER', 'FILINGMANAGER_NAME', 'REPORTTYPE'],
-      ...filings.map((f) => [f.accession, `Manager ${f.cik}`, '13F HOLDINGS REPORT']),
+      ['ACCESSION_NUMBER', 'FILINGMANAGER_NAME', 'REPORTTYPE', 'AMENDMENTNO', 'AMENDMENTTYPE'],
+      ...filings.map((f) => [f.accession, `Manager ${f.cik}`, '13F HOLDINGS REPORT',
+        f.restatement ? '1' : '', f.restatement ? 'RESTATEMENT' : '']),
     ],
     SUMMARYPAGE: [
       ['ACCESSION_NUMBER', 'TABLEENTRYTOTAL', 'TABLEVALUETOTAL', 'ISCONFIDENTIALOMITTED'],
@@ -160,10 +176,11 @@ async function importRawInputs(dataDir: string, options: FixtureOptions) {
     writeFile(tickers, JSON.stringify(directory.slice(0, 2))),
   ]);
   await ingestForm4BulkZip(zip4, dataDir);
-  const imported = await ingest13fBulkZip(zip13f, dataDir, { companyTickersPath: tickers });
+  const seedCiks = new Set([MANAGER_A, MANAGER_B]);
+  const imported = await ingest13fBulkZip(zip13f, dataDir, { companyTickersPath: tickers, seedCiks });
   // Gamma's only as-of evidence is a dated directory snapshot. Its price filings came after quarter end.
   await writeFile(tickers, JSON.stringify(directory.slice(2)));
-  await ingest13fBulkZip(zip13f, dataDir, { companyTickersPath: tickers, companyTickersAsOf: '2026-08-01' });
+  await ingest13fBulkZip(zip13f, dataDir, { companyTickersPath: tickers, companyTickersAsOf: '2026-08-01', seedCiks });
   const raw13f = JSON.parse(await readFile(imported.path, 'utf8'));
   expect(raw13f.securityMappings).toBeUndefined();
   expect(raw13f.form4PriceAnchors).toBeUndefined();
@@ -228,16 +245,20 @@ describe('13F issuer mapping from native ingest inputs', () => {
   });
 
   it.each([
-    { title: 'Series A Preferred Stock', code: 'P', verified: false },
-    { title: 'Class B Common Stock', code: 'P', verified: false },
-    { title: 'Class A Non-Voting Common Stock', code: 'P', verified: false },
-    { title: 'Common Stock', code: 'P', verified: false },
-    { title: 'Class A Common Stock', code: 'S', verified: true },
-  ] as const)('checks $title ($code) against two Class A portfolios', async ({ title, code, verified }) => {
+    { title: 'Series A Preferred Stock', holdingTitle: 'CL A', code: 'P', verified: false },
+    { title: 'Class B Common Stock', holdingTitle: 'CL A', code: 'P', verified: false },
+    { title: 'Class A Non-Voting Common Stock', holdingTitle: 'CL A', code: 'P', verified: false },
+    { title: 'Common Stock', holdingTitle: 'CL A', code: 'P', verified: false },
+    { title: 'Class A Common Stock', holdingTitle: 'CL A', code: 'S', verified: true },
+    { title: 'Class A-2 Common Stock', holdingTitle: 'CLASS A-1 COMMON STOCK', code: 'S', verified: false },
+    { title: 'Class A/B Common Stock', holdingTitle: 'CL A', code: 'S', verified: false },
+    { title: 'Class A Common Stock', holdingTitle: 'CLASS A/B COMMON STOCK', code: 'S', verified: false },
+    { title: 'Class A-2 Common Stock', holdingTitle: 'CL A-2', code: 'S', verified: true },
+  ] as const)('checks $title ($code) against $holdingTitle portfolios', async ({ title, holdingTitle, code, verified }) => {
     const dataDir = await mkdtemp(join(tmpdir(), 'ar-13f-price-class-'));
     const manager = new SnapshotManager({ releasesDir: releasesDirFor(dataDir), pollIntervalMs: 60_000 });
     try {
-      await importRawInputs(dataDir, { alphaOnly: true, alphaTradeTitle: title, alphaTradeCode: code });
+      await importRawInputs(dataDir, { alphaOnly: true, alphaHoldingTitle: holdingTitle, alphaTradeTitle: title, alphaTradeCode: code });
       await buildRelease({ dataDir, releaseId: 'price-class' });
       await manager.start();
       const overlap = (await manager.getOverlap()).data;
@@ -245,17 +266,39 @@ describe('13F issuer mapping from native ingest inputs', () => {
         Array.from({ length: 2 }, () => verified ? 'verified' : 'withheld_unit_scale'),
       );
       expect(overlap.edges.map((e) => e.overlapPct)).toEqual(verified ? [100] : []);
-      if (code === 'S') expect((await manager.getTickerPivot(ALPHA.cik))!.data.form4Clusters).toEqual([]);
+      if (code === 'S' && verified) expect((await manager.getTickerPivot(ALPHA.cik))!.data.form4Clusters).toEqual([]);
     } finally {
       await manager.close();
       await rm(dataDir, { recursive: true, force: true });
     }
   });
 
-  it('keeps identical shares held when the same FIGI gains a dated mapping, including aliases with no FIGI', () => {
-    const securityId = `figi:${BETA_FIGI}`;
+  it.each(['pre-cutoff', 'superseded', 'contributing'] as const)(
+    'uses only contributing aliases for native price anchors when an exact-name peer is %s',
+    async (exactNamePeer) => {
+      const dataDir = await mkdtemp(join(tmpdir(), 'ar-13f-eligibility-'));
+      const manager = new SnapshotManager({ releasesDir: releasesDirFor(dataDir), pollIntervalMs: 60_000 });
+      try {
+        await importRawInputs(dataDir, { exactNamePeer });
+        await buildRelease({ dataDir, releaseId: 'contributing-aliases' });
+        await manager.start();
+        const overlap = (await manager.getOverlap({ quarter: '2026Q3' })).data;
+        const verified = exactNamePeer === 'contributing';
+        const status = verified ? 'verified' : 'withheld_unit_scale';
+        expect(overlap.managers.map((m) => [m.managerCik, m.status]).sort()).toEqual([[MANAGER_A, status], [MANAGER_B, status]]);
+        expect(overlap.edges.map((e) => e.overlapPct)).toEqual(verified ? [100] : []);
+      } finally {
+        await manager.close();
+        await rm(dataDir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.each([null, BETA_FIGI])('keeps identical shares held when the prior FIGI is %s and issuer evidence arrives in Q3', (priorFigi) => {
+    const securityId = `cusip:${hashCusip(BETA.cusip)}`;
+    const anchorId = `cusip:${hashCusip(GAMMA.cusip)}`;
     const filings = [
-      { managerCik: MANAGER_A, q: 2, name: BETA.holdingName, figi: BETA_FIGI },
+      { managerCik: MANAGER_A, q: 2, name: BETA.holdingName, figi: priorFigi },
       { managerCik: MANAGER_A, q: 3, name: BETA.holdingName, figi: BETA_FIGI },
       { managerCik: MANAGER_B, q: 3, name: 'BETA LABORATORIES', figi: null },
     ].map(({ managerCik, q, name, figi }) => ({
@@ -271,33 +314,44 @@ describe('13F issuer mapping from native ingest inputs', () => {
       amendmentNo: null,
       amendmentType: null,
       isConfidentialOmitted: 'N',
-      tableEntryTotal: 1,
+      tableEntryTotal: 2,
       tableValueTotal: 5000,
       sourceUrl: 'https://example.test/edgar',
-      holdings: [{
-        cusip: BETA.cusip,
-        figi,
-        nameOfIssuer: name,
+      holdings: [BETA, GAMMA].map((issuer) => ({
+        cusip: issuer.cusip,
+        figi: issuer === BETA ? figi : null,
+        nameOfIssuer: issuer === BETA ? name : issuer.holdingName,
         titleOfClass: 'COM',
-        value: 5000,
-        sshPrnamt: 100,
+        value: issuer === BETA ? 100 : 4900,
+        sshPrnamt: issuer === BETA ? 2 : 49,
         sshPrnamtType: 'SH',
         putCall: null,
         securityType: 'common_stock',
-      }],
+      })),
     }));
     const form4PriceAnchors = ['2026-06', '2026-09'].flatMap((month) =>
-      [25, 26, 27].map((day) => ({ securityId, transDate: `${month}-${day}`, transCode: 'P', pricePerShare: 50 })),
+      [25, 26, 27].map((day) => ({
+        securityId: anchorId, transDate: `${month}-${day}`, transCode: 'P', pricePerShare: GAMMA.price,
+      })),
     );
     const { cohort } = run13fPipeline(Form13fBundleInputSchema.parse({ filings, form4PriceAnchors }), {
-      companyTickers: [{ cik: BETA.cik, ticker: BETA.ticker, title: BETA.name, observedOn: '2026-08-01' }],
+      companyTickers: [
+        { cik: BETA.cik, ticker: BETA.ticker, title: BETA.name, observedOn: '2026-08-01' },
+        { cik: GAMMA.cik, ticker: GAMMA.ticker, title: GAMMA.name, observedOn: '2026-06-01' },
+      ],
     });
-    expect(cohort.positionsByManagerQuarter.get(managerQuarterKey(MANAGER_A, '2026Q2'))).toMatchObject([
-      { securityId, issuerCik: null },
-    ]);
-    expect(cohort.positionsByManagerQuarter.get(managerQuarterKey(MANAGER_A, '2026Q3'))).toMatchObject([
-      { securityId, issuerCik: BETA.cik, deltaStatus: 'held', shareDeltaPct: 0 },
-    ]);
-    expect(cohort.edgesAll).toMatchObject([{ overlapPct: 100, sharedHoldings: [{ securityId, issuerCik: BETA.cik }] }]);
+    expect(cohort.managers.map((m) => m.status)).toEqual(['verified', 'verified', 'verified']);
+    const prior = cohort.positionsByManagerQuarter.get(managerQuarterKey(MANAGER_A, '2026Q2'))!;
+    expect(prior.find((position) => position.securityId === securityId)).toMatchObject({
+      shares: 2, issuerCik: null, mapped: priorFigi !== null,
+    });
+    const current = cohort.positionsByManagerQuarter.get(managerQuarterKey(MANAGER_A, '2026Q3'))!;
+    expect(current.map((position) => position.deltaStatus)).toEqual(['held', 'held']);
+    expect(current.find((position) => position.securityId === securityId)).toMatchObject({
+      shares: 2, issuerCik: BETA.cik, shareDeltaPct: 0,
+    });
+    expect(cohort.edgesAll).toMatchObject([{ overlapPct: 100, sharedHoldings: [
+      { securityId: anchorId, issuerCik: GAMMA.cik }, { securityId, issuerCik: BETA.cik },
+    ] }]);
   });
 });

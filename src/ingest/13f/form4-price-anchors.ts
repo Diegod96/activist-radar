@@ -48,24 +48,35 @@ interface EquityClass {
 }
 
 function equityClass(title: string): EquityClass | null {
-  const words = title.toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim();
-  if (/\b(?:PFD|PREF\w*|ADR|ADS|DEPOSITARY|ETF|FUND|TRUST|UNITS?|WARRANTS?|RIGHTS?|OPTIONS?|NOTES?|BONDS?|CONVERTIBLE)\b/.test(words)) {
+  const source = title.normalize('NFKC').toUpperCase().replace(/[\u2010-\u2015]/g, '-').trim();
+  const words = source.replace(/[^A-Z0-9]+/g, ' ');
+  if (/\b(?:PFD|PREF\w*|ADR|ADS|DEPOSITARY|ETF|FUND|TRUST|UNITS?|WARRANTS?|RIGHTS?|OPTIONS?|NOTES?|BONDS?|CONVERTIBLE|SUBCLASS|SUBSERIES|TRANCHE)\b/.test(words)) {
     return null;
   }
   const common = /\b(?:COMMON|COM)\b/.test(words);
   const ordinary = /\b(?:ORDINARY|ORD)\b/.test(words);
   if (common && ordinary) return null;
-  const classMarkers = words.match(/\b(?:CLASS|CL|SERIES|SER)\b/g) ?? [];
-  const designations = [...words.matchAll(/\b(CLASS|CL|SERIES|SER) ([A-Z][A-Z0-9]{0,2}|\d+)\b/g)]
-    .map((match) => (match[1] === 'CLASS' || match[1] === 'CL' ? 'class ' : 'series ') + match[2]);
-  if (classMarkers.length !== designations.length || new Set(designations).size > 1 ||
-      (designations.length > 0 && /\b(?:AND|OR)\b/.test(words))) return null;
-  if (!common && !ordinary && !/^(?:CLASS|CL|SERIES|SER) (?:[A-Z][A-Z0-9]{0,2}|\d+)$/.test(words)) return null;
+  // Read the class from the original punctuation before normalizing the descriptive words.
+  const classMarkers = source.match(/\b(?:CLASS|CL|SERIES|SER)\b/g) ?? [];
+  const classes = [...source.matchAll(/\b(CLASS|CL|SERIES|SER)\s+([A-Z0-9]+(?:\s*-\s*[A-Z0-9]+)*)\b/g)];
+  if (classMarkers.length !== classes.length || (classes.length > 0 && /\b(?:AND|OR)\b/.test(words))) return null;
+  const designations = new Set<string>();
+  for (const match of classes) {
+    const label = match[2]!.replace(/\s/g, '');
+    const after = source.slice(match.index + match[0].length).replace(/^[\s,)]*/, '');
+    if (!label.split('-').every((part) => /^(?:[A-Z][A-Z0-9]{0,2}|\d+)$/.test(part)) ||
+        (after && !/^(?:COM|COMMON|ORD|ORDINARY|STOCK|SHARES?|SHS|PAR|(?:(?:NON|SUBORDINATE|MULTIPLE|SUPER|LIMITED|RESTRICTED)[ -]?)?VOTING)\b/.test(after))) {
+      return null;
+    }
+    const kind = match[1] === 'CLASS' || match[1] === 'CL' ? 'class' : 'series';
+    designations.add(`${kind} ${label}`);
+  }
+  if (designations.size > 1 || (!common && !ordinary && classes[0]?.[0] !== source)) return null;
   const voting = words.match(/\b(?:(?:NON|SUBORDINATE|MULTIPLE|SUPER|LIMITED|RESTRICTED) ?)?VOTING\b/g) ?? [];
   if (voting.length > 1) return null;
   return {
     kind: common ? 'common' : ordinary ? 'ordinary' : null,
-    designation: designations[0] ?? null,
+    designation: designations.values().next().value ?? null,
     voting: voting[0]?.replace(/ /g, '') ?? null,
   };
 }

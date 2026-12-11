@@ -1,7 +1,8 @@
 /**
  * Resolves a 13F INFOTABLE row to a stable `securityId`.
  *
- * Raw CUSIPs stay in ingestion inputs. Output carries the instrument's FIGI or a hash.
+ * Raw CUSIPs stay in ingestion inputs. Automatic identities use a validated CUSIP hash
+ * when available, so a newly reported FIGI or issuer does not change the position key.
  *
  * Priority (first tier with a mapping effective on or before the period wins; within a tier the
  * latest `effectiveDate` wins):
@@ -165,14 +166,20 @@ class HoldingIdentities {
 
   identify(holding: Form13fHoldingRawInput, period: string) {
     const reportedFigi = normalizedFigi(holding);
-    const dateKnown = holding.cusipHash === undefined ? undefined : this.datedCusipHashes.get(holding.cusipHash);
-    const hash = this.validRawHash(holding.cusip) ??
-      (holding.cusip === undefined && dateKnown !== undefined && dateKnown <= period ? holding.cusipHash! : null);
+    const reportedHash = holding.cusipHash ?? null;
+    const dateKnown = reportedHash === null ? undefined : this.datedCusipHashes.get(reportedHash);
+    const rawHash = this.validRawHash(holding.cusip) ??
+      (holding.cusip === undefined && dateKnown !== undefined && dateKnown <= period ? reportedHash : null);
+    const linkedHashes = keysAsOf(reportedFigi ? this.hashesByFigi.get(reportedFigi) : undefined, period);
+    const hash = rawHash ??
+      (holding.cusip === undefined && linkedHashes.length === 1 ? linkedHashes[0]! : null);
     const figis = keysAsOf(hash ? this.figisByHash.get(hash) : undefined, period);
     const figi = reportedFigi ?? (figis.length === 1 ? figis[0]! : null);
-    const hashes = keysAsOf(figi ? this.hashesByFigi.get(figi) : undefined, period);
-    const ambiguous = figis.length > 1 || hashes.length > 1;
-    const securityId = figi && !ambiguous ? `figi:${figi}` : hash ? `cusip:${hash}` : null;
+    const hashes = figi === reportedFigi ? linkedHashes : keysAsOf(figi ? this.hashesByFigi.get(figi) : undefined, period);
+    const ambiguous = figis.length > 1 || hashes.length > 1 ||
+      (reportedFigi !== null && figis.length === 1 && figis[0] !== reportedFigi) ||
+      (rawHash !== null && hashes.length === 1 && hashes[0] !== rawHash);
+    const securityId = hash ? `cusip:${hash}` : figi && !ambiguous ? `figi:${figi}` : null;
     return { hash, figi, securityId, ambiguous };
   }
 
@@ -231,7 +238,9 @@ export class SecurityResolver {
   resolve(holding: Form13fHoldingRawInput, periodOfReport: string): ResolvedSecurity {
     const identity = this.identities.identify(holding, periodOfReport);
     const { hash: observedHash, securityId: observedId } = identity;
-    const cusipHash = observedHash ?? holdingCusipHash(holding);
+    const cusipHash = holding.cusip
+      ? observedHash ?? hashCusip(holding.cusip)
+      : holding.cusipHash ?? observedHash ?? holdingCusipHash(holding);
     const canInfer = !identity.ambiguous && observedHash !== null && observedId !== null;
     const effective = (list: Form13fSecurityMappingInput[] | undefined, source: Form13fSecurityMappingSource) =>
       (list ?? []).filter((m) => m.source === source && m.effectiveDate <= periodOfReport);

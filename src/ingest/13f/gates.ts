@@ -23,7 +23,7 @@ import {
 } from '../../shared/contracts.ts';
 import type { CompanyTickerEntry } from './bulk-tsv-parser.ts';
 import type { IssuerEvidenceInputs } from './issuer-evidence.ts';
-import { filterPost2023Filings, reconcileManagerQuarterChain } from './coverage-chain.ts';
+import { scope13fFilings } from './coverage-chain.ts';
 import { holdingPositionKey, type EvaluatedHoldingRow, type EvaluatedManagerQuarter } from './portfolio.ts';
 import { periodToQuarterLabel, SecurityResolver, type ResolvedSecurity } from './security-resolver.ts';
 
@@ -322,8 +322,8 @@ function normalizedMicros(value: number, multiplier: number): bigint {
 
 /**
  * Evaluates a raw 13F bundle: post-2023 filter, security resolution, Gate B, Pass 1 (Gate A on
- * primary Form 4 prices for every filing), full-universe peer prices from Pass 1 anchored filings,
- * Pass 2 (Gate A again for seed filings not anchored in Pass 1), and the per-manager-quarter chain.
+ * primary Form 4 prices for every filing), full-universe peer prices from contributing filings
+ * anchored in Pass 1, and Pass 2 (Gate A again for seed filings not anchored in Pass 1).
  * Only seed-cohort managers (`isSeedCohort !== false`) are returned.
  */
 export function evaluate13fBundle(
@@ -331,8 +331,9 @@ export function evaluate13fBundle(
   options: Evaluate13fBundleOptions = {},
 ): Form13fBundleEvaluation {
   const parsed = Form13fBundleInputSchema.parse(bundle);
-  const { included, excluded } = filterPost2023Filings(parsed.filings);
-  const resolver = new SecurityResolver(parsed.securityMappings ?? [], options.companyTickers ?? [], options, parsed.filings);
+  const { included, excluded, chains, contributing } = scope13fFilings(parsed.filings);
+  const contributingAccessions = new Set(contributing.map((filing) => filing.accessionNumber));
+  const resolver = new SecurityResolver(parsed.securityMappings ?? [], options.companyTickers ?? [], options, contributing);
 
   const entries = included.map((filing) => {
     const resolved = filing.holdings.map((h) => resolver.resolve(h, filing.periodOfReport));
@@ -345,11 +346,12 @@ export function evaluate13fBundle(
   }
   const primary = computePrimaryReferencePrices(parsed.form4PriceAnchors ?? [], [...targets.values()]);
 
-  // Pass 1: every filing (seed and full universe) on primary prices.
+  // Audit every filing, but use only contributing rows for peer observations.
   const pass1 = entries.map((e) => evaluateUnitScaleGate(e.filing, e.resolved, primary, e.denominatorStatus));
   const anchored = entries
     .map((e, i) => ({ ...e, unitMultiplier: pass1[i]!.unitMultiplier }))
-    .filter((e, i): e is typeof e & { unitMultiplier: 1 | 1000 } => ANCHORED.has(pass1[i]!.unitStatus) && e.unitMultiplier !== null);
+    .filter((e, i): e is typeof e & { unitMultiplier: 1 | 1000 } =>
+      contributingAccessions.has(e.filing.accessionNumber) && ANCHORED.has(pass1[i]!.unitStatus) && e.unitMultiplier !== null);
   const peer = computePeerReferencePrices(anchored, primary);
   const merged: ReferencePriceMap = new Map([...primary, ...peer]);
 
@@ -366,7 +368,8 @@ export function evaluate13fBundle(
   const entryByAccession = new Map(entries.map((e) => [e.filing.accessionNumber, e]));
 
   const managerQuarters: EvaluatedManagerQuarter[] = [];
-  for (const chain of reconcileManagerQuarterChain(included.filter((f) => f.isSeedCohort !== false))) {
+  for (const chain of chains) {
+    if (!chain.steps.some(({ filing }) => filing.isSeedCohort !== false)) continue;
     const filings: Form13fFilingAudit[] = [];
     const contributingHoldings: EvaluatedHoldingRow[] = [];
     for (const step of chain.steps) {
