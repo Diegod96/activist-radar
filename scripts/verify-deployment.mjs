@@ -18,7 +18,6 @@ const repo = fileURLToPath(new URL('..', import.meta.url));
 const host = '127.0.0.1';
 const pagesPath = '/activist-radar/';
 const signal = new AbortController();
-const { deploy: { healthcheckTimeout } } = JSON.parse(readFileSync(join(repo, 'railway.json'), 'utf8'));
 const run = promisify(execFile);
 const localEnv = Object.fromEntries(
   ['PATH', 'HOME', 'TMPDIR', 'PNPM_HOME', 'COREPACK_HOME']
@@ -63,17 +62,22 @@ async function checkAssets(html, base) {
   }
 }
 
-async function waitForHealth(base, isRunning = async () => true) {
+export async function waitForHealth(base, isRunning = async () => true) {
+  const { deploy: { healthcheckTimeout } } = JSON.parse(readFileSync(join(repo, 'railway.json'), 'utf8'));
   const deadline = Date.now() + healthcheckTimeout * 1_000;
   while (Date.now() < deadline && await isRunning()) {
-    try {
-      const response = await fetch(new URL('/api/health', base), {
-        signal: AbortSignal.any([signal.signal, AbortSignal.timeout(1_000)]),
-      });
-      await response.body?.cancel();
-      if (response.ok && response.headers.get('content-type')?.startsWith('application/json')) return;
-    } catch (error) {
+    const response = await fetch(new URL('/api/health', base), {
+      redirect: 'manual',
+      signal: AbortSignal.any([signal.signal, AbortSignal.timeout(1_000)]),
+    }).catch((error) => {
       if (signal.signal.aborted) throw error;
+    });
+    if (response) {
+      await response.body?.cancel();
+      if (response.status >= 300 && response.status < 400) {
+        throw new Error(`/api/health returned HTTP ${response.status}; expected a direct response at ${base}`);
+      }
+      if (response.ok && response.headers.get('content-type')?.startsWith('application/json')) return;
     }
     await delay(200, undefined, { signal: signal.signal });
   }
@@ -132,6 +136,18 @@ async function checkRestart(withServer, readPointer) {
   console.log(`  Bootstrap and restart passed (${after.identity.releaseId}, pointer preserved)`);
 }
 
+export function checkDemoOverlapTour(snapshot) {
+  const { quarter, edgeId } = snapshot.tour.overlap;
+  // The demo contract uses |0 for the default variant without the common-stock filter.
+  const variant = snapshot.overlapByVariant[`${quarter}|0`];
+  assert(variant?.quarter === quarter && variant.commonStockOnly === false &&
+    variant.edges.some((edge) => edge.edgeId === edgeId && edge.quarterLabel === quarter),
+    `Demo overlap target ${edgeId} is missing from the default ${quarter} variant`);
+  const detail = snapshot.overlapEdgeDetails[`${edgeId}|0`]?.edge;
+  assert(detail?.edgeId === edgeId && detail.quarterLabel === quarter,
+    `Demo overlap detail for ${edgeId} is missing or mismatched for ${quarter}`);
+}
+
 async function checkPages(cwd) {
   await run('pnpm', ['build:demo'], { cwd, env: localEnv, signal: signal.signal });
   const root = join(cwd, 'dist/web');
@@ -150,8 +166,7 @@ async function checkPages(cwd) {
     assert(snapshot.overview.items.length > 0, 'Demo snapshot contains no overview items');
     assert(snapshot.campaignDetails[snapshot.tour.campaign.campaignKey], 'Demo campaign target is missing');
     assert(snapshot.clusterDetails[snapshot.tour.cluster.clusterId], 'Demo cluster target is missing');
-    assert(Object.values(snapshot.overlapByVariant).some((variant) =>
-      variant.edges.some((edge) => edge.edgeId === snapshot.tour.overlap.edgeId)), 'Demo overlap target is missing');
+    checkDemoOverlapTour(snapshot);
     console.log(`  Pages project-path artifact, assets, and snapshot passed (${snapshot.releaseId})`);
   } finally {
     await new Promise((resolve) => server.close(resolve));
@@ -225,20 +240,46 @@ async function checkLocal(cwd) {
   await checkPages(cwd);
 }
 
-async function checkImage(image) {
-  const docker = async (...args) => (await run('docker', args, { cwd: repo, timeout: 30_000 })).stdout.trim();
+async function withDockerCleanup(resource, work, cleanup) {
+  let workFailed = false;
+  try {
+    return await work();
+  } catch (error) {
+    workFailed = true;
+    throw error;
+  } finally {
+    try {
+      await cleanup();
+    } catch (error) {
+      const message = `Docker ${resource} cleanup failed: ${error.message}`;
+      if (!workFailed) throw new Error(message, { cause: error });
+      console.error(`[verify-deployment] ${message}`);
+    }
+  }
+}
+
+export async function checkImage(image, executeDocker = (args, timeout = 30_000) =>
+  run('docker', args, { cwd: repo, timeout })) {
+  const docker = async (...args) => (await executeDocker(args)).stdout.trim();
   const configuredHost = process.env.DOCKER_CONTEXT ? undefined : process.env.DOCKER_HOST;
   const endpoint = configuredHost || await docker('context', 'inspect', '--format', '{{.Endpoints.docker.Host}}');
   assert(endpoint.startsWith('unix://'), 'Use a local Docker context for the image check');
   await docker('image', 'inspect', '--', image);
-  const name = `activist-radar-verify-${randomUUID()}`;
+  const owner = randomUUID();
+  const name = `activist-radar-verify-${owner}`;
+  const label = `com.activist-radar.release-verification=${owner}`;
+  const ownsVolume = async () => (await docker('volume', 'ls', '--filter', `label=${label}`, '--format', '{{.Name}}'))
+    .split('\n').includes(name);
   const port = '3002'; // Exercise the PORT override Railway supplies at runtime.
-  await docker('volume', 'create', name);
-  try {
-    const withServer = async (check) => {
+  // A Docker CLI error can arrive after the daemon has created a resource. Discover
+  // it by the run's ownership label during cleanup, even without a returned ID.
+  await withDockerCleanup('volume', async () => {
+    await docker('volume', 'create', '--label', label, name);
+    assert(await ownsVolume(), `Docker volume ${name} is not owned by this check`);
+    const withServer = (check) => withDockerCleanup('container', async () => {
       signal.signal.throwIfAborted();
       await docker('create', '--pull=never', '--name', name, '--publish', `${host}::${port}`,
-        '--env', `PORT=${port}`, '--mount', `type=volume,source=${name},target=/data,volume-nocopy`, '--', image);
+        '--label', label, '--env', `PORT=${port}`, '--mount', `type=volume,source=${name},target=/data,volume-nocopy`, '--', image);
       try {
         await docker('start', name);
         const address = await docker('port', name, `${port}/tcp`);
@@ -246,20 +287,25 @@ async function checkImage(image) {
         await waitForHealth(base, async () => (await docker('inspect', '--format', '{{.State.Running}}', name)) === 'true');
         return await check(base);
       } catch (error) {
-        const logs = await run('docker', ['logs', '--tail', '100', name], { cwd: repo, timeout: 5_000 })
+        const logs = await executeDocker(['logs', '--tail', '100', name], 5_000)
           .catch(() => ({ stdout: '', stderr: 'Unable to read container logs' }));
         console.error(`${logs.stdout}${logs.stderr}`);
         throw error;
-      } finally {
-        await docker('rm', '--force', name);
       }
-    };
+    }, async () => {
+      const ids = (await docker('container', 'ls', '--all', '--no-trunc', '--filter', `label=${label}`, '--format', '{{.ID}}'))
+        .split('\n').filter(Boolean);
+      if (ids.length > 0) await docker('container', 'rm', '--force', ...ids);
+    });
     await checkRestart(withServer, async () => JSON.parse(await docker('exec', name, 'node', '--input-type=module', '-e',
       `import {readFileSync,statSync} from 'node:fs'; console.log(JSON.stringify((${pointerState})('/data/releases/current.json')));`)));
-    console.log(`  Docker image ${image} passed on a fresh volume and a replacement container`);
-  } finally {
-    await docker('volume', 'rm', name);
-  }
+  }, async () => {
+    if (!(await ownsVolume())) return;
+    await docker('volume', 'rm', name).catch((error) => {
+      if (!(error.stderr ?? '').trim().endsWith(': no such volume')) throw error;
+    });
+  });
+  console.log(`  Docker image ${image} passed on a fresh volume and a replacement container`);
 }
 
 async function main() {
@@ -269,11 +315,13 @@ async function main() {
   try { await checkLocal(cwd); } finally { await rm(cwd, { recursive: true, force: true }); }
 }
 
-process.once('SIGINT', () => signal.abort());
-process.once('SIGTERM', () => signal.abort());
-try {
-  await main();
-} catch (error) {
-  console.error('[verify-deployment]', error.message);
-  process.exitCode = 1;
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  process.once('SIGINT', () => signal.abort());
+  process.once('SIGTERM', () => signal.abort());
+  try {
+    await main();
+  } catch (error) {
+    console.error('[verify-deployment]', error.message);
+    process.exitCode = 1;
+  }
 }
