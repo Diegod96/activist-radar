@@ -45,6 +45,8 @@ Exit status `0` means preflight is ready or live execution completed. A low grad
 
 ## Sharing and verification
 
-The evaluation disables automatic tracing, including when global tracing flags are set. Live mode sends the case prompt to each opted-in provider. `--upload-langsmith` separately enables publication of the report's graded outcomes and run metadata to the `activist-radar-eval` LangSmith project. It requires `LANGSMITH_API_KEY` and publishes after grading. The local report records publication success or failure. CLI output, reports and publication omit API keys, prompts, raw model responses, refusal text and provider error messages.
+The evaluation suppresses automatic tracing and SDK debug logs. Live mode sends the case prompt to each opted-in provider. `--upload-langsmith` separately enables publication of the report's graded outcomes and run metadata to the `activist-radar-eval` LangSmith project. It requires `LANGSMITH_API_KEY` and publishes after grading. The default publication endpoint is `https://api.smith.langchain.com`. To use the hosted EU endpoint, set `LANGSMITH_ENDPOINT=https://eu.api.smith.langchain.com`. Conflicting or untrusted endpoint settings block preflight. The report uses the destination selected during preflight and rejects redirects.
+
+The local report records publication success or failure. CLI output, reports and publication omit API keys, prompts, raw model responses, refusal text and provider error messages.
 
 Run `pnpm test tests/cli/eval.test.ts tests/cli/eval-transport.test.ts tests/ai` for offline verification. Tests exercise all three provider adapters with mocked HTTP, deterministic grades, destination checks, and CLI and report redaction. Live provider and LangSmith access were left unverified for this change because no provider spend or upload was authorized.

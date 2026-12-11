@@ -202,7 +202,7 @@ export function detectRefusal(raw: unknown, method: PinnedAiProfile['structuredO
   if (typeof kwargs?.refusal === 'string' && kwargs.refusal !== '') return `refusal: ${kwargs.refusal}`;
 
   const metadata = asRecord(message.response_metadata);
-  for (const key of ['stop_reason', 'finish_reason', 'finishReason']) {
+  for (const key of ['stop_reason', 'finish_reason', 'finishReason', 'normalized_finish_reason']) {
     const reason = metadata?.[key];
     if (typeof reason === 'string' && REFUSAL_FINISH_REASONS.has(reason)) {
       const text = messageText(raw).trim();

@@ -4,18 +4,62 @@ import { readFileSync } from 'node:fs';
 const dataset = JSON.parse(readFileSync(new URL('./eval-13d.json', import.meta.url), 'utf8'));
 const campaignKey = (caseId) => dataset.cases.find((entry) => entry.caseId === caseId).campaign.campaignKey;
 const rateLimited = campaignKey('board-demand-slate');
+const incompleteEnvelope = campaignKey('strategic-review-demand');
+const refusal = campaignKey('governance-declassify-demand');
 const truncated = campaignKey('passive-boilerplate-empty');
+const explicitError = campaignKey('ownership-update-empty');
 const sentinel = 'PRIVATE_PROVIDER_SENTINEL';
 const hosts = new Set(['https://api.anthropic.com', 'https://api.openai.com', 'https://generativelanguage.googleapis.com']);
 
+function reply(origin, path, model, outcome) {
+  const text = outcome === 'explicit-error' ? '{"catalysts":[]}' : `{"catalysts":"${sentinel}`;
+  if (origin === 'https://api.anthropic.com') {
+    const content = outcome === 'refusal' ? [] : outcome === 'incomplete' ? [{ type: 'text' }] : [{ type: 'text', text }];
+    return {
+      id: 'msg_test', type: 'message', role: 'assistant', model, content,
+      stop_reason: outcome === 'refusal' ? 'refusal' : 'end_turn',
+      usage: { input_tokens: 25, output_tokens: 10 },
+    };
+  }
+  if (origin === 'https://api.openai.com' && path === '/v1/responses') {
+    const part = outcome === 'refusal'
+      ? { type: 'output_text', annotations: [], text: '{"catalysts":[]}' }
+      : outcome === 'incomplete' ? { type: 'output_text', annotations: [] } : { type: 'output_text', annotations: [], text };
+    return {
+      id: 'resp-test', object: 'response', created_at: 1, error: null, model,
+      status: outcome === 'refusal' ? 'incomplete' : 'completed',
+      incomplete_details: outcome === 'refusal' ? { reason: 'content_filter' } : null,
+      output: [{ id: 'msg-test', status: 'completed', type: 'message', role: 'assistant', content: [part] }],
+      usage: { input_tokens: 25, output_tokens: 10, total_tokens: 35 },
+    };
+  }
+  if (origin === 'https://api.openai.com') {
+    const message = outcome === 'refusal' ? { role: 'assistant', content: null, refusal: sentinel } :
+      outcome === 'incomplete' ? {} : { role: 'assistant', content: text };
+    return {
+      id: 'chatcmpl-test', object: 'chat.completion', created: 1, model,
+      choices: [{ index: 0, message, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 25, completion_tokens: 10, total_tokens: 35 },
+    };
+  }
+
+  if (outcome === 'refusal') return { promptFeedback: { blockReason: 'SAFETY', blockReasonMessage: sentinel } };
+  const parts = [{ functionCall: { name: 'extract_13d_catalysts', args: { catalysts: outcome === 'explicit-error' ? [] : sentinel } } }];
+  return {
+    candidates: [{ content: outcome === 'incomplete' ? {} : { role: 'model', parts }, finishReason: 'STOP', index: 0 }],
+    usageMetadata: { promptTokenCount: 25, candidatesTokenCount: 10, totalTokenCount: 35 },
+  };
+}
+
 globalThis.fetch = async (input, init) => {
   const request = new Request(input, init);
-  const { origin } = new URL(request.url);
+  const { origin, pathname } = new URL(request.url);
   if (!hosts.has(origin) || request.redirect !== 'error' || request.method !== 'POST') {
     throw new Error('Unexpected eval transport request');
   }
   const prompt = await request.text();
   const { model } = JSON.parse(prompt);
+  if (model?.includes('gpt-5.2-pro') && pathname !== '/v1/responses') throw new Error('Expected the Responses API');
   if (prompt.includes(rateLimited)) {
     const error = origin === 'https://generativelanguage.googleapis.com'
       ? { error: { code: 429, status: 'RESOURCE_EXHAUSTED', message: sentinel } }
@@ -25,28 +69,10 @@ globalThis.fetch = async (input, init) => {
   if (prompt.includes(truncated)) {
     return new Response(`{"data":"${sentinel}`, { status: 200, headers: { 'content-type': 'application/json' } });
   }
-
-  // Valid provider envelopes containing malformed generated output.
-  if (origin === 'https://api.anthropic.com') {
-    return Response.json({
-      id: 'msg_test', type: 'message', role: 'assistant', model,
-      content: [{ type: 'text', text: `{"catalysts":"${sentinel}` }], stop_reason: 'end_turn',
-      usage: { input_tokens: 25, output_tokens: 10 },
-    });
+  if (prompt.includes(incompleteEnvelope)) return Response.json(reply(origin, pathname, model, 'incomplete'));
+  if (prompt.includes(refusal)) return Response.json(reply(origin, pathname, model, 'refusal'));
+  if (prompt.includes(explicitError)) {
+    return Response.json({ ...reply(origin, pathname, model, 'explicit-error'), error: { code: 'server_error', message: sentinel } });
   }
-  if (origin === 'https://api.openai.com') {
-    return Response.json({
-      id: 'chatcmpl-test', object: 'chat.completion', created: 1, model,
-      choices: [{ index: 0, message: { role: 'assistant', content: `{"catalysts":"${sentinel}` }, finish_reason: 'stop' }],
-      usage: { prompt_tokens: 25, completion_tokens: 10, total_tokens: 35 },
-    });
-  }
-  return Response.json({
-    candidates: [{
-      content: { role: 'model', parts: [{ functionCall: { name: 'extract_13d_catalysts', args: { catalysts: sentinel } } }] },
-      finishReason: 'STOP',
-      index: 0,
-    }],
-    usageMetadata: { promptTokenCount: 25, candidatesTokenCount: 10, totalTokenCount: 35 },
-  });
+  return Response.json(reply(origin, pathname, model, 'invalid-model-output'));
 };

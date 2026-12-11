@@ -10,9 +10,11 @@ import {
   verifyProviderEnvelope,
 } from '../../src/ai/evaluation-transport.ts';
 import { DEFAULT_EVAL_PROFILES, runEval, runEvalCli } from '../../src/cli/eval.ts';
+import type { ExtractionModelInvoker } from '../../src/ai/providers.ts';
 import { makeTempDir } from '../ai/fixtures.ts';
 
 const PROFILES = [...DEFAULT_EVAL_PROFILES, 'google:gemini-2.5-pro-002'];
+const RESPONSES_PROFILE = 'openai:gpt-5.2-pro-2026-08-01';
 const PROVIDER_KEYS = {
   ANTHROPIC_API_KEY: 'fake-anthropic-key',
   OPENAI_API_KEY: 'fake-openai-key',
@@ -21,10 +23,117 @@ const PROVIDER_KEYS = {
 };
 const DATASET = fileURLToPath(new URL('../fixtures/eval-13d.json', import.meta.url));
 const BOILERPLATE_CASE = 'passive-boilerplate-empty';
+const DEBUG_ENDPOINT = 'https://private-langsmith-endpoint.invalid/sentinel';
+const EU_ENDPOINT = 'https://eu.api.smith.langchain.com';
+const emptyExtraction: ExtractionModelInvoker = async () => ({ parsedOutput: { catalysts: [] }, refusalReason: null });
+
+async function runStandaloneCli(args: string[], env: NodeJS.ProcessEnv = {}) {
+  const cli = fileURLToPath(new URL('../../src/cli/eval.ts', import.meta.url));
+  const mockHttp = fileURLToPath(new URL('../fixtures/eval-provider-transport.mjs', import.meta.url));
+  const result = await promisify(execFile)(process.execPath, [
+    '--import', 'tsx', '--import', mockHttp, cli, '--dataset', DATASET, ...args,
+  ], { env: { ...PROVIDER_KEYS, PATH: process.env.PATH, ...env }, timeout: 35_000 })
+    .then((output) => ({ ...output, code: 0 }))
+    .catch((error: unknown) => error);
+  return result as { code: number; stdout: string; stderr: string };
+}
 
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
+});
+
+describe('explicit LangSmith publication', () => {
+  it.each([
+    ['LANGSMITH_ENDPOINT', 'http://api.smith.langchain.com/'],
+    ['LANGSMITH_ENDPOINT', DEBUG_ENDPOINT],
+    ['LANGSMITH_ENDPOINT', 'https://api.smith.langchain.com.invalid/'],
+    ['LANGSMITH_ENDPOINT', 'https://private-key@api.smith.langchain.com/'],
+    ['LANGCHAIN_ENDPOINT', DEBUG_ENDPOINT],
+  ])('blocks an unsafe %s before any provider or publication request', async (key, value) => {
+    const fetch = vi.spyOn(globalThis, 'fetch');
+    const result = await runEval({
+      live: true, uploadLangSmith: true, env: { ...PROVIDER_KEYS, [key]: value },
+      datasetPath: DATASET, caseIds: [BOILERPLATE_CASE],
+    });
+    expect(result).toMatchObject({
+      mode: 'preflight', status: 'blocked', plan: {
+        incompatiblePublicationEnv: [key], blockers: ['incompatible_langsmith_endpoint'], settings: { publicationEndpoint: null },
+      },
+    });
+    expect(JSON.stringify(result)).not.toContain(value);
+    expect(fetch.mock.calls).toHaveLength(0);
+  });
+
+  it('blocks conflicting trusted regional endpoint settings', async () => {
+    const result = await runEval({
+      uploadLangSmith: true, datasetPath: DATASET, caseIds: [BOILERPLATE_CASE],
+      env: { ...PROVIDER_KEYS, LANGSMITH_ENDPOINT: EU_ENDPOINT, LANGCHAIN_ENDPOINT: 'https://api.smith.langchain.com' },
+    });
+    expect(result).toMatchObject({
+      mode: 'preflight', status: 'blocked', plan: {
+        incompatiblePublicationEnv: ['LANGSMITH_ENDPOINT', 'LANGCHAIN_ENDPOINT'], blockers: ['incompatible_langsmith_endpoint'],
+      },
+    });
+  });
+
+  it('pins a configured trusted EU endpoint through a late override and suppresses SDK debug output', async () => {
+    const { dir, cleanup } = await makeTempDir();
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({}));
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.stubEnv('LANGSMITH_DEBUG', 'true');
+    try {
+      const result = await runEval({
+        live: true, uploadLangSmith: true, env: { ...PROVIDER_KEYS, LANGSMITH_ENDPOINT: `${EU_ENDPOINT}/` },
+        datasetPath: DATASET, caseIds: [BOILERPLATE_CASE], outputPath: join(dir, 'report.json'),
+        modelInvokerFactory: () => {
+          vi.stubEnv('LANGSMITH_ENDPOINT', DEBUG_ENDPOINT);
+          return emptyExtraction;
+        },
+      });
+      expect(result).toMatchObject({ mode: 'live', upload: 'completed', plan: { settings: { publicationEndpoint: EU_ENDPOINT } } });
+      expect(fetch.mock.calls).toHaveLength(1);
+      const [input, init] = fetch.mock.calls[0]!;
+      const request = new Request(input, init);
+      expect(request.url).toBe(`${EU_ENDPOINT}/runs`);
+      expect(request.headers.get('x-api-key')).toBe(PROVIDER_KEYS.LANGSMITH_API_KEY);
+      expect(request.redirect).toBe('error');
+      expect(log.mock.calls).toHaveLength(0);
+      expect(error.mock.calls).toHaveLength(0);
+      expect(process.env.LANGSMITH_DEBUG).toBe('true');
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it('keeps publication errors private, rejects redirects and restores debug state on failure', async () => {
+    const { dir, cleanup } = await makeTempDir();
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const request = new Request(input, init);
+      if (request.redirect === 'error') throw Object.assign(new TypeError(DEBUG_ENDPOINT), { status: 403 });
+      return Response.redirect(DEBUG_ENDPOINT, 307);
+    });
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.stubEnv('LANGSMITH_DEBUG', 'true');
+    try {
+      const outputPath = join(dir, 'report.json');
+      const result = await runEval({
+        live: true, uploadLangSmith: true, env: PROVIDER_KEYS, datasetPath: DATASET,
+        caseIds: [BOILERPLATE_CASE], outputPath, modelInvokerFactory: () => emptyExtraction,
+      });
+      expect(result).toMatchObject({ mode: 'live', status: 'completed', upload: 'failed' });
+      expect(fetch.mock.calls).toHaveLength(1);
+      expect(fetch.mock.calls[0]).toMatchObject(['https://api.smith.langchain.com/runs', { redirect: 'error' }]);
+      expect(await readFile(outputPath, 'utf8')).not.toContain(DEBUG_ENDPOINT);
+      expect(log.mock.calls).toHaveLength(0);
+      expect(error.mock.calls).toHaveLength(0);
+      expect(process.env.LANGSMITH_DEBUG).toBe('true');
+    } finally {
+      await cleanup();
+    }
+  });
 });
 
 describe('eval transport preflight', () => {
@@ -94,6 +203,20 @@ describe('eval transport boundary', () => {
       .rejects.toMatchObject({ name: 'InvalidProviderEnvelopeError', message: 'Provider returned a malformed response envelope' });
   });
 
+  it.each([
+    ['anthropic', '/v1/messages', { content: [], stop_reason: 'refusal' }],
+    ['openai', '/v1/chat/completions', { choices: [{ message: { role: 'assistant' }, finish_reason: 'content_filter' }] }],
+    ['openai', '/v1/responses', {
+      status: 'incomplete', incomplete_details: { reason: 'content_filter' }, output: [{ type: 'message', role: 'assistant', content: [] }],
+    }],
+    ['openai', '/v1/responses', {
+      status: 'completed', output: [{ type: 'message', role: 'assistant', content: [{ type: 'refusal', refusal: 'test refusal' }] }],
+    }],
+    ['google', '/v1beta/models/test:generateContent', { candidates: [{ finishReason: 'SAFETY' }] }],
+  ] as const)('accepts an explicit refusal or safety block in a valid %s envelope', async (provider, path, payload) => {
+    await expect(verifyProviderEnvelope(provider, Response.json(payload), path)).resolves.toBeUndefined();
+  });
+
   it('blocks a base URL override activated after preflight and rejects redirect following', async () => {
     const { dir, cleanup } = await makeTempDir();
     const destinations: string[] = [];
@@ -130,6 +253,16 @@ describe('eval transport boundary', () => {
 });
 
 describe('standalone eval CLI with mocked HTTP', () => {
+  it('emits clean local-only preflight JSON with debug and a private LangSmith endpoint configured', async () => {
+    const { code, stdout, stderr } = await runStandaloneCli(['--preflight', '--local-only', '--cases', BOILERPLATE_CASE], {
+      LANGSMITH_DEBUG: 'true', LANGSMITH_ENDPOINT: DEBUG_ENDPOINT,
+    });
+    expect(code).toBe(0);
+    expect(stderr).toBe('');
+    expect(JSON.parse(stdout)).toMatchObject({ mode: 'preflight', status: 'ready' });
+    expect(stdout).not.toContain(DEBUG_ENDPOINT);
+  }, 20_000);
+
   it('gates all providers with --live --local-only when LangSmith routing is enabled', async () => {
     const fetch = vi.spyOn(globalThis, 'fetch');
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
@@ -146,45 +279,47 @@ describe('standalone eval CLI with mocked HTTP', () => {
     expect(fetch.mock.calls).toHaveLength(0);
   });
 
-  it('emits one JSON document and empty stderr for retries, malformed envelopes, and malformed generated content', async () => {
-    const cli = fileURLToPath(new URL('../../src/cli/eval.ts', import.meta.url));
-    const mockHttp = fileURLToPath(new URL('../fixtures/eval-provider-transport.mjs', import.meta.url));
+  it('emits clean JSON for transport failures, refusals, and invalid generated output with debug enabled', async () => {
     const { dir, cleanup } = await makeTempDir();
     const outputPath = join(dir, 'report.json');
     try {
-      const result = await promisify(execFile)(process.execPath, [
-        '--import', 'tsx', '--import', mockHttp, cli, '--live', '--local-only',
-        '--profiles', PROFILES.join(','), '--dataset', DATASET, '--output', outputPath,
-        '--cases', 'board-demand-slate,passive-boilerplate-empty,ownership-update-empty',
-      ], {
-        env: { ...PROVIDER_KEYS, PATH: process.env.PATH },
-        timeout: 25_000,
-      }).catch((error: unknown) => error);
-      const { code, stdout, stderr } = result as { code: unknown; stdout: string; stderr: string };
+      const profiles = [...PROFILES, RESPONSES_PROFILE];
+      const { code, stdout, stderr } = await runStandaloneCli([
+        '--live', '--local-only', '--profiles', profiles.join(','), '--output', outputPath, '--concurrency', '4',
+        '--cases', [
+          'board-demand-slate', 'strategic-review-demand', 'buyback-proposal', 'governance-declassify-demand',
+          BOILERPLATE_CASE, 'ownership-update-empty',
+        ].join(','),
+      ], { LANGSMITH_DEBUG: 'true', LANGSMITH_ENDPOINT: DEBUG_ENDPOINT });
       expect(code).toBe(1);
       expect(stderr).toBe('');
       expect(stdout).toBe(await readFile(outputPath, 'utf8'));
       expect(stdout).not.toContain('PRIVATE_PROVIDER_SENTINEL');
+      expect(stdout).not.toContain(DEBUG_ENDPOINT);
       for (const value of Object.values(PROVIDER_KEYS)) expect(stdout).not.toContain(value);
 
       const parsed = JSON.parse(stdout);
       expect(parsed).toMatchObject({ mode: 'live', status: 'incomplete', upload: 'disabled' });
-      expect(parsed.profiles.map((profile: { provider: string }) => profile.provider)).toEqual(['anthropic', 'openai', 'google']);
+      expect(parsed.profiles.map((profile: { aiProfile: string }) => profile.aiProfile)).toEqual(profiles);
       for (const profile of parsed.profiles) {
         expect(profile).toMatchObject({
-          counts: { model_failure: 1, execution_error: 2, pass: 0, skipped: 0 },
+          counts: { model_failure: 2, execution_error: 4, pass: 0, skipped: 0 },
           rates: { overallExactMatch: 0 },
           perCase: [
             { caseId: 'board-demand-slate', status: 'execution_error', error: 'provider_http', httpStatus: 429, providerRequests: 3 },
+            { caseId: 'strategic-review-demand', status: 'execution_error', error: 'provider_transport', providerRequests: 3 },
+            { caseId: 'buyback-proposal', status: 'model_failure', providerRequests: 2, grade: { overallExactMatch: 0 } },
+            { caseId: 'governance-declassify-demand', status: 'model_failure', providerRequests: 2, grade: { overallExactMatch: 0 } },
             { caseId: BOILERPLATE_CASE, status: 'execution_error', error: 'provider_transport', httpStatus: null, providerRequests: 3 },
-            { caseId: 'ownership-update-empty', status: 'model_failure', providerRequests: 2, grade: { overallExactMatch: 0 } },
+            { caseId: 'ownership-update-empty', status: 'execution_error', error: 'provider_transport', providerRequests: 3 },
           ],
         });
-        expect(profile.perCase[0]).not.toHaveProperty('grade');
-        expect(profile.perCase[1]).not.toHaveProperty('grade');
+        for (const outcome of profile.perCase.filter(({ status }: { status: string }) => status === 'execution_error')) {
+          expect(outcome).not.toHaveProperty('grade');
+        }
       }
     } finally {
       await cleanup();
     }
-  }, 30_000);
+  }, 40_000);
 });

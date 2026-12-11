@@ -20,6 +20,7 @@ import {
   InvalidProviderEnvelopeError,
   ProviderDestinationError,
   incompatibleRoutingKeys,
+  langSmithPublicationDestination,
   requireDirectProviderDestination,
   verifyProviderEnvelope,
 } from '../ai/evaluation-transport.ts';
@@ -41,6 +42,7 @@ const MAX_REQUESTS_PER_CASE = MAX_EXTRACTION_ATTEMPTS * TRANSIENT_RETRY_MAX_ATTE
 const liveComparisons = pLimit(1);
 const TRACE_AND_VERBOSE_FLAGS = [
   'LANGSMITH_TRACING', 'LANGSMITH_TRACING_V2', 'LANGCHAIN_TRACING', 'LANGCHAIN_TRACING_V2', 'LANGCHAIN_VERBOSE',
+  'LANGSMITH_DEBUG',
 ];
 
 class EvalInputError extends Error {}
@@ -67,6 +69,7 @@ interface EvalPlan {
     maxOutputTokens: number;
     maxPromptChars: number;
     uploadLangSmith: boolean;
+    publicationEndpoint: string | null;
   };
   profiles: Array<PinnedAiProfile & {
     extractionVersions: { reconstruction: string; verifier: string; schema: string; prompt: string };
@@ -74,7 +77,11 @@ interface EvalPlan {
   }>;
   cases: Array<{ caseId: string; promptChars: number; skipReason: SkipReason | null }>;
   incompatibleRoutingEnv: string[];
-  blockers: Array<'missing_provider_keys' | 'missing_langsmith_key' | 'request_budget_exceeded' | 'no_eligible_cases' | 'incompatible_provider_routing'>;
+  incompatiblePublicationEnv: string[];
+  blockers: Array<
+    'missing_provider_keys' | 'missing_langsmith_key' | 'request_budget_exceeded' | 'no_eligible_cases' |
+    'incompatible_provider_routing' | 'incompatible_langsmith_endpoint'
+  >;
 }
 
 type CaseOutcome = {
@@ -186,6 +193,7 @@ async function prepareEval(options: RunEvalOptions, env: NodeJS.ProcessEnv, star
   const eligibleCaseCount = cases.filter(({ skipReason }) => skipReason === null).length;
   const maxProviderRequests = eligibleCaseCount * profiles.length * MAX_REQUESTS_PER_CASE;
   const uploadLangSmith = options.uploadLangSmith ?? false;
+  const publication = uploadLangSmith ? langSmithPublicationDestination(env) : { endpoint: null, incompatibleEnv: [] };
   const incompatibleRoutingEnv = incompatibleRoutingKeys(profiles.map(({ provider }) => provider), env);
   const blockers: EvalPlan['blockers'] = [];
   if (planProfiles.some(({ missingEnv }) => missingEnv !== null)) blockers.push('missing_provider_keys');
@@ -193,6 +201,7 @@ async function prepareEval(options: RunEvalOptions, env: NodeJS.ProcessEnv, star
   if (maxProviderRequests > requestBudget) blockers.push('request_budget_exceeded');
   if (eligibleCaseCount === 0) blockers.push('no_eligible_cases');
   if (incompatibleRoutingEnv.length > 0) blockers.push('incompatible_provider_routing');
+  if (publication.incompatibleEnv.length > 0) blockers.push('incompatible_langsmith_endpoint');
 
   const plan: EvalPlan = {
     schemaVersion: 1,
@@ -209,10 +218,12 @@ async function prepareEval(options: RunEvalOptions, env: NodeJS.ProcessEnv, star
       maxOutputTokens: MAX_OUTPUT_TOKENS,
       maxPromptChars: MAX_EXTRACTION_PROMPT_CHARS,
       uploadLangSmith,
+      publicationEndpoint: publication.endpoint,
     },
     profiles: planProfiles,
     cases: cases.map(({ caseId, promptChars, skipReason }) => ({ caseId, promptChars, skipReason })),
     incompatibleRoutingEnv,
+    incompatiblePublicationEnv: publication.incompatibleEnv,
     blockers,
   };
   return { plan, cases };
@@ -238,7 +249,7 @@ async function evaluateCase(
       throw new Error('Provider request limit reached');
     }
     try {
-      requireDirectProviderDestination(profile.provider, input);
+      const destination = requireDirectProviderDestination(profile.provider, input);
       const request = new Request(input, init);
       deadline = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
       fetchFailed = false;
@@ -247,7 +258,7 @@ async function evaluateCase(
         signal: AbortSignal.any([request.signal, deadline]),
         redirect: 'error',
       });
-      await verifyProviderEnvelope(profile.provider, response);
+      await verifyProviderEnvelope(profile.provider, response, destination.pathname);
       return response;
     } catch (error) {
       if (error instanceof ProviderDestinationError || error instanceof InvalidProviderEnvelopeError) boundaryError = error;
@@ -321,14 +332,23 @@ function summarize(profile: PinnedAiProfile, perCase: CaseOutcome[]): ProfileOut
 }
 
 async function publishReport(report: EvalReport, apiKey: string): Promise<void> {
+  const apiUrl = report.plan.settings.publicationEndpoint;
+  if (!apiUrl) throw new Error('Missing trusted LangSmith publication endpoint');
   const { Client } = await import('langsmith');
   const client = new Client({
     apiKey,
+    apiUrl,
     autoBatchTracing: false,
     debug: false,
     omitTracedRuntimeInfo: true,
     tracingSamplingRate: 1,
-    fetchOptions: { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS), redirect: 'error' },
+    fetchOptions: { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) },
+    fetchImplementation: async (input, init) => {
+      const requestUrl = input instanceof Request ? input.url : String(input);
+      const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+      if (requestUrl !== `${apiUrl}/runs` || method !== 'POST') throw new Error('Unexpected LangSmith publication request');
+      return globalThis.fetch(input, { ...init, redirect: 'error' });
+    },
   });
   await client.createRun({
     id: randomUUID(),
@@ -345,28 +365,32 @@ async function publishReport(report: EvalReport, apiKey: string): Promise<void> 
   });
 }
 
-async function compareWithoutTracing(plan: EvalPlan, cases: PreparedCase[], env: NodeJS.ProcessEnv, options: RunEvalOptions) {
+async function withQuietSdkEnvironment<T>(run: () => Promise<T>): Promise<T> {
   // Nested LangChain calls can re-read process flags even in a disabled trace context.
   const previous = TRACE_AND_VERBOSE_FLAGS.map((key) => [key, process.env[key]] as const);
   for (const key of TRACE_AND_VERBOSE_FLAGS) process.env[key] = 'false';
   try {
-    const { traceable } = await import('langsmith/traceable');
-    return await traceable(async () => {
-      const results: ProfileOutcome[] = [];
-      const limit = pLimit(plan.settings.concurrency);
-      for (const profile of plan.profiles) {
-        const apiKey = resolveProviderApiKey(profile.provider, env);
-        const perCase = await Promise.all(cases.map((entry) => limit(() => evaluateCase(entry, profile, apiKey, options))));
-        results.push(summarize(profile, perCase));
-      }
-      return results;
-    }, { tracingEnabled: false })();
+    return await run();
   } finally {
     for (const [key, value] of previous) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
   }
+}
+
+async function compareWithoutTracing(plan: EvalPlan, cases: PreparedCase[], env: NodeJS.ProcessEnv, options: RunEvalOptions) {
+  const { traceable } = await import('langsmith/traceable');
+  return traceable(async () => {
+    const results: ProfileOutcome[] = [];
+    const limit = pLimit(plan.settings.concurrency);
+    for (const profile of plan.profiles) {
+      const apiKey = resolveProviderApiKey(profile.provider, env);
+      const perCase = await Promise.all(cases.map((entry) => limit(() => evaluateCase(entry, profile, apiKey, options))));
+      results.push(summarize(profile, perCase));
+    }
+    return results;
+  }, { tracingEnabled: false })();
 }
 
 async function compare(plan: EvalPlan, cases: PreparedCase[], env: NodeJS.ProcessEnv, startedAt: string, options: RunEvalOptions) {
@@ -411,7 +435,7 @@ export async function runEval(options: RunEvalOptions = {}) {
   if (!options.live || plan.blockers.length > 0) {
     return { mode: 'preflight' as const, status: plan.blockers.length ? 'blocked' as const : 'ready' as const, plan };
   }
-  return liveComparisons(() => compare(plan, cases, env, startedAt, options));
+  return liveComparisons(() => withQuietSdkEnvironment(() => compare(plan, cases, env, startedAt, options)));
 }
 
 const USAGE = `Usage: pnpm eval [--live | --preflight] [--profiles <p1,p2>] [--dataset <path>]
