@@ -138,7 +138,11 @@ export function TickerPivotBar({
   const result: TickerPivotResult | undefined = pivot.data;
   const data = result?.kind === 'ok' ? result.envelope.data : null;
   const counts = data
-    ? { '13f': data.f13Holders.length, form4: data.form4Clusters.length, '13d': data.campaigns13d.length }
+    ? {
+        '13f': new Set(data.f13Holders.filter((holder) => holder.deltaStatus !== 'exited').map((holder) => holder.managerCik)).size,
+        form4: data.form4Clusters.length,
+        '13d': data.campaigns13d.length,
+      }
     : result?.kind === 'not_found'
       ? { '13f': 0, form4: 0, '13d': 0 }
       : null;

@@ -332,7 +332,7 @@ export function evaluate13fBundle(
 ): Form13fBundleEvaluation {
   const parsed = Form13fBundleInputSchema.parse(bundle);
   const { included, excluded } = filterPost2023Filings(parsed.filings);
-  const resolver = new SecurityResolver(parsed.securityMappings ?? [], options.companyTickers ?? [], options);
+  const resolver = new SecurityResolver(parsed.securityMappings ?? [], options.companyTickers ?? [], options, parsed.filings);
 
   const entries = included.map((filing) => {
     const resolved = filing.holdings.map((h) => resolver.resolve(h, filing.periodOfReport));

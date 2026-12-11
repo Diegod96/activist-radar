@@ -7,6 +7,7 @@ import {
   priorQuarterLabel,
   resolveHoldingSecurity,
   SecurityResolver,
+  validCusipHash,
 } from '../../../src/ingest/13f/security-resolver.ts';
 import { sha256String } from '../../../src/shared/hash.ts';
 
@@ -83,7 +84,7 @@ describe('SecurityResolver priority', () => {
     }
     expect(order).toEqual(['13d_xml', 'company_tickers', 'infotable_figi', 'openfigi']);
     expect(resolveHoldingSecurity(holding(), PERIOD, [])).toEqual({
-      securityId: `unresolved:${hashCusip(CUSIP)}`,
+      securityId: `cusip:${hashCusip(CUSIP)}`,
       mapped: false,
       issuerCik: null,
       ticker: null,
@@ -205,5 +206,53 @@ describe('automatic issuer mappings', () => {
     const classB = resolver.resolve(holding({ cusip: '037833209', titleOfClass: 'CLASS B' }), PERIOD);
     expect(classB.issuerCik).toBe(common.issuerCik);
     expect(classB.securityId).not.toBe(common.securityId);
+  });
+
+  it('treats uncorroborated Form 4 names as dated vetoes even without a ticker', () => {
+    const resolver = new SecurityResolver([], [{ ...apple, observedOn: '2026-05-01' }], {
+      form4Issuers: [{
+        issuerCik: '0000320194', issuerName: 'Apple, Inc.', ticker: null, filingDate: '2026-08-01',
+      }],
+    });
+    expect(resolver.resolve(holding(), '2026-06-30')).toMatchObject({ issuerCik: apple.cik, ticker: 'AAPL' });
+    expect(resolver.resolve(holding(), PERIOD)).toMatchObject({ issuerCik: null, mapped: false });
+  });
+
+  it('requires reciprocal ticker uniqueness and leaves a reused ticker unassigned after the conflict', () => {
+    const symbolOnly = mapping({ source: 'openfigi', issuerCik: null, ticker: 'AAPL' });
+    const directory = [{ ...apple, observedOn: '2026-05-01' }];
+    const resolver = new SecurityResolver([symbolOnly], directory, {
+      issuerCusips: [xml],
+      form4Issuers: [{
+        issuerCik: '0000320194', issuerName: 'A Different Company', ticker: 'AAPL', filingDate: '2026-08-01',
+      }],
+    });
+    expect(resolver.resolve(holding(), '2026-06-30')).toMatchObject({ issuerCik: apple.cik, ticker: 'AAPL' });
+    expect(resolver.resolve(holding(), PERIOD)).toMatchObject({ source: '13d_xml', issuerCik: apple.cik, ticker: null });
+    const nameUnmatched = holding({ nameOfIssuer: 'UNLISTED ALIAS' });
+    const tickerOnly = new SecurityResolver([symbolOnly], directory, {
+      form4Issuers: [{ issuerCik: '0000320194', issuerName: 'Other', ticker: 'AAPL', filingDate: '2026-08-01' }],
+    });
+    expect(tickerOnly.resolve(nameUnmatched, '2026-06-30').issuerCik).toBe(apple.cik);
+    expect(tickerOnly.resolve(nameUnmatched, PERIOD).issuerCik).toBeNull();
+    const multipleSymbols = new SecurityResolver([], [...directory, { ...apple, ticker: 'AAPL.B', observedOn: '2026-08-01' }]);
+    expect(multipleSymbols.resolve(holding(), PERIOD)).toMatchObject({ mapped: false, issuerCik: null });
+  });
+
+  it.each(['000000000', 'NOTACUSIP', '037833101', 'AAAAAAAA6', '03783310', '03783310*'])(
+    'rejects %s for automatic evidence without changing explicit mapping fixtures',
+    (cusip) => {
+      const dated = [{ ...apple, observedOn: '2026-01-01' }];
+      const resolver = new SecurityResolver([], dated);
+      expect(validCusipHash(cusip)).toBeNull();
+      expect(resolver.resolve(holding({ cusip }), PERIOD)).toMatchObject({ mapped: false, issuerCik: null });
+      expect(new SecurityResolver([mapping({ source: '13d_xml', cusip })], dated).resolve(holding({ cusip }), PERIOD).issuerCik)
+        .toBe(apple.cik);
+    },
+  );
+
+  it('accepts a valid alphanumeric CUSIP and preserves leading zeroes', () => {
+    expect(validCusipHash('0378-33 100')).toBe(hashCusip('037833100'));
+    expect(validCusipHash('02079K305')).toBe(hashCusip('02079K305'));
   });
 });

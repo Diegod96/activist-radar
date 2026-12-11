@@ -10,16 +10,25 @@ import { hashCusip } from '../../src/ingest/13f/security-resolver.ts';
 import { buildDailyMasterIdxUrl, buildFilingDocumentUrl, buildFilingIndexUrl } from '../../src/sec/edgar-index.ts';
 import { SecFetcher } from '../../src/sec/fetcher.ts';
 import { createApp } from '../../src/server/app.ts';
-import { OverlapListDataSchema, TickerPivotDataSchema } from '../../src/shared/contracts.ts';
+import { Form13fBundleInputSchema, OverlapListDataSchema, TickerPivotDataSchema } from '../../src/shared/contracts.ts';
+import { run13fPipeline, managerQuarterKey } from '../../src/ingest/13f/index.ts';
 import { buildZip } from '../ingest/form4/helpers.ts';
 
-const ALPHA = { cik: '0001900001', ticker: 'ALPH', name: 'Alpha Systems Inc.', holdingName: 'ALPHA SYS', cusip: '000111222', price: 20 };
-const BETA = { cik: '0001900002', ticker: 'BETA', name: 'Beta Labs, Inc.', holdingName: 'BETA LABS INC', cusip: '000222333', price: 50 };
-const GAMMA = { cik: '0001900003', ticker: 'GAMM', name: 'Gamma Corp.', holdingName: 'GAMMA CORP', cusip: '000333444', price: 100 };
+const ALPHA = { cik: '0001900001', ticker: 'ALPH', name: 'Alpha Systems Inc.', holdingName: 'ALPHA SYS', cusip: '000111229', price: 20 };
+const BETA = { cik: '0001900002', ticker: 'BETA', name: 'Beta Labs, Inc.', holdingName: 'BETA LABS INC', cusip: '000222331', price: 50 };
+const GAMMA = { cik: '0001900003', ticker: 'GAMM', name: 'Gamma Corp.', holdingName: 'GAMMA CORP', cusip: '000333443', price: 100 };
 const ISSUERS = [ALPHA, BETA, GAMMA];
 const MANAGER_A = '0001517137';
 const MANAGER_B = '0001791786';
-const BETA_CLASS_B = '000222432';
+const BETA_CLASS_B = '000222430';
+const BETA_FIGI = 'BBG001S5N8V8';
+
+interface FixtureOptions {
+  secondClass?: boolean;
+  alphaOnly?: boolean;
+  alphaTradeTitle?: string;
+  alphaTradeCode?: 'P' | 'S';
+}
 
 function zipTables(tables: Record<string, Array<Array<string | number>>>): Buffer {
   return buildZip(Object.entries(tables).map(([name, rows]) => ({
@@ -29,12 +38,14 @@ function zipTables(tables: Record<string, Array<Array<string | number>>>): Buffe
   })));
 }
 
-function form13fZip(secondClass: boolean): Buffer {
+function form13fZip({ secondClass, alphaOnly }: FixtureOptions): Buffer {
   const makeFiling = (cik: string, number: string, filingDate: string, period: string, shares: number[]) => {
     const accession = `${cik}-26-${number}`;
-    const rows = ISSUERS.map((issuer, i) => {
+    const rows = (alphaOnly ? [ALPHA] : ISSUERS).map((issuer) => {
+      const i = ISSUERS.indexOf(issuer);
       const count = shares[i]!;
-      return [accession, i + 1, issuer.holdingName, 'COM', issuer.cusip, issuer.price * count, count, 'SH'];
+      const holdingName = issuer === BETA && cik === MANAGER_B ? 'BETA LABORATORIES' : issuer.holdingName;
+      return [accession, i + 1, holdingName, alphaOnly ? 'CL A' : 'COM', issuer.cusip, issuer.price * count, count, 'SH'];
     });
     if (secondClass && cik === MANAGER_A && period === '30-SEP-2026') {
       rows.push([accession, 4, BETA.holdingName, 'CL B', BETA_CLASS_B, 500, 10, 'SH']);
@@ -66,8 +77,8 @@ function form13fZip(secondClass: boolean): Buffer {
   });
 }
 
-function form4Zip(): Buffer {
-  const filings = ISSUERS.flatMap((issuer, index) => [0, 1, 2].map((n) => {
+function form4Zip({ alphaOnly, alphaTradeTitle, alphaTradeCode }: FixtureOptions): Buffer {
+  const filings = (alphaOnly ? [ALPHA] : ISSUERS).flatMap((issuer, index) => [0, 1, 2].map((n) => {
     const ownerCik = 1910001 + n;
     const accession = `000${ownerCik}-26-00000${index + 1}`;
     const date = issuer === GAMMA ? `0${n + 1}-OCT-2026` : `${25 + n}-SEP-2026`;
@@ -84,13 +95,16 @@ function form4Zip(): Buffer {
     ],
     NONDERIV_TRANS: [
       ['ACCESSION_NUMBER', 'NONDERIV_TRANS_SK', 'SECURITY_TITLE', 'TRANS_DATE', 'TRANS_CODE', 'TRANS_SHARES', 'TRANS_PRICEPERSHARE'],
-      ...filings.map(({ accession, date, issuer }) => [accession, 1, 'Common Stock', date, 'P', 4000, issuer.price]),
+      ...filings.map(({ accession, date, issuer }) => [
+        accession, 1, issuer === ALPHA ? alphaTradeTitle ?? 'Common Stock' : 'Common Stock', date,
+        issuer === GAMMA ? 'S' : issuer === ALPHA ? alphaTradeCode ?? 'P' : 'P', 4000, issuer.price,
+      ]),
     ],
     FOOTNOTES: [['ACCESSION_NUMBER', 'FOOTNOTE_ID', 'FOOTNOTE_TXT']],
   });
 }
 
-async function importRawInputs(dataDir: string, secondClass: boolean) {
+async function importRawInputs(dataDir: string, options: FixtureOptions) {
   const date = '2026-08-10';
   const accession = `${MANAGER_A}-26-000003`;
   const indexUrl = buildDailyMasterIdxUrl(date);
@@ -141,8 +155,8 @@ async function importRawInputs(dataDir: string, secondClass: boolean) {
   const tickers = join(dataDir, 'tickers.json');
   const directory = ISSUERS.map(({ cik, ticker, name }) => ({ cik_str: Number(cik), ticker, title: name }));
   await Promise.all([
-    writeFile(zip4, form4Zip()),
-    writeFile(zip13f, form13fZip(secondClass)),
+    writeFile(zip4, form4Zip(options)),
+    writeFile(zip13f, form13fZip(options)),
     writeFile(tickers, JSON.stringify(directory.slice(0, 2))),
   ]);
   await ingestForm4BulkZip(zip4, dataDir);
@@ -160,7 +174,7 @@ describe('13F issuer mapping from native ingest inputs', () => {
     const dataDir = await mkdtemp(join(tmpdir(), 'ar-13f-mapping-'));
     const manager = new SnapshotManager({ releasesDir: releasesDirFor(dataDir), pollIntervalMs: 60_000 });
     try {
-      await importRawInputs(dataDir, secondClass);
+      await importRawInputs(dataDir, { secondClass });
       const manifest = await buildRelease({ dataDir, releaseId: 'derived' });
       await manager.start();
       const app = createApp(manager);
@@ -180,6 +194,9 @@ describe('13F issuer mapping from native ingest inputs', () => {
         denominatorStatus: 'reconciled',
       }]);
       expect(holdings.positions.filter((p) => p.issuerCik === BETA.cik)).toHaveLength(secondClass ? 2 : 1);
+      const betaPivot = (await manager.getTickerPivot(BETA.cik))!.data;
+      expect(betaPivot.f13Holders).toHaveLength(secondClass ? 3 : 2);
+      expect(new Set(betaPivot.f13Holders.map((h) => h.managerCik))).toEqual(new Set([MANAGER_A, MANAGER_B]));
       const earlier = (await manager.getManagerHoldings(MANAGER_A, { quarter: '2026Q2' }))!.data;
       expect(earlier.manager.status).toBe('withheld_unit_scale');
       expect(earlier.positions.every((p) => p.issuerCik === null)).toBe(true);
@@ -208,5 +225,79 @@ describe('13F issuer mapping from native ingest inputs', () => {
       await manager.close();
       await rm(dataDir, { recursive: true, force: true });
     }
+  });
+
+  it.each([
+    { title: 'Series A Preferred Stock', code: 'P', verified: false },
+    { title: 'Class B Common Stock', code: 'P', verified: false },
+    { title: 'Class A Non-Voting Common Stock', code: 'P', verified: false },
+    { title: 'Common Stock', code: 'P', verified: false },
+    { title: 'Class A Common Stock', code: 'S', verified: true },
+  ] as const)('checks $title ($code) against two Class A portfolios', async ({ title, code, verified }) => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ar-13f-price-class-'));
+    const manager = new SnapshotManager({ releasesDir: releasesDirFor(dataDir), pollIntervalMs: 60_000 });
+    try {
+      await importRawInputs(dataDir, { alphaOnly: true, alphaTradeTitle: title, alphaTradeCode: code });
+      await buildRelease({ dataDir, releaseId: 'price-class' });
+      await manager.start();
+      const overlap = (await manager.getOverlap()).data;
+      expect(overlap.managers.map((m) => m.status)).toEqual(
+        Array.from({ length: 2 }, () => verified ? 'verified' : 'withheld_unit_scale'),
+      );
+      expect(overlap.edges.map((e) => e.overlapPct)).toEqual(verified ? [100] : []);
+      if (code === 'S') expect((await manager.getTickerPivot(ALPHA.cik))!.data.form4Clusters).toEqual([]);
+    } finally {
+      await manager.close();
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps identical shares held when the same FIGI gains a dated mapping, including aliases with no FIGI', () => {
+    const securityId = `figi:${BETA_FIGI}`;
+    const filings = [
+      { managerCik: MANAGER_A, q: 2, name: BETA.holdingName, figi: BETA_FIGI },
+      { managerCik: MANAGER_A, q: 3, name: BETA.holdingName, figi: BETA_FIGI },
+      { managerCik: MANAGER_B, q: 3, name: 'BETA LABORATORIES', figi: null },
+    ].map(({ managerCik, q, name, figi }) => ({
+      accessionNumber: `${managerCik}-26-00000${q}`,
+      managerCik,
+      managerName: `Manager ${managerCik}`,
+      formType: '13F-HR',
+      reportType: '13F HOLDINGS REPORT',
+      periodOfReport: q === 2 ? '2026-06-30' : '2026-09-30',
+      filingDate: q === 2 ? '2026-08-14' : '2026-11-13',
+      edgarAcceptanceTime: q === 2 ? '2026-08-14T23:59:59Z' : '2026-11-13T23:59:59Z',
+      timestampPrecision: 'filing_date',
+      amendmentNo: null,
+      amendmentType: null,
+      isConfidentialOmitted: 'N',
+      tableEntryTotal: 1,
+      tableValueTotal: 5000,
+      sourceUrl: 'https://example.test/edgar',
+      holdings: [{
+        cusip: BETA.cusip,
+        figi,
+        nameOfIssuer: name,
+        titleOfClass: 'COM',
+        value: 5000,
+        sshPrnamt: 100,
+        sshPrnamtType: 'SH',
+        putCall: null,
+        securityType: 'common_stock',
+      }],
+    }));
+    const form4PriceAnchors = ['2026-06', '2026-09'].flatMap((month) =>
+      [25, 26, 27].map((day) => ({ securityId, transDate: `${month}-${day}`, transCode: 'P', pricePerShare: 50 })),
+    );
+    const { cohort } = run13fPipeline(Form13fBundleInputSchema.parse({ filings, form4PriceAnchors }), {
+      companyTickers: [{ cik: BETA.cik, ticker: BETA.ticker, title: BETA.name, observedOn: '2026-08-01' }],
+    });
+    expect(cohort.positionsByManagerQuarter.get(managerQuarterKey(MANAGER_A, '2026Q2'))).toMatchObject([
+      { securityId, issuerCik: null },
+    ]);
+    expect(cohort.positionsByManagerQuarter.get(managerQuarterKey(MANAGER_A, '2026Q3'))).toMatchObject([
+      { securityId, issuerCik: BETA.cik, deltaStatus: 'held', shareDeltaPct: 0 },
+    ]);
+    expect(cohort.edgesAll).toMatchObject([{ overlapPct: 100, sharedHoldings: [{ securityId, issuerCik: BETA.cik }] }]);
   });
 });

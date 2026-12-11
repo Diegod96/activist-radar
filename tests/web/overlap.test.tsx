@@ -1038,6 +1038,23 @@ describe('/overlap snapshot states', () => {
 });
 
 describe('cross-pillar ticker pivot', () => {
+  it('shows one active holder per manager even with multiple classes and a separate exited holding', async () => {
+    const [first, second, third] = KVUE_PIVOT.f13Holders;
+    stubApi({
+      pivot: () => json({
+        releaseId: 'rel-a',
+        builtAt: BUILT_AT,
+        data: {
+          ...KVUE_PIVOT,
+          f13Holders: [first, { ...first, weightPct: 15 }, second, { ...third, deltaStatus: 'exited', weightPct: 0 }],
+        },
+      }),
+    });
+    renderApp(`/overlap?issuer=${ISSUER.KVUE}`);
+    const bar = await screen.findByTestId('ticker-pivot-bar');
+    await waitFor(() => expect(within(bar).getByTestId('pivot-link-13f').textContent).toBe('13F Overlap (2 holders)'));
+  });
+
   it('pivots 13F → Form 4 → 13D and returns to the original /overlap view on the pinned snapshot', async () => {
     const api = stubApi();
     const { router } = renderApp(`/overlap?quarter=2026Q3&edge=${encodeURIComponent(EDGE_ES)}`);
