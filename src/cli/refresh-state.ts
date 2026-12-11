@@ -1,0 +1,107 @@
+import { open, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { z } from 'zod';
+import { XML_13D_MANDATE_DATE } from '../sec/edgar-index.ts';
+import { syncDirectory } from './refresh-files.ts';
+
+export const REFRESH_CHECKPOINT_FILE = 'refresh-checkpoint.json';
+const DAY_MS = 86_400_000;
+const RECHECK_13F_DAYS = 7;
+const ARCHIVE_LAG_DAYS = 21;
+const MIN_QUARTER = 2023 * 4;
+const ISO_DATE = z.iso.date();
+const QUARTER = z.string().regex(/^\d{4}-Q[1-4]$/);
+const ACCESSIONS = z.array(z.string().regex(/^\d{10}-\d{2}-\d{6}$/));
+const ArchiveSchema = z.object({ sha256: z.string().regex(/^[0-9a-f]{64}$/), checkedOn: ISO_DATE });
+const CheckpointSchema = z.object({
+  version: z.literal(1),
+  seedHash: z.string().regex(/^[0-9a-f]{64}$/),
+  activeAiProfile: z.string().min(1).nullable(),
+  firstDate: ISO_DATE,
+  throughDate: ISO_DATE,
+  seen: z.record(ISO_DATE, z.object({ '13d': ACCESSIONS, form4: ACCESSIONS })),
+  firstQuarter: QUARTER,
+  throughQuarter: QUARTER,
+  archives: z.record(QUARTER, ArchiveSchema),
+});
+
+export type Checkpoint = z.infer<typeof CheckpointSchema>;
+export type DailySource = keyof Checkpoint['seen'][string];
+
+export function isoDay(value: Date): string {
+  return value.toISOString().slice(0, 10);
+}
+
+export function shiftDay(date: string, days: number): string {
+  return isoDay(new Date(Date.parse(date) + days * DAY_MS));
+}
+
+export function quarterNumber(date: Date): number {
+  return date.getUTCFullYear() * 4 + Math.floor(date.getUTCMonth() / 3);
+}
+
+function parseQuarter(value: string): number {
+  QUARTER.parse(value);
+  return Number(value.slice(0, 4)) * 4 + Number(value[6]) - 1;
+}
+
+export function quarterParts(number: number): { id: string; year: number; quarter: 1 | 2 | 3 | 4 } {
+  const year = Math.floor(number / 4);
+  const quarter = (number % 4 + 1) as 1 | 2 | 3 | 4;
+  return { id: `${year}-Q${quarter}`, year, quarter };
+}
+
+export function dateWindow(
+  checkpoint: Checkpoint | null, today: string, from: string | undefined, maxDays: number, overlapDays: number,
+): { first: string; start: string; end: string; retainFrom: string } {
+  const cutoff = shiftDay(today, -1);
+  const first = checkpoint?.firstDate ?? from ?? [shiftDay(today, -7), XML_13D_MANDATE_DATE].sort()[1]!;
+  ISO_DATE.parse(first);
+  const through = checkpoint?.throughDate;
+  if (first < XML_13D_MANDATE_DATE || first > cutoff || (through && (through > cutoff || through < first))) {
+    throw new Error('Invalid refresh date range');
+  }
+  const next = through ? shiftDay(through, 1) : first;
+  const start = [first, shiftDay(next, -overlapDays)].sort()[1]!;
+  const end = [cutoff, shiftDay(next, maxDays - 1)].sort()[0]!;
+  const retainFrom = [first, shiftDay(end, 1 - overlapDays)].sort()[1]!;
+  return { first, start, end, retainFrom };
+}
+
+export function archiveWindow(
+  checkpoint: Checkpoint | null, today: string, from: string | undefined, maxQuarters: number,
+): { first: string; through: string; due: number[] } {
+  const eligible = quarterNumber(new Date(shiftDay(today, -ARCHIVE_LAG_DAYS))) - 1;
+  const first = parseQuarter(checkpoint?.firstQuarter ?? from ?? quarterParts(Math.max(MIN_QUARTER, eligible - 1)).id);
+  const through = checkpoint ? parseQuarter(checkpoint.throughQuarter) : first - 1;
+  if (first < MIN_QUARTER || first > eligible || through > eligible || through < first - 1) {
+    throw new Error('Invalid refresh archive range');
+  }
+  const end = Math.min(eligible, through + maxQuarters);
+  const due: number[] = [];
+  for (let q = Math.max(first, through - 1); q <= end; q++) {
+    const last = checkpoint?.archives[quarterParts(q).id];
+    if (!last || last.checkedOn <= shiftDay(today, -RECHECK_13F_DAYS)) due.push(q);
+  }
+  return { first: quarterParts(first).id, through: quarterParts(end).id, due };
+}
+
+export async function readCheckpoint(releaseDir: string): Promise<Checkpoint | null> {
+  try {
+    return CheckpointSchema.parse(JSON.parse(await readFile(join(releaseDir, REFRESH_CHECKPOINT_FILE), 'utf8')));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+export async function writeCheckpoint(releaseDir: string, checkpoint: Checkpoint): Promise<void> {
+  const file = await open(join(releaseDir, REFRESH_CHECKPOINT_FILE), 'wx');
+  try {
+    await file.writeFile(`${JSON.stringify(CheckpointSchema.parse(checkpoint))}\n`);
+    await file.sync();
+  } finally {
+    await file.close();
+  }
+  await syncDirectory(releaseDir);
+}

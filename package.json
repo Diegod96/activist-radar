@@ -25,6 +25,7 @@
     "start": "tsx --env-file-if-exists=.env src/server/index.ts",
     "ingest": "tsx --env-file-if-exists=.env src/cli/ingest.ts",
     "extract": "tsx --env-file-if-exists=.env src/cli/extract.ts",
+    "refresh": "tsx --env-file-if-exists=.env src/cli/refresh.ts",
     "build": "tsx --env-file-if-exists=.env src/cli/build.ts",
     "eval": "tsx --env-file-if-exists=.env src/cli/eval.ts",
     "typecheck": "tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.web.json --noEmit",
