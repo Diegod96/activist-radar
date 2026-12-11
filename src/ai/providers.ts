@@ -95,6 +95,9 @@ export interface ChatModelOptions {
   apiKey?: string;
   env?: NodeJS.ProcessEnv;
   fetch?: typeof globalThis.fetch;
+  /** Optional output budget for evaluation; production extraction keeps provider defaults. */
+  maxOutputTokens?: number;
+  quiet?: boolean;
 }
 
 /** Google's client contract: the injected fetch must add the API key header itself. */
@@ -114,28 +117,33 @@ export function createChatModel(profile: PinnedAiProfile, options: ChatModelOpti
   const apiKey = resolveProviderApiKey(profile.provider, options.env ?? process.env, options.apiKey);
   const { temperature } = profile.generationParams;
   const temperatureParam = temperature !== undefined ? { temperature } : {};
+  const { maxOutputTokens } = options;
+  const sdkOptions = { fetch: options.fetch, logLevel: options.quiet ? ('off' as const) : undefined };
   switch (profile.provider) {
     case 'anthropic':
       return new ChatAnthropic({
         model: profile.modelId,
         apiKey,
         maxRetries: 0,
+        maxTokens: maxOutputTokens,
         ...temperatureParam,
-        clientOptions: options.fetch ? { fetch: options.fetch } : undefined,
+        clientOptions: sdkOptions,
       });
     case 'openai':
       return new ChatOpenAI({
         model: profile.modelId,
         apiKey,
         maxRetries: 0,
+        maxTokens: maxOutputTokens,
         ...temperatureParam,
-        configuration: options.fetch ? { fetch: options.fetch } : undefined,
+        configuration: sdkOptions,
       });
     case 'google':
       return new ChatGoogle({
         model: profile.modelId,
         apiKey,
         maxRetries: 0,
+        maxOutputTokens,
         ...temperatureParam,
         apiClient: options.fetch ? googleApiClient(apiKey, options.fetch) : undefined,
       });
