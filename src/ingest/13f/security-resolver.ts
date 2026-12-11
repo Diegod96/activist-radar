@@ -19,7 +19,8 @@ import type {
   Form13fSecurityType,
 } from '../../shared/contracts.ts';
 import { sha256String } from '../../shared/hash.ts';
-import type { CompanyTickerEntry } from './bulk-tsv-parser.ts';
+import { inferSecurityType, type CompanyTickerEntry } from './bulk-tsv-parser.ts';
+import { IssuerEvidence, type IssuerEvidenceInputs } from './issuer-evidence.ts';
 
 /** Calendar-quarter label like `2025Q3` (`Form13fQuarterLabelSchema`). */
 export type Form13fQuarterLabel = string;
@@ -42,6 +43,12 @@ export function normalizeCusip(raw: string): string {
 /** First 16 hex chars of SHA-256 over the normalized CUSIP. */
 export function hashCusip(raw: string): string {
   return sha256String(normalizeCusip(raw)).slice(0, 16);
+}
+
+/** Only full identifiers can establish automatically inferred issuer mappings. */
+export function validCusipHash(raw: string | null | undefined): string | null {
+  const compact = raw?.trim().toUpperCase().replace(/[\s-]/g, '');
+  return compact && /^[A-Z0-9]{9}$/.test(compact) ? hashCusip(compact) : null;
 }
 
 /** `2026-09-30` → `2026Q3`. */
@@ -89,6 +96,12 @@ function latestEffective(candidates: Form13fSecurityMappingInput[]): Form13fSecu
   return best;
 }
 
+function hasConflictingIssuers(candidates: Form13fSecurityMappingInput[], effectiveDate: string): boolean {
+  return new Set(candidates
+    .filter((m) => m.effectiveDate === effectiveDate && m.issuerCik)
+    .map((m) => m.issuerCik)).size > 1;
+}
+
 /**
  * Indexes dated security mappings by CUSIP hash (raw `cusip` or provided `cusipHash`) and FIGI,
  * and resolves holdings in the fixed priority order. Optional `companyTickers` fill a missing
@@ -98,12 +111,15 @@ export class SecurityResolver {
   private readonly byHash = new Map<string, Form13fSecurityMappingInput[]>();
   private readonly byFigi = new Map<string, Form13fSecurityMappingInput[]>();
   private readonly tickerByCik = new Map<string, string>();
-  private readonly cikByTicker = new Map<string, string>();
+  private readonly ciksByTicker = new Map<string, Set<string>>();
+  private readonly evidence: IssuerEvidence;
 
   constructor(
     mappings: ReadonlyArray<Form13fSecurityMappingInput> = [],
     companyTickers: ReadonlyArray<CompanyTickerEntry> = [],
+    evidence: IssuerEvidenceInputs = {},
   ) {
+    this.evidence = new IssuerEvidence(companyTickers, evidence);
     for (const mapping of mappings) {
       const hashes = new Set<string>();
       if (mapping.cusip) hashes.add(hashCusip(mapping.cusip));
@@ -115,10 +131,13 @@ export class SecurityResolver {
         }
       }
     }
-    // company_tickers.json lists a CIK once per ticker; keep the first (SEC orders by market cap).
+    // Preserve undated metadata enrichment for existing curated mappings.
     for (const entry of companyTickers) {
+      if (entry.observedOn) continue;
       if (!this.tickerByCik.has(entry.cik)) this.tickerByCik.set(entry.cik, entry.ticker);
-      if (!this.cikByTicker.has(entry.ticker)) this.cikByTicker.set(entry.ticker, entry.cik);
+      const ciks = this.ciksByTicker.get(entry.ticker) ?? new Set<string>();
+      ciks.add(entry.cik);
+      this.ciksByTicker.set(entry.ticker, ciks);
     }
   }
 
@@ -130,9 +149,13 @@ export class SecurityResolver {
 
   resolve(holding: Form13fHoldingRawInput, periodOfReport: string): ResolvedSecurity {
     const cusipHash = holdingCusipHash(holding);
+    const observedHash = holding.cusip
+      ? validCusipHash(holding.cusip)
+      : holding.cusipHash && /^[0-9a-f]{16}$/.test(holding.cusipHash) ? holding.cusipHash : null;
     const effective = (list: Form13fSecurityMappingInput[] | undefined, source: Form13fSecurityMappingSource) =>
       (list ?? []).filter((m) => m.source === source && m.effectiveDate <= periodOfReport);
     const holdingFigi = holding.figi?.trim().toUpperCase() || null;
+    const securityType = holding.securityType ?? inferSecurityType(holding.titleOfClass);
 
     for (const tier of TIERS) {
       let candidates = effective(this.byHash.get(cusipHash), tier);
@@ -140,7 +163,40 @@ export class SecurityResolver {
         candidates = effective(this.byFigi.get(holdingFigi), tier);
       }
       const mapping = latestEffective(candidates);
-      if (mapping) return this.fromMapping(mapping);
+      if (tier === '13d_xml' && observedHash) {
+        const xmlMappings = this.evidence.cusipObservations(observedHash, periodOfReport)
+          .map((row) => ({
+            ...row,
+            securityId: `sec:${row.issuerCik}:${observedHash}`,
+            source: tier,
+            securityType,
+          }));
+        const latestXml = latestEffective(xmlMappings);
+        const allCandidates = [...candidates, ...xmlMappings];
+        const latest = latestEffective(allCandidates);
+        if (latest && hasConflictingIssuers(allCandidates, latest.effectiveDate)) break;
+        if (latestXml && (mapping === null || (latest === latestXml && latestXml.issuerCik !== mapping.issuerCik))) {
+          return this.fromMapping(latestXml, periodOfReport, true);
+        }
+      }
+      if (mapping) {
+        if (hasConflictingIssuers(candidates, mapping.effectiveDate)) break;
+        return this.fromMapping(mapping, periodOfReport);
+      }
+      if (tier === 'company_tickers' && observedHash && securityType === 'common_stock') {
+        const listing = this.evidence.byExactName(holding.nameOfIssuer, periodOfReport);
+        if (listing) {
+          return this.fromMapping({
+            cusipHash: observedHash,
+            securityId: `sec:${listing.cik}:${observedHash}`,
+            issuerCik: listing.cik,
+            issuerName: listing.title,
+            securityType,
+            source: tier,
+            effectiveDate: listing.observedOn,
+          }, periodOfReport, true);
+        }
+      }
       if (tier === 'infotable_figi' && holdingFigi) {
         return {
           securityId: `figi:${holdingFigi}`,
@@ -164,11 +220,17 @@ export class SecurityResolver {
     };
   }
 
-  private fromMapping(mapping: Form13fSecurityMappingInput): ResolvedSecurity {
+  private fromMapping(mapping: Form13fSecurityMappingInput, period: string, inferred = false): ResolvedSecurity {
     let issuerCik = mapping.issuerCik ?? null;
     let ticker = mapping.ticker ?? null;
-    if (ticker === null && issuerCik !== null) ticker = this.tickerByCik.get(issuerCik) ?? null;
-    if (issuerCik === null && ticker !== null) issuerCik = this.cikByTicker.get(ticker.toUpperCase()) ?? null;
+    if (ticker === null && issuerCik !== null) {
+      ticker = this.evidence.unambiguousTicker(issuerCik, period) ?? (inferred ? null : this.tickerByCik.get(issuerCik) ?? null);
+    }
+    if (issuerCik === null && ticker !== null) {
+      const symbol = ticker.toUpperCase();
+      const ciks = new Set([...(this.ciksByTicker.get(symbol) ?? []), ...this.evidence.ciksByTicker(symbol, period)]);
+      if (ciks.size === 1) issuerCik = [...ciks][0]!;
+    }
     const preferredFigi =
       mapping.source === 'openfigi' ? (mapping.shareClassFigi ?? mapping.compositeFigi ?? mapping.figi ?? null) : null;
     return {

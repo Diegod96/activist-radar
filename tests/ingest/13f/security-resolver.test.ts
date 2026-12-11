@@ -152,3 +152,58 @@ describe('SecurityResolver priority', () => {
     }
   });
 });
+
+describe('automatic issuer mappings', () => {
+  const apple = { cik: '0000320193', ticker: 'AAPL', title: 'Apple Inc.' };
+  const xml = {
+    cusipHash: hashCusip(CUSIP),
+    issuerCik: apple.cik,
+    issuerName: apple.title,
+    effectiveDate: '2026-08-14',
+  };
+
+  it('uses a full XML identifier only after the filing date and keeps the issuer ID across tiers', () => {
+    const resolver = new SecurityResolver([], [{ ...apple, observedOn: '2026-06-01' }], { issuerCusips: [xml] });
+    const before = resolver.resolve(holding(), '2026-06-30');
+    const after = resolver.resolve(holding({ nameOfIssuer: 'APPLE' }), PERIOD);
+    expect(before).toMatchObject({ source: 'company_tickers', issuerCik: apple.cik, ticker: 'AAPL' });
+    expect(after).toMatchObject({ source: '13d_xml', issuerCik: apple.cik, ticker: 'AAPL', securityId: before.securityId });
+    expect(resolver.resolve(holding(), '2026-05-31')).toMatchObject({ mapped: false, source: 'unresolved' });
+  });
+
+  it('keeps exact names with conflicting effective CIKs and same-day conflicting XML unresolved', () => {
+    const other = { ...apple, cik: '0000320194', ticker: 'OTHER', observedOn: '2026-07-01' };
+    const names = new SecurityResolver([], [{ ...apple, observedOn: '2026-06-01' }, other]);
+    expect(names.resolve(holding(), '2026-06-30').issuerCik).toBe(apple.cik);
+    expect(names.resolve(holding(), PERIOD)).toMatchObject({ mapped: false, issuerCik: null });
+    const xmlConflict = new SecurityResolver([], [{ ...apple, observedOn: '2026-06-01' }], {
+      issuerCusips: [xml, { ...xml, issuerCik: other.cik }],
+    });
+    expect(xmlConflict.resolve(holding(), PERIOD)).toMatchObject({ mapped: false, issuerCik: null });
+  });
+
+  it('dates exact historical matches by a corroborated Form 4 filing and leaves incomplete matches unresolved', () => {
+    const form4 = { issuerCik: apple.cik, issuerName: 'APPLE INC', ticker: 'aapl', filingDate: '2026-09-28' };
+    const resolver = new SecurityResolver([], [{ ...apple, observedOn: '2026-12-01' }], { form4Issuers: [form4] });
+    expect(resolver.resolve(holding(), '2026-09-27').issuerCik).toBeNull();
+    expect(resolver.resolve(holding(), PERIOD)).toMatchObject({ source: 'company_tickers', issuerCik: apple.cik });
+    for (const overrides of [
+      { cusip: undefined },
+      { cusip: '0378331' },
+      { nameOfIssuer: 'APPLE' },
+      { securityType: 'preferred' as const },
+    ]) {
+      expect(resolver.resolve(holding(overrides), PERIOD)).toMatchObject({ mapped: false, issuerCik: null });
+    }
+    const undated = new SecurityResolver([], [apple]);
+    expect(undated.resolve(holding(), PERIOD)).toMatchObject({ mapped: false, issuerCik: null });
+  });
+
+  it('keeps independently reported share classes distinct', () => {
+    const resolver = new SecurityResolver([], [{ ...apple, observedOn: '2026-06-01' }]);
+    const common = resolver.resolve(holding(), PERIOD);
+    const classB = resolver.resolve(holding({ cusip: '037833209', titleOfClass: 'CLASS B' }), PERIOD);
+    expect(classB.issuerCik).toBe(common.issuerCik);
+    expect(classB.securityId).not.toBe(common.securityId);
+  });
+});

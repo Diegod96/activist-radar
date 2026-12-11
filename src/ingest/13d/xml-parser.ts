@@ -322,8 +322,8 @@ export function parsePrimaryDoc13dXml(xmlContent: string, options: ParsePrimaryD
   if (issuerCikRaw === null) throw new Error(`Missing issuer CIK in ${options.accession}`);
   const issuerName = firstText(issuerNode, ['issuerName']) ?? firstText(root, ['issuerName']);
   if (issuerName === null) throw new Error(`Missing issuer name in ${options.accession}`);
-  const issuerCusip =
-    firstText(issuerNode, ['issuerCUSIP', 'issuerCusip', 'cusip']) ?? firstText(root, ['issuerCUSIP', 'issuerCusip']);
+  const issuerCusipTags = ['issuerCusipNumber', 'issuerCUSIP', 'issuerCusip'];
+  const issuerCusip = firstText(issuerNode, [...issuerCusipTags, 'cusip']) ?? firstText(root, issuerCusipTags);
 
   const item4Node = findFirst(root, ['item4']);
   const purposeNode = findFirst(item4Node ?? root, ['transactionPurpose']) ?? item4Node;

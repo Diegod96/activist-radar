@@ -22,6 +22,7 @@ import {
   type Form13fUnitStatus,
 } from '../../shared/contracts.ts';
 import type { CompanyTickerEntry } from './bulk-tsv-parser.ts';
+import type { IssuerEvidenceInputs } from './issuer-evidence.ts';
 import { filterPost2023Filings, reconcileManagerQuarterChain } from './coverage-chain.ts';
 import { holdingPositionKey, type EvaluatedHoldingRow, type EvaluatedManagerQuarter } from './portfolio.ts';
 import { periodToQuarterLabel, SecurityResolver, type ResolvedSecurity } from './security-resolver.ts';
@@ -309,7 +310,7 @@ export interface Form13fBundleEvaluation {
   referencePrices: ReferencePrice[];
 }
 
-export interface Evaluate13fBundleOptions {
+export interface Evaluate13fBundleOptions extends IssuerEvidenceInputs {
   companyTickers?: ReadonlyArray<CompanyTickerEntry>;
 }
 
@@ -331,7 +332,7 @@ export function evaluate13fBundle(
 ): Form13fBundleEvaluation {
   const parsed = Form13fBundleInputSchema.parse(bundle);
   const { included, excluded } = filterPost2023Filings(parsed.filings);
-  const resolver = new SecurityResolver(parsed.securityMappings ?? [], options.companyTickers ?? []);
+  const resolver = new SecurityResolver(parsed.securityMappings ?? [], options.companyTickers ?? [], options);
 
   const entries = included.map((filing) => {
     const resolved = filing.holdings.map((h) => resolver.resolve(h, filing.periodOfReport));
