@@ -39,10 +39,10 @@ const BUNDLE: Form13fBundleInput = JSON.parse(await readFile(F13_PATH, 'utf8'));
 const EXPECTED = run13fPipeline(BUNDLE).cohort;
 const RAW_CUSIPS = [...new Set(BUNDLE.filings.flatMap((f) => f.holdings.map((h) => h.cusip!)))];
 
-const F13_REL = 'raw/13f/phase4-13f.json';
+const F13_REL = 'raw/13f/cohort-fixture.json';
 const INPUTS: Array<[string, string]> = [
-  ['raw/13d/phase1-campaigns.json', fixture('phase1-campaigns.json')],
-  ['raw/form4/phase3-form4.json', fixture('phase3-form4.json')],
+  ['raw/13d/campaigns-fixture.json', fixture('phase1-campaigns.json')],
+  ['raw/form4/form4-fixture.json', fixture('phase3-form4.json')],
   [F13_REL, F13_PATH],
 ];
 
@@ -421,7 +421,7 @@ describe('Phase 4 13F overlap release', () => {
       (error: unknown) => error,
     );
     expect(tampered).toBeInstanceOf(ManifestVerificationError);
-    expect((tampered as ManifestVerificationError).problems).toEqual([expect.stringMatching(/^raw\/13f\/phase4-13f\.json: sha256 /)]);
+    expect((tampered as ManifestVerificationError).problems).toEqual([expect.stringMatching(/^raw\/13f\/cohort-fixture\.json: sha256 /)]);
     expect(existsSync(join(releasesDir, 'rel-tampered'))).toBe(false);
   });
 

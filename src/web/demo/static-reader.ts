@@ -52,6 +52,10 @@ export class StaticSnapshotReader implements SnapshotReaderInterface {
     return { releaseId, builtAt, manifest };
   }
 
+  getReleaseInfo(releaseId: string): SnapshotHandleInfo | null {
+    return releaseId === this.payload.releaseId ? this.getCurrentInfo() : null;
+  }
+
   async getOverview(options?: OverviewQueryOptions): Promise<ApiEnvelope<OverviewData>> {
     const q = options?.q?.trim().toLowerCase();
     const { summary, items } = this.payload.overview;

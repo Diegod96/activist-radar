@@ -10,7 +10,7 @@
 import { DuckDBInstance, type DuckDBConnection } from '@duckdb/node-api';
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, open, readdir, readFile, rename, rm, stat } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, open, readdir, readFile, rename, rm, stat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
@@ -46,6 +46,7 @@ import {
   type ManifestInputKind,
   type OverviewItem,
   type ReleaseManifest,
+  type SnapshotSourceMode,
 } from '../shared/contracts.ts';
 import { canonicalJson, sha256Buffer, sha256File } from '../shared/hash.ts';
 import { reconstructCampaignAndCacheKey, type ReconstructCampaignInput } from '../ingest/13d/state-machine.ts';
@@ -53,7 +54,8 @@ import { CLUSTER_WINDOWS, buildForm4Clusters, type Form4ClusterBuild } from '../
 import { tryParsePinnedAiProfile } from '../shared/ai-profile.ts';
 import { managerQuarterKey, run13fPipeline, type Computed13fCohort } from '../ingest/13f/index.ts';
 import { parseCompanyTickersJson, type CompanyTickerEntry } from '../ingest/13f/bulk-tsv-parser.ts';
-import { acquireBuildLock } from './lock.ts';
+import { acquireBuildLock, BuildLockHeldError } from './lock.ts';
+import { assertNoSampleInputs, filingDateRange, SAMPLE_INPUTS_DIR } from './snapshot-provenance.ts';
 
 export const SCHEMA_VERSION = 'phase4.0';
 export const RELEASES_DIR_NAME = 'releases';
@@ -130,6 +132,7 @@ export interface BuildReleaseOptions {
   releaseId?: string;
   builtAt?: string;
   activeAiProfile?: string | null;
+  sourceMode?: Exclude<SnapshotSourceMode, 'sample_fixtures'>;
   fromManifestPath?: string;
   onLockAcquired?: () => Promise<void> | void;
   onBeforeCommit?: () => Promise<void> | void;
@@ -174,76 +177,154 @@ export function isValidReleaseId(releaseId: string): boolean {
 
 export async function buildRelease(options: BuildReleaseOptions): Promise<ReleaseManifest> {
   const { dataDir } = options;
-  const releasesDir = releasesDirFor(dataDir);
   if (options.releaseId !== undefined && !isValidReleaseId(options.releaseId)) {
     throw new Error(`Invalid releaseId ${JSON.stringify(options.releaseId)}: use letters, digits, '.', '_' or '-'`);
   }
-  const builtAt = options.builtAt ?? new Date().toISOString();
-
+  const releasesDir = releasesDirFor(dataDir);
   const lock = await acquireBuildLock(releasesDir);
   try {
     await options.onLockAcquired?.();
-
-    const selection = options.fromManifestPath
-      ? await verifyManifestSelection(dataDir, options.fromManifestPath)
-      : await scanInputs(dataDir, options.activeAiProfile ?? null);
-    const campaigns = deriveCampaigns(selection);
-    const form4 = buildForm4Clusters(mergeForm4Filings(selection));
-    const companyTickers = mergeCompanyTickers(selection.inputs, selection.contents);
-    const form13f = run13fPipeline(mergeForm13fBundles(selection.inputs, selection.contents, form4.trades), {
-      companyTickers,
-    }).cohort;
-    const items = deriveOverviewItems(selection, campaigns, form4, form13f);
-
-    const releaseId = options.releaseId ?? defaultReleaseId(builtAt, selection);
-    await reserveReleaseId(releasesDir, releaseId);
-    const releaseDir = join(releasesDir, releaseId);
-    await mkdir(releaseDir); // fails if the release already exists: releases are immutable
-
-    let committed = false;
-    let previous: CurrentReleasePointer | null = null;
-    let manifest: ReleaseManifest;
-    try {
-      const stats = await writeReleaseDatabase(join(releaseDir, RELEASE_DB_FILE), {
-        releaseId,
-        builtAt,
-        activeAiProfile: selection.activeAiProfile,
-        items,
-        campaigns,
-        form4,
-        form13f,
-      });
-      manifest = ReleaseManifestSchema.parse({
-        releaseId,
-        builtAt,
-        schemaVersion: SCHEMA_VERSION,
-        activeAiProfile: selection.activeAiProfile,
-        inputs: selection.inputs,
-        stats,
-      });
-      await writeFileDurable(join(releaseDir, MANIFEST_FILE), `${JSON.stringify(manifest, null, 2)}\n`);
-
-      await options.onBeforeCommit?.();
-
-      previous = await readCurrentPointer(releasesDir);
-      const pointer = CurrentReleasePointerSchema.parse({
-        releaseId,
-        builtAt,
-        previousReleaseId: previous?.releaseId ?? null,
-      });
-      await writeFileAtomic(join(releasesDir, CURRENT_POINTER_FILE), `${JSON.stringify(pointer, null, 2)}\n`);
-      committed = true;
-    } finally {
-      if (!committed) await rm(releaseDir, { recursive: true, force: true }).catch(() => undefined);
+    let sourceMode: SnapshotSourceMode;
+    let selection: InputSelection;
+    if (options.fromManifestPath) {
+      const manifest = await readManifestForReplay(options.fromManifestPath);
+      sourceMode = manifest.sourceMode ?? 'unknown';
+      const inputDir = sourceMode === 'sample_fixtures' ? join(dataDir, SAMPLE_INPUTS_DIR) : dataDir;
+      selection = await verifyManifestSelection(inputDir, options.fromManifestPath, manifest);
+    } else {
+      sourceMode = options.sourceMode ?? 'unknown';
+      selection = await scanInputs(dataDir, options.activeAiProfile ?? null);
     }
-
-    await pruneReleases(releasesDir, [releaseId, previous?.releaseId]).catch((error: unknown) => {
-      console.warn(`[build] pruning old releases failed: ${(error as Error).message}`);
-    });
-    return manifest;
+    assertNoSampleInputs(selection.inputs, selection.contents, sourceMode);
+    return await publishRelease(releasesDir, options, selection, sourceMode);
   } finally {
     await lock.release();
   }
+}
+
+/** Publishes only to an empty target, with separately stored, replayable fixture inputs. */
+export async function bootstrapSampleRelease(
+  dataDir: string,
+  activeAiProfile: string,
+  seedInputs: (inputDir: string) => Promise<void>,
+): Promise<boolean> {
+  const releasesDir = releasesDirFor(dataDir);
+  let lock;
+  try {
+    lock = await acquireBuildLock(releasesDir);
+  } catch (error) {
+    if (error instanceof BuildLockHeldError) return false;
+    throw error;
+  }
+  try {
+    // Also leave malformed pointers alone so startup cannot replace an existing publication.
+    if (await pathExists(join(releasesDir, CURRENT_POINTER_FILE))) return false;
+    const releaseEntries = await readdir(releasesDir, { withFileTypes: true });
+    if (releaseEntries.some((entry) => entry.isDirectory() && isValidReleaseId(entry.name))) return false;
+    if ((await discoverInputs(dataDir)).length > 0) return false;
+
+    const sampleDir = join(dataDir, SAMPLE_INPUTS_DIR);
+    const stagingDir = await mkdtemp(join(dataDir, '.sample-inputs-'));
+    try {
+      await seedInputs(stagingDir);
+      const selection = await scanInputs(stagingDir, activeAiProfile);
+      if (await pathExists(sampleDir)) {
+        // A prior interrupted bootstrap may already have installed exactly these inputs.
+        const installed = await scanInputs(sampleDir, activeAiProfile);
+        if (canonicalJson(installed.inputs) !== canonicalJson(selection.inputs)) {
+          throw new Error(`Existing sample inputs in ${sampleDir} differ from the fixture seed. See docs/snapshot-provenance.md.`);
+        }
+      } else {
+        await rename(stagingDir, sampleDir);
+      }
+      await publishRelease(releasesDir, {}, selection, 'sample_fixtures');
+      return true;
+    } finally {
+      await rm(stagingDir, { recursive: true, force: true });
+    }
+  } finally {
+    await lock.release();
+  }
+}
+
+async function pathExists(path: string): Promise<boolean> {
+  try {
+    await lstat(path);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+async function publishRelease(
+  releasesDir: string,
+  options: Pick<BuildReleaseOptions, 'builtAt' | 'releaseId' | 'onBeforeCommit'>,
+  selection: InputSelection,
+  sourceMode: SnapshotSourceMode,
+): Promise<ReleaseManifest> {
+  const builtAt = options.builtAt ?? new Date().toISOString();
+  const campaigns = deriveCampaigns(selection);
+  const form4Filings = mergeForm4Filings(selection);
+  const form4 = buildForm4Clusters(form4Filings);
+  const companyTickers = mergeCompanyTickers(selection.inputs, selection.contents);
+  const form13fInput = mergeForm13fBundles(selection.inputs, selection.contents, form4.trades);
+  const form13f = run13fPipeline(form13fInput, { companyTickers }).cohort;
+  const filingCoverage = {
+    schedule13d: filingDateRange(campaigns.flatMap(({ filings }) => filings)),
+    form4: filingDateRange(form4Filings),
+    form13f: filingDateRange(form13fInput.filings),
+  };
+  const items = deriveOverviewItems(selection, campaigns, form4, form13f);
+
+  const releaseId = options.releaseId ?? defaultReleaseId(builtAt, selection);
+  await reserveReleaseId(releasesDir, releaseId);
+  const releaseDir = join(releasesDir, releaseId);
+  await mkdir(releaseDir); // fails if the release already exists: releases are immutable
+
+  let committed = false;
+  let previous: CurrentReleasePointer | null = null;
+  let manifest: ReleaseManifest;
+  try {
+    const stats = await writeReleaseDatabase(join(releaseDir, RELEASE_DB_FILE), {
+      releaseId,
+      builtAt,
+      activeAiProfile: selection.activeAiProfile,
+      items,
+      campaigns,
+      form4,
+      form13f,
+    });
+    manifest = ReleaseManifestSchema.parse({
+      releaseId,
+      builtAt,
+      schemaVersion: SCHEMA_VERSION,
+      sourceMode,
+      filingCoverage,
+      activeAiProfile: selection.activeAiProfile,
+      inputs: selection.inputs,
+      stats,
+    });
+    await writeFileDurable(join(releaseDir, MANIFEST_FILE), `${JSON.stringify(manifest, null, 2)}\n`);
+
+    await options.onBeforeCommit?.();
+
+    previous = await readCurrentPointer(releasesDir);
+    const pointer = CurrentReleasePointerSchema.parse({
+      releaseId,
+      builtAt,
+      previousReleaseId: previous?.releaseId ?? null,
+    });
+    await writeFileAtomic(join(releasesDir, CURRENT_POINTER_FILE), `${JSON.stringify(pointer, null, 2)}\n`);
+    committed = true;
+  } finally {
+    if (!committed) await rm(releaseDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+
+  await pruneReleases(releasesDir, [releaseId, previous?.releaseId]).catch((error: unknown) => {
+    console.warn(`[build] pruning old releases failed: ${(error as Error).message}`);
+  });
+  return manifest;
 }
 
 // ---------------------------------------------------------------------------
@@ -361,15 +442,18 @@ function isCampaignSidecarPath(path: string): boolean {
   return CAMPAIGN_SIDECAR_PATH_RE.test(path);
 }
 
-async function scanInputs(dataDir: string, activeAiProfile: string | null): Promise<InputSelection> {
+async function discoverInputs(dataDir: string): Promise<Array<{ path: string; kind: ManifestInputKind }>> {
   const candidates: Array<{ path: string; kind: ManifestInputKind }> = [];
   for (const root of INPUT_ROOTS) {
     for (const path of await listFiles(join(dataDir, ...root.dir.split('/')), root.dir)) {
       candidates.push({ path, kind: root.kind });
     }
   }
-  candidates.sort((a, b) => comparePaths(a.path, b.path));
+  return candidates.sort((a, b) => comparePaths(a.path, b.path));
+}
 
+async function scanInputs(dataDir: string, activeAiProfile: string | null): Promise<InputSelection> {
+  const candidates = await discoverInputs(dataDir);
   const scanned = new Map<string, ManifestInput>();
   const contents = new Map<string, Buffer>();
   const extractionCandidates: Array<{ path: string; kind: ManifestInputKind }> = [];
@@ -422,15 +506,16 @@ function isSafeRelativePath(path: string): boolean {
   return path.split('/').every((segment) => segment !== '' && segment !== '.' && segment !== '..');
 }
 
-/** Verifies every manifest input (existence, size, SHA-256) before any SQL runs. */
-async function verifyManifestSelection(dataDir: string, manifestPath: string): Promise<InputSelection> {
-  let manifest: ReleaseManifest;
+async function readManifestForReplay(manifestPath: string): Promise<ReleaseManifest> {
   try {
-    manifest = ReleaseManifestSchema.parse(JSON.parse(await readFile(manifestPath, 'utf8')));
+    return ReleaseManifestSchema.parse(JSON.parse(await readFile(manifestPath, 'utf8')));
   } catch (error) {
     throw new ManifestVerificationError(manifestPath, [`cannot read manifest: ${(error as Error).message}`]);
   }
+}
 
+/** Verifies every manifest input (existence, size, SHA-256) before any SQL runs. */
+async function verifyManifestSelection(dataDir: string, manifestPath: string, manifest: ReleaseManifest): Promise<InputSelection> {
   const problems: string[] = [];
   for (const input of manifest.inputs) {
     if (!isSafeRelativePath(input.path)) {

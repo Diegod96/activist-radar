@@ -23,10 +23,27 @@ export const ManifestInputSchema = z.object({
 });
 export type ManifestInput = z.infer<typeof ManifestInputSchema>;
 
+export const SnapshotSourceModeSchema = z.enum(['sample_fixtures', 'edgar_release', 'unknown']);
+export type SnapshotSourceMode = z.infer<typeof SnapshotSourceModeSchema>;
+
+const FilingDateRangeSchema = z.object({ earliest: z.iso.date(), latest: z.iso.date() }).refine(
+  ({ earliest, latest }) => earliest <= latest,
+  { message: 'Latest filing date must be on or after the earliest filing date' },
+);
+export const FilingCoverageSchema = z.object({
+  schedule13d: FilingDateRangeSchema.nullable(),
+  form4: FilingDateRangeSchema.nullable(),
+  form13f: FilingDateRangeSchema.nullable(),
+});
+export type FilingCoverage = z.infer<typeof FilingCoverageSchema>;
+
 export const ReleaseManifestSchema = z.object({
   releaseId: z.string().min(1),
   builtAt: IsoDateTimeSchema,
   schemaVersion: z.string().min(1),
+  /** Missing on older manifests whose origin and filing dates were not recorded. */
+  sourceMode: SnapshotSourceModeSchema.optional(),
+  filingCoverage: FilingCoverageSchema.optional(),
   /** Pinned model profile used to select extraction sidecars, or null when none is active. */
   activeAiProfile: z.string().min(1).nullable(),
   inputs: z.array(ManifestInputSchema),
@@ -37,6 +54,18 @@ export const ReleaseManifestSchema = z.object({
   }),
 });
 export type ReleaseManifest = z.infer<typeof ReleaseManifestSchema>;
+
+export interface SnapshotMetadata {
+  sourceMode: SnapshotSourceMode;
+  filingCoverage: FilingCoverage | null;
+}
+
+export function snapshotMetadata(manifest: Pick<ReleaseManifest, 'sourceMode' | 'filingCoverage'>): SnapshotMetadata {
+  return {
+    sourceMode: manifest.sourceMode ?? 'unknown',
+    filingCoverage: manifest.filingCoverage ?? null,
+  };
+}
 
 /** Contents of data/releases/current.json. */
 export const CurrentReleasePointerSchema = z.object({
@@ -1200,6 +1229,8 @@ export interface SnapshotHandleInfo {
 export interface SnapshotReaderInterface {
   /** The current release, or null when nothing has been published. */
   getCurrentInfo(): SnapshotHandleInfo | null;
+  /** Metadata for a release the reader still serves. */
+  getReleaseInfo(releaseId: string): SnapshotHandleInfo | null;
   /**
    * Reads the overview from the current release, or from `options.releaseId` while retained.
    * @throws NoReleasePublishedError when no release exists.

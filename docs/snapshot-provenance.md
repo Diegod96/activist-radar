@@ -1,0 +1,24 @@
+# Snapshot provenance and filing coverage
+
+Every new release records `sourceMode`, `builtAt`, and `filingCoverage` in `manifest.json`. The API returns these fields from `/api/health`, `/api/releases/current`, and `/api/releases/by-id/:releaseId`. Health still returns HTTP 200 when no release is published, with null snapshot fields. The application uses the retained release's metadata when a workspace is pinned.
+
+| Source mode | Meaning |
+| --- | --- |
+| `sample_fixtures` | The bootstrapped demo includes simulated filings and thesis summaries. |
+| `edgar_release` | The publisher explicitly declared that the live roots contain imported EDGAR data. |
+| `unknown` | The publisher did not declare the source, or the snapshot predates provenance metadata. |
+
+`builtAt` is the snapshot build time. `filingCoverage` gives the earliest and latest filing dates in the deduplicated Schedule 13D, Form 4, and Form 13F inputs. Coverage can include filings withheld from analytics, and a date range gives no guarantee that all intervening filings were imported. Form 13F coverage uses the filing date. The overlap view separately shows the report quarter. Empty pillars have null ranges. Snapshots built before filing coverage was recorded show that filing dates are unavailable.
+
+## Bootstrap, replay, and export
+
+- `ACTIVIST_BOOTSTRAP_SAMPLE=true` can seed a sample when the target has no release directories, current pointer, or live input files. The sample uses `sample-inputs/` within the data directory, separate from `raw/`, `cache/`, and `config/`. Sample publication shares the regular build lock. A subsequent build scans the live roots as usual.
+- After confirming the live roots contain only imported SEC inputs and their derived files, declare the source with `pnpm build --data-dir <dir> --source edgar_release`. Plain `pnpm build` uses `unknown`.
+- `pnpm build --data-dir <dir> --from-manifest <manifest>` preserves the original source and verifies its frozen inputs. Input paths are relative to `<dir>/sample-inputs` for tagged sample manifests and relative to `<dir>` for other manifests. Preserve the sample directory if you need to replay a sample release.
+- `pnpm build:demo-data` builds a sample in a temporary directory. `pnpm build:demo-data --data-dir <dir>` exports the current release and uses the manifest's source. The static app can open releases with some or all tour stops missing. Legacy demo JSON loads with `unknown` provenance if its manifest lacks a source.
+
+## Volumes seeded by an older bootstrap
+
+Older versions wrote fixtures under the live `raw/` and `cache/extractions/` roots. Treat any untagged release from those volumes as unknown. To switch to EDGAR data, use a clean data directory and import again, or back up the existing volume and move the old sample files outside all build input roots. Preserve confirmed EDGAR imports.
+
+The legacy sample bundles are `raw/13d/phase1-campaigns.json`, `raw/form4/phase3-form4.json`, and `raw/13f/phase4-13f.json`. Use the legacy sample manifest's inventory and hashes to identify its extraction sidecars and confirm which copies are still unchanged. Re-extract affected campaigns from confirmed EDGAR evidence before reusing their cache. The builder rejects known sample inputs rather than silently publishing them with imported evidence. If an interrupted bootstrap reports that `sample-inputs/` differs from the fixture seed, back up and move that folder before restarting a sample-only instance.

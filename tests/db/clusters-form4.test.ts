@@ -31,7 +31,7 @@ import {
 const FIXTURE_PATH = fileURLToPath(new URL('../fixtures/phase3-form4.json', import.meta.url));
 const FIXTURE: Form4FilingInput[] = JSON.parse(await readFile(FIXTURE_PATH, 'utf8'));
 const EXPECTED = buildForm4Clusters(FIXTURE);
-const BUNDLE_REL = 'raw/form4/phase3-form4.json';
+const BUNDLE_REL = 'raw/form4/source-fixture.json';
 
 const ISSUER = { ACMI: '0001900001', VRTX: '0001900002', BLDR: '0001900003', JNTF: '0001900004', AMND: '0001900005' };
 const ACMI_14D = `${ISSUER.ACMI}:14d:2026-11-12`;
@@ -311,7 +311,7 @@ describe('Phase 3 Form 4 clusters release', () => {
       (error: unknown) => error,
     );
     expect(tampered).toBeInstanceOf(ManifestVerificationError);
-    expect((tampered as ManifestVerificationError).problems).toEqual([expect.stringMatching(/^raw\/form4\/phase3-form4\.json: sha256 /)]);
+    expect((tampered as ManifestVerificationError).problems).toEqual([expect.stringMatching(/^raw\/form4\/source-fixture\.json: sha256 /)]);
     expect(existsSync(join(releasesDir, 'rel-tampered'))).toBe(false);
 
     await rm(bundlePath);
@@ -319,7 +319,7 @@ describe('Phase 3 Form 4 clusters release', () => {
       (error: unknown) => error,
     );
     expect(missing).toBeInstanceOf(ManifestVerificationError);
-    expect((missing as ManifestVerificationError).problems).toEqual(['raw/form4/phase3-form4.json: missing']);
+    expect((missing as ManifestVerificationError).problems).toEqual([`${BUNDLE_REL}: missing`]);
 
     // A normal build does read the later bundle.
     await writeFile(bundlePath, await readFile(FIXTURE_PATH));

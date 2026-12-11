@@ -24,7 +24,7 @@ const FIXTURE: ReconstructCampaignInput[] = JSON.parse(await readFile(FIXTURE_PA
 const STARBOARD = '0001944048:0001517137';
 const ELLIOTT = '0000092380:0001791786';
 const SABA = '0001864843:0001510281';
-const BUNDLE_REL = 'raw/13d/phase1-campaigns.json';
+const BUNDLE_REL = 'raw/13d/campaigns-fixture.json';
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -223,11 +223,11 @@ describe('Phase 1 Schedule 13D campaigns release', () => {
       (error: unknown) => error,
     );
     expect(tampered).toBeInstanceOf(ManifestVerificationError);
-    expect((tampered as ManifestVerificationError).problems).toEqual([expect.stringMatching(/^raw\/13d\/phase1-campaigns\.json: sha256 /)]);
+    expect((tampered as ManifestVerificationError).problems).toEqual([expect.stringMatching(/^raw\/13d\/campaigns-fixture\.json: sha256 /)]);
     expect(existsSync(join(releasesDir, 'rel-tampered'))).toBe(false);
 
     await rm(bundlePath);
-    await expect(buildRelease({ dataDir, fromManifestPath: manifestPath })).rejects.toThrow(/phase1-campaigns\.json: missing/);
+    await expect(buildRelease({ dataDir, fromManifestPath: manifestPath })).rejects.toThrow(/campaigns-fixture\.json: missing/);
   });
 
   it('merges filings for one campaign split across several ingest bundles', async () => {
