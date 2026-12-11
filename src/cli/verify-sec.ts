@@ -20,7 +20,7 @@ import {
   type Ingest13dResult,
 } from './ingest.ts';
 import { releaseApi, verifyCampaign, verifyCluster, verifyOverlap, verifyPivot } from './verify-sec-api.ts';
-import { collectForm4Coverage, reportEnd } from './verify-sec-coverage.ts';
+import { collectForm4Coverage, readForm4Bundle, reportEnd } from './verify-sec-coverage.ts';
 
 const MAX_FILING_LIMIT = 75;
 const MAX_REQUESTS = 400;
@@ -78,7 +78,7 @@ export function validationScope(args: string[], today = new Date()) {
     if (!input || !/^\d{4}-Q[1-4]$/.test(input)) throw new Error(`${flag} requires a quarter such as 2025-Q2.`);
     const label = input.replace('-', '');
     if (label < earliest || label >= currentQuarter) {
-      throw new Error(`${flag} requires a completed quarter from ${earliest} onward.`);
+      throw new Error(`${flag} requires a completed quarter from ${earliest.replace('Q', '-Q')} onward.`);
     }
     return label;
   };
@@ -89,7 +89,8 @@ export function validationScope(args: string[], today = new Date()) {
     throw new Error('Provide one --13d-quarter or two consecutive --13d-quarter values.');
   }
   const clusterQuarter = completedQuarter(values['form4-quarter'], '--form4-quarter', '2023Q2');
-  const latestArchive = completedQuarter(values['13f-archive-quarter'], '--13f-archive-quarter', '2023Q3');
+  // The earlier report end must follow the April 2023 Form 4 index cutoff.
+  const latestArchive = completedQuarter(values['13f-archive-quarter'], '--13f-archive-quarter', '2023Q4');
   const priorArchive = prevQuarter(latestArchive);
   const limitText = values.limit ?? String(DEFAULT_INGEST_LIMIT);
   const limit = Number(limitText);
@@ -222,7 +223,8 @@ async function run(scope: ValidationScope, seeds: SeedActivistsConfig, client: R
       });
       const detail = requireFilingSample(result, scope.limit, 'Check the Form 4 index quarter and issuer CIK.');
       if (!result.bundle) throw new Error('Form 4 ingest reported filings but wrote no bundle.');
-      return { path: result.bundle.path, detail };
+      const filings = await readForm4Bundle(result.bundle.path);
+      return { path: result.bundle.path, accessions: new Set(filings.map((filing) => filing.accession)), detail };
     });
 
     const periods = scope.reportQuarters.map(reportEnd);
@@ -286,7 +288,7 @@ async function run(scope: ValidationScope, seeds: SeedActivistsConfig, client: R
       await manager.refresh();
       const api = releaseApi(createApp(manager), snapshot.manifest.releaseId, snapshot.manifest.builtAt);
       const amendment = await check('13D amendment and exhibit API', () => verifyCampaign(api, scope.issuer));
-      const purchases = await check('Form 4 cluster API', () => verifyCluster(api, scope.issuer));
+      const purchases = await check('Form 4 cluster API', () => verifyCluster(api, scope.issuer, cluster.accessions));
       const overlap = await check('two-quarter 13F overlap API', () =>
         verifyOverlap(api, scope.issuer, scope.reportQuarters, [priorPrices.candidates, latestPrices.candidates]));
       if (!amendment || !purchases || !overlap) {

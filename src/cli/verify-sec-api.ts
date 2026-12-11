@@ -1,5 +1,12 @@
 import { z } from 'zod';
 import { EX_99_DOC_TYPE_REGEX } from '../ingest/13d/exhibit-discovery.ts';
+import {
+  DEFAULT_MIN_BUYER_USD,
+  DEFAULT_MIN_CLUSTER_USD,
+  DEFAULT_MIN_DISTINCT_OFFICERS,
+  roundUsd,
+  summarizeOfficers,
+} from '../ingest/form4/clusters.ts';
 import type { AppType } from '../server/app.ts';
 import {
   ApiEnvelopeSchema,
@@ -87,7 +94,7 @@ export async function verifyCampaign(api: ReleaseApi, issuer: string) {
   );
 }
 
-export async function verifyCluster(api: ReleaseApi, issuer: string) {
+export async function verifyCluster(api: ReleaseApi, issuer: string, selectedAccessions: ReadonlySet<string>) {
   const { clusters } = await api('/api/clusters', ClustersListDataSchema, { issuer, window: '30d' });
   const cluster = clusters.find((row) => row.issuerCik === issuer && row.status === 'verified');
   if (!cluster) {
@@ -101,15 +108,17 @@ export async function verifyCluster(api: ReleaseApi, issuer: string) {
   const path = `/api/clusters/${encodeURIComponent(cluster.clusterId)}`;
   const { cluster: detail, officers, trades } = await api(path, Form4ClusterDetailSchema);
   const thresholdBuyers = new Set(officers.filter((officer) => officer.meetsBuyerThreshold).map((officer) => officer.officerCik));
-  const evidencedBuyers = new Set(trades
-    .filter((trade) => trade.issuerCik === issuer && trade.transCode === 'P' && trade.tradeStatus === 'attributed'
-      && trade.supersededByAccession === null && trade.officerCik !== null && thresholdBuyers.has(trade.officerCik))
-    .map((trade) => trade.officerCik));
+  const selectedPurchases = trades.filter((trade) => selectedAccessions.has(trade.accession)
+    && trade.issuerCik === issuer && trade.transCode === 'P' && trade.supersededByAccession === null
+    && trade.transDate >= detail.windowStartDate && trade.transDate <= detail.windowEndDate);
+  const evidencedBuyers = summarizeOfficers(selectedPurchases, DEFAULT_MIN_BUYER_USD)
+    .filter((officer) => officer.meetsBuyerThreshold && thresholdBuyers.has(officer.officerCik));
+  const selectedUsd = roundUsd(evidencedBuyers.reduce((total, officer) => total + officer.totalUsd, 0));
   if (detail.clusterId !== cluster.clusterId || detail.issuerCik !== issuer || detail.window !== '30d'
-    || detail.status !== 'verified' || evidencedBuyers.size < 2) {
-    throw new Error(`${path} lacks the attributed purchase evidence for its verified cluster.`);
+    || detail.status !== 'verified' || evidencedBuyers.length < DEFAULT_MIN_DISTINCT_OFFICERS || selectedUsd < DEFAULT_MIN_CLUSTER_USD) {
+    throw new Error(`${path} lacks qualifying purchases from the selected Form 4 sample (qualifying officers ${evidencedBuyers.length}, purchase total ${selectedUsd} USD). Check the cluster quarter and filing limit.`);
   }
-  return { clusterId: cluster.clusterId, detail: `${cluster.clusterId} has purchase evidence for ${evidencedBuyers.size} officers.` };
+  return { clusterId: cluster.clusterId, detail: `${cluster.clusterId} has selected-sample purchase evidence for ${evidencedBuyers.length} officers.` };
 }
 
 function positiveOverlap(edge: Form13fOverlapEdgeSummary, quarter: string): boolean {
@@ -120,12 +129,21 @@ function positiveOverlap(edge: Form13fOverlapEdgeSummary, quarter: string): bool
 
 function findCommonHolding(edge: Form13fOverlapEdgeSummary, issuer: string, securityId: string) {
   return edge.sharedHoldings.find((row) => row.securityType === 'common_stock' && row.issuerCik === issuer
-    && row.securityId === securityId && row.minWeightPct > 0);
+    && row.securityId === securityId && hasPositiveWeights(row));
 }
 
-function sameHoldingAndDeltas(expected: Form13fSharedHolding, published: Form13fSharedHolding | undefined): boolean {
+function hasPositiveWeights(holding: Form13fSharedHolding): boolean {
+  const { managerAWeightPct, managerBWeightPct, minWeightPct } = holding;
+  return managerAWeightPct > 0 && managerBWeightPct > 0 && minWeightPct > 0
+    && minWeightPct === Math.min(managerAWeightPct, managerBWeightPct);
+}
+
+function sameHoldingMetrics(expected: Form13fSharedHolding, published: Form13fSharedHolding | undefined): boolean {
   return published !== undefined && published.managerADeltaStatus === expected.managerADeltaStatus
     && published.managerBDeltaStatus === expected.managerBDeltaStatus
+    && published.managerAWeightPct === expected.managerAWeightPct
+    && published.managerBWeightPct === expected.managerBWeightPct
+    && published.minWeightPct === expected.minWeightPct
     && published.managerAShareDeltaPct === expected.managerAShareDeltaPct
     && published.managerBShareDeltaPct === expected.managerBShareDeltaPct
     && published.managerAWeightDeltaBps === expected.managerAWeightDeltaBps
@@ -157,7 +175,7 @@ export async function verifyOverlap(
       && candidate.managerACik === edge.managerACik && candidate.managerBCik === edge.managerBCik);
     if (!priorEdge) return [];
     for (const holding of edge.sharedHoldings) {
-      if (holding.securityType !== 'common_stock' || holding.issuerCik !== issuer || holding.minWeightPct <= 0
+      if (holding.securityType !== 'common_stock' || holding.issuerCik !== issuer || !hasPositiveWeights(holding)
         || holding.managerADeltaStatus !== 'held' || holding.managerBDeltaStatus !== 'held'
         || holding.managerAShareDeltaPct === null || holding.managerBShareDeltaPct === null
         || holding.managerAWeightDeltaBps === null || holding.managerBWeightDeltaBps === null) continue;
@@ -182,12 +200,12 @@ export async function verifyOverlap(
     const detail = await api(path, OverlapEdgeDetailSchema, { commonStockOnly: 'true' });
     if (detail.edge.edgeId !== expected.edgeId || !positiveOverlap(detail.edge, expected.quarterLabel)
       || detail.edge.managerACik !== expected.managerACik || detail.edge.managerBCik !== expected.managerBCik
-      || !sameHoldingAndDeltas(expectedHolding, findCommonHolding(detail.edge, issuer, choice.holding.securityId))
+      || !sameHoldingMetrics(expectedHolding, findCommonHolding(detail.edge, issuer, expectedHolding.securityId))
       || detail.managerA.managerCik !== expected.managerACik || detail.managerB.managerCik !== expected.managerBCik
       || detail.managerA.status !== 'verified' || detail.managerB.status !== 'verified'
       || ![detail.managerAFilings, detail.managerBFilings].every((filings) => filings.some((filing) => filing.contributing))
       || (expected.quarterLabel === quarter && detail.comparisonPriorQuarter !== priorQuarter)) {
-      throw new Error(`${path} did not confirm the same common-stock overlap, deltas, contributing filings and quarter comparison.`);
+      throw new Error(`${path} did not confirm the same common-stock holding, weights, deltas, contributing filings and quarter comparison.`);
     }
     if (priceIssuers) {
       for (const cik of [expected.managerACik, expected.managerBCik]) {
@@ -202,13 +220,13 @@ export async function verifyOverlap(
         }
       }
     }
-  }
-  const filtered = await api('/api/overlap', OverlapListDataSchema, { issuer, quarter, commonStockOnly: 'true' });
-  if (!filtered.commonStockOnly || filtered.quarter !== quarter || !filtered.edges.some((edge) =>
-    edge.edgeId === choice.edge.edgeId && positiveOverlap(edge, quarter)
-    && edge.managerACik === choice.edge.managerACik && edge.managerBCik === choice.edge.managerBCik
-    && sameHoldingAndDeltas(choice.holding, findCommonHolding(edge, issuer, choice.holding.securityId)))) {
-    throw new Error(`Issuer filter for ${issuer} did not return the same ${quarter} common-stock holding and deltas.`);
+    const filtered = await api('/api/overlap', OverlapListDataSchema, { issuer, quarter: expected.quarterLabel, commonStockOnly: 'true' });
+    if (!filtered.commonStockOnly || filtered.quarter !== expected.quarterLabel || !filtered.edges.some((edge) =>
+      edge.edgeId === expected.edgeId && positiveOverlap(edge, expected.quarterLabel)
+      && edge.managerACik === expected.managerACik && edge.managerBCik === expected.managerBCik
+      && sameHoldingMetrics(expectedHolding, findCommonHolding(edge, issuer, expectedHolding.securityId)))) {
+      throw new Error(`Issuer filter for ${issuer} did not return the same ${expected.quarterLabel} common-stock holding, weights and deltas.`);
+    }
   }
   return {
     managers: [choice.edge.managerACik, choice.edge.managerBCik],

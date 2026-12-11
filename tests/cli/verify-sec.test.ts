@@ -15,6 +15,7 @@ import {
   ApiEnvelopeSchema,
   CampaignDetailSchema,
   CampaignsListDataSchema,
+  Form4ClusterDetailSchema,
   OverlapEdgeDetailSchema,
   OverlapListDataSchema,
   TickerPivotDataSchema,
@@ -25,6 +26,7 @@ import {
 
 const issuer = '0001944048';
 const quarters = ['2026Q2', '2026Q3'] as const;
+const purchaseAccessions = ['0001960001-26-000601', '0001960002-26-000602'];
 const args = [
   '--live', '--issuer-cik', issuer, '--13d-quarter', '2025-Q3', '--13d-quarter', '2025-Q4',
   '--form4-quarter', '2025-Q4', '--13f-archive-quarter', '2026-Q1',
@@ -53,6 +55,13 @@ describe('live SEC validation scope and provenance', () => {
     const streamed = await limitSecResponse(new Response('large'), 4);
     await expect(streamed.arrayBuffer()).rejects.toThrow('download limit');
     expect(await (await limitSecResponse(new Response('fits'), 4)).text()).toBe('fits');
+  });
+
+  it('uses an earliest 13F archive pair with both report ends after the Form 4 cutoff', () => {
+    expect(() => validationScope([...args, '--13f-archive-quarter', '2023-Q3'], today)).toThrow('from 2023-Q4 onward');
+    expect(validationScope([...args, '--13f-archive-quarter', '2023-Q4'], today)).toMatchObject({
+      archives: ['2023Q3', '2023Q4'], reportQuarters: ['2023Q2', '2023Q3'],
+    });
   });
 
   it('returns a nonzero blocked exit when SEC_USER_AGENT is missing', async () => {
@@ -99,7 +108,7 @@ describe('SEC evidence checks against an offline DuckDB release', () => {
 
   it('checks amendment, exhibit, attributed purchases, 13F comparisons and a shared pivot', async () => {
     const campaign = await verifyCampaign(api, issuer);
-    const cluster = await verifyCluster(api, issuer);
+    const cluster = await verifyCluster(api, issuer, new Set(purchaseAccessions));
     const overlap = await verifyOverlap(api, issuer, quarters, [[issuer], [issuer]]);
     expect(overlap).toMatchObject({ ticker: 'KVUE', managers: ['0001517137', '0001791786'] });
     expect(await verifyPivot(api, issuer, quarters, { ...campaign, ...cluster, ...overlap }))
@@ -112,8 +121,39 @@ describe('SEC evidence checks against an offline DuckDB release', () => {
 
   it('rejects an empty pillar, withheld-only clusters and a missing prior quarter', async () => {
     await expect(verifyCampaign(api, '0001900001')).rejects.toThrow('No Schedule 13D campaigns');
-    await expect(verifyCluster(api, '0001900004')).rejects.toThrow(/No verified .*1 withheld/);
+    await expect(verifyCluster(api, '0001900004', new Set())).rejects.toThrow(/No verified .*1 withheld/);
     await expect(verifyOverlap(api, issuer, ['2026Q1', '2026Q2'])).rejects.toThrow(/2026Q1: 0 overlap pair\(s\), no managers/);
+  });
+
+  it('requires purchases from the selected cluster sample even when another window verifies', async () => {
+    const earlierSaleAccession = '0001960001-26-000550';
+    await expect(verifyCluster(api, issuer, new Set([earlierSaleAccession]))).rejects.toThrow(
+      'lacks qualifying purchases from the selected Form 4 sample (qualifying officers 0, purchase total 0 USD)',
+    );
+    await expect(verifyCluster(api, issuer, new Set([earlierSaleAccession, purchaseAccessions[0]!]))).rejects.toThrow(
+      'lacks qualifying purchases from the selected Form 4 sample (qualifying officers 1',
+    );
+    await expect(verifyCluster(api, issuer, new Set([earlierSaleAccession, ...purchaseAccessions]))).resolves.toMatchObject({
+      detail: expect.stringContaining('selected-sample purchase evidence for 2 officers'),
+    });
+  });
+
+  it('requires the selected purchases alone to meet the cluster dollar threshold', async () => {
+    const withSupplementalPurchases = releaseApi({
+      request: async (input) => {
+        const response = await app.request(input);
+        if (!String(input).startsWith('/api/clusters/')) return response;
+        const body = ApiEnvelopeSchema(Form4ClusterDetailSchema).parse(await response.json());
+        body.data.trades = body.data.trades.flatMap((trade) => [
+          { ...trade, totalUsd: 30_000 },
+          { ...trade, accession: 'price-only', tradeId: `price-only:${trade.tradeId}`, totalUsd: trade.totalUsd - 30_000 },
+        ]);
+        return Response.json(body);
+      },
+    }, release.releaseId, release.builtAt);
+    await expect(verifyCluster(withSupplementalPurchases, issuer, new Set(purchaseAccessions))).rejects.toThrow(
+      'lacks qualifying purchases from the selected Form 4 sample (qualifying officers 2, purchase total 60000 USD)',
+    );
   });
 
   function withOverlapResponse(change: (url: URL, holdings: Form13fSharedHolding[]) => void, wrongScope = false) {
@@ -160,13 +200,42 @@ describe('SEC evidence checks against an offline DuckDB release', () => {
       if (!url.pathname.includes('/edges/')) return;
       for (const row of holdings) if (row.issuerCik === issuer) row.managerAShareDeltaPct = 98765;
     });
-    await expect(verifyOverlap(wrongDetail, issuer, quarters)).rejects.toThrow('did not confirm the same common-stock overlap, deltas');
+    await expect(verifyOverlap(wrongDetail, issuer, quarters)).rejects.toThrow('did not confirm the same common-stock holding, weights, deltas');
 
     const wrongFiltered = withOverlapResponse((url, holdings) => {
-      if (!url.searchParams.has('issuer')) return;
+      if (!url.searchParams.has('issuer') || url.searchParams.get('quarter') !== quarters[1]) return;
       for (const row of holdings) if (row.issuerCik === issuer) row.securityId = 'wrong-class';
     });
     await expect(verifyOverlap(wrongFiltered, issuer, quarters)).rejects.toThrow('did not return the same 2026Q3 common-stock holding');
+  });
+
+  it.each(['managerAWeightPct', 'managerBWeightPct', 'minWeightPct'] as const)(
+    'rejects a witness with zero %s', async (key) => {
+      const zeroWeight = withOverlapResponse((_url, holdings) => {
+        for (const row of holdings) if (row.issuerCik === issuer) row[key] = 0;
+      });
+      await expect(verifyOverlap(zeroWeight, issuer, quarters)).rejects.toThrow('No verified two-quarter 13F overlap');
+    },
+  );
+
+  it('rejects a change to a manager weight even when the minimum stays the same', async () => {
+    const changeWeights = (holdings: Form13fSharedHolding[]) => {
+      for (const row of holdings) {
+        if (row.issuerCik !== issuer) continue;
+        const larger = row.managerAWeightPct >= row.managerBWeightPct ? 'managerAWeightPct' : 'managerBWeightPct';
+        row[larger] += (100 - row[larger]) / 2;
+      }
+    };
+    const wrongDetail = withOverlapResponse((url, holdings) => {
+      if (url.pathname.includes('/edges/')) changeWeights(holdings);
+    });
+    await expect(verifyOverlap(wrongDetail, issuer, quarters)).rejects.toThrow('did not confirm the same common-stock holding, weights');
+    for (const quarter of quarters) {
+      const wrongFiltered = withOverlapResponse((url, holdings) => {
+        if (url.searchParams.has('issuer') && url.searchParams.get('quarter') === quarter) changeWeights(holdings);
+      });
+      await expect(verifyOverlap(wrongFiltered, issuer, quarters)).rejects.toThrow(`did not return the same ${quarter} common-stock holding, weights`);
+    }
   });
 
   it('accepts an absent ticker when the holding and pivot match by issuer', async () => {
@@ -176,7 +245,7 @@ describe('SEC evidence checks against an offline DuckDB release', () => {
     const overlap = await verifyOverlap(untickered, issuer, quarters);
     expect(overlap.ticker).toBeNull();
     const campaign = await verifyCampaign(api, issuer);
-    const cluster = await verifyCluster(api, issuer);
+    const cluster = await verifyCluster(api, issuer, new Set(purchaseAccessions));
     await expect(verifyPivot(untickered, issuer, quarters, { ...campaign, ...cluster, ...overlap })).resolves.toMatchObject({
       detail: expect.stringContaining(issuer),
     });

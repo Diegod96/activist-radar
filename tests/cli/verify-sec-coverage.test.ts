@@ -17,7 +17,7 @@ const FIRST = '0001900001';
 const SECOND = '0001900002';
 const HEADER = 'CIK|Company Name|Form Type|Date Filed|Filename\n--------------------\n';
 
-function submission(cik: string, filed: string, dates: string[]): string {
+function submission(cik: string, filed: string, dates: string[], tickerless: boolean): string {
   const transactions = dates.map((date) => `<nonDerivativeTransaction>
     <securityTitle><value>Common Stock</value></securityTitle>
     <transactionDate><value>${date}</value></transactionDate>
@@ -27,14 +27,14 @@ function submission(cik: string, filed: string, dates: string[]): string {
   </nonDerivativeTransaction>`).join('');
   return `<ACCEPTANCE-DATETIME>${filed.replaceAll('-', '')}170000
   <ownershipDocument><documentType>4</documentType><aff10b5One>0</aff10b5One>
-    <issuer><issuerCik>${cik}</issuerCik><issuerName>Example ${cik}</issuerName><issuerTradingSymbol>TEST</issuerTradingSymbol></issuer>
+    <issuer><issuerCik>${cik}</issuerCik><issuerName>Example ${cik}</issuerName>${tickerless ? '' : '<issuerTradingSymbol>TEST</issuerTradingSymbol>'}</issuer>
     <reportingOwner><reportingOwnerId><rptOwnerCik>0001910001</rptOwnerCik><rptOwnerName>Example Owner</rptOwnerName>
     </reportingOwnerId><reportingOwnerRelationship><isOfficer>1</isOfficer></reportingOwnerRelationship></reportingOwner>
     <nonDerivativeTable>${transactions}</nonDerivativeTable>
   </ownershipDocument>`;
 }
 
-function mockCoverage(onlyAfterReportEnd = false) {
+function mockCoverage({ onlyAfterReportEnd = false, tickerless = false } = {}) {
   const index = (quarter: 2 | 3 | 4) => buildQuarterlyMasterIdxUrl(2025, quarter);
   const filings = [
     { cik: FIRST, date: '2025-05-01', quarter: 2, number: '000001', dates: [] },
@@ -49,7 +49,7 @@ function mockCoverage(onlyAfterReportEnd = false) {
     const path = `edgar/data/${Number(cik)}/${cik}-25-${number}.txt`;
     records[index(quarter as 2 | 3 | 4)] += `${Number(cik)}|Example|4|${date}|${path}\n`;
     const tradeDates = onlyAfterReportEnd && date === '2025-07-03' ? [...dates, '2025-07-02'] : dates;
-    records[`https://www.sec.gov/Archives/${path}`] = submission(cik, date, tradeDates);
+    records[`https://www.sec.gov/Archives/${path}`] = submission(cik, date, tradeDates, tickerless);
   }
 
   let clock = 0;
@@ -91,6 +91,17 @@ it('covers both sides of each report end through scoped XML ingest at SEC spacin
 
 it('rejects observations without a dated issuer filing on or before the report end', async () => {
   dataDir = await mkdtemp(join(tmpdir(), 'verify-sec-prices-'));
-  const { fetcher } = mockCoverage(true);
+  const { fetcher } = mockCoverage({ onlyAfterReportEnd: true });
   await expect(collectForm4Coverage(fetcher, dataDir, '2025-06-30', [FIRST])).rejects.toThrow('3 price candidates, dated issuer no');
+});
+
+it('keeps tickerless dated filings as issuer evidence for the production resolver', async () => {
+  dataDir = await mkdtemp(join(tmpdir(), 'verify-sec-prices-'));
+  const { fetcher } = mockCoverage({ tickerless: true });
+  const result = await collectForm4Coverage(fetcher, dataDir, '2025-06-30', [FIRST]);
+  expect(result.candidates).toEqual([FIRST]);
+  expect(result.detail).toContain('3 price candidates, dated issuer yes');
+  const filings = Form4FilingInputSchema.array().parse(JSON.parse(await readFile(result.paths[0]!, 'utf8')));
+  expect(filings).toHaveLength(2);
+  expect(filings.every((filing) => filing.issuerCik === FIRST && filing.ticker === null)).toBe(true);
 });

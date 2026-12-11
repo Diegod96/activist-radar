@@ -30,9 +30,13 @@ export function priceFilingWindow(period: string) {
   return { from, through, indexUrls: [...new Set(indexUrls)] };
 }
 
+export async function readForm4Bundle(path: string): Promise<Form4FilingInput[]> {
+  return Form4FilingInputSchema.array().parse(JSON.parse(await readFile(path, 'utf8')));
+}
+
 function priceCandidates(filings: Form4FilingInput[], issuer: string, period: string) {
   const issuerFilings = filings.filter((filing) => filing.issuerCik === issuer);
-  const hasDatedIssuer = issuerFilings.some((filing) => filing.ticker !== null && filing.filingDate <= period);
+  const hasDatedIssuer = issuerFilings.some((filing) => filing.filingDate <= period);
   const count = issuerFilings.flatMap((filing) => filing.transactions).filter((trade) =>
     (trade.transCode === 'P' || trade.transCode === 'S') && trade.shares > 0 && (trade.pricePerShare ?? 0) > 0
     && Math.abs(daysBetween(trade.transDate, period)) <= PRIMARY_MAX_DAYS).length;
@@ -54,9 +58,7 @@ export async function collectForm4Coverage(fetcher: SecFetcher, dataDir: string,
       throw new Error(`Incomplete Form 4 price collection for ${issuer}, ${from} through ${through}. ${failed}`);
     }
     if (result.bundle) paths.push(result.bundle.path);
-    const filings = result.bundle
-      ? Form4FilingInputSchema.array().parse(JSON.parse(await readFile(result.bundle.path, 'utf8')))
-      : [];
+    const filings = result.bundle ? await readForm4Bundle(result.bundle.path) : [];
     const { hasDatedIssuer, count } = priceCandidates(filings, issuer, period);
     if (hasDatedIssuer && count >= PRIMARY_MIN_TRADES) candidates.push(issuer);
     diagnostics.push(`${issuer} ${result.ingested}/${result.discovered} filings, ${count} price candidates, dated issuer ${hasDatedIssuer ? 'yes' : 'no'}`);
