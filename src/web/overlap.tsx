@@ -1,4 +1,4 @@
-import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { getRouteApi, useNavigate } from '@tanstack/react-router';
 import {
   createColumnHelper,
@@ -56,7 +56,7 @@ import {
   shortReleaseId,
 } from './format.ts';
 import { PivotIssuerButton, TickerPivotBar, useIssuerPivot } from './pivot-bar.tsx';
-import { usePinnedRelease, type WorkspaceSearch } from './state.ts';
+import { keepSnapshotData, usePinnedRelease, type WorkspaceSearch } from './state.ts';
 
 const OverlapGraph = lazy(() => import('./overlap-graph.tsx'));
 
@@ -173,10 +173,10 @@ export function OverlapView(): ReactElement {
     q: search.q,
     issuer: search.issuer,
   };
-  const overlap = useQuery({
+  const overlap = useQuery<OverlapResult>({
     queryKey: ['overlap', params],
     queryFn: ({ signal }) => fetchOverlap(params, signal),
-    placeholderData: keepPreviousData,
+    placeholderData: (previous) => keepSnapshotData(previous, params.releaseId),
     refetchInterval: (query) => (query.state.data?.kind === 'no_release' ? 30_000 : false),
   });
   const result: OverlapResult | undefined = overlap.data;
@@ -194,7 +194,9 @@ export function OverlapView(): ReactElement {
   }, [result, overlap.isPlaceholderData, urlReleaseId, capturedReleaseId]);
 
   const conflict = result?.kind === 'evicted' ? result.conflict : null;
-  const envelope = result?.kind === 'ok' ? result.envelope : conflict ? lastOk : null;
+  const envelope = result?.kind === 'ok'
+    ? result.envelope
+    : conflict && lastOk?.releaseId === params.releaseId && params.releaseId === conflict.requestedReleaseId ? lastOk : null;
 
   const isRefreshingLatest = !urlReleaseId && capturedReleaseId === null && overlap.isFetching;
 
@@ -244,7 +246,7 @@ export function OverlapView(): ReactElement {
           <TickerPivotBar
             issuerCik={search.issuer}
             activePillar="13f"
-            releaseId={effectiveReleaseId}
+            releaseId={envelope?.releaseId ?? effectiveReleaseId}
             returnTo={search.returnTo}
             onClear={() => setSearch({ issuer: undefined, returnTo: undefined })}
           />
@@ -976,7 +978,6 @@ function EdgeAuditDrawer({
   const detail = useQuery({
     queryKey: ['overlap-edge', edgeId, releaseId, commonStockOnly],
     queryFn: ({ signal }) => fetchOverlapEdgeDetail(edgeId, { releaseId, commonStockOnly: commonStockOnly || undefined }, signal),
-    placeholderData: keepPreviousData,
   });
   return (
     <DrawerShell<OverlapEdgeDetail>
@@ -1014,7 +1015,6 @@ function ManagerHoldingsDrawer({
     queryKey: ['overlap-manager', managerCik, releaseId, quarter ?? null, commonStockOnly],
     queryFn: ({ signal }) =>
       fetchManagerHoldings(managerCik, { releaseId, quarter, commonStockOnly: commonStockOnly || undefined }, signal),
-    placeholderData: keepPreviousData,
   });
   return (
     <DrawerShell<ManagerHoldingsDetail>

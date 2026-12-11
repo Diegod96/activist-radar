@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { MANIFEST_FILE, ManifestVerificationError, buildRelease, releasesDirFor } from '../../src/db/builder.ts';
+import { SAMPLE_INPUTS_DIR } from '../../src/db/snapshot-provenance.ts';
 import { SnapshotManager } from '../../src/db/snapshot-manager.ts';
 import { reconstructCampaign, type ReconstructCampaignInput } from '../../src/ingest/13d/state-machine.ts';
 import {
@@ -24,7 +25,7 @@ const FIXTURE: ReconstructCampaignInput[] = JSON.parse(await readFile(FIXTURE_PA
 const STARBOARD = '0001944048:0001517137';
 const ELLIOTT = '0000092380:0001791786';
 const SABA = '0001864843:0001510281';
-const BUNDLE_REL = 'raw/13d/phase1-campaigns.json';
+const BUNDLE_REL = 'raw/13d/campaigns-fixture.json';
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -34,8 +35,8 @@ afterEach(async () => {
 async function makeDataDir(): Promise<string> {
   const dataDir = await mkdtemp(join(tmpdir(), 'ar-campaigns-'));
   cleanups.push(() => rm(dataDir, { recursive: true, force: true }));
-  await mkdir(join(dataDir, 'raw', '13d'), { recursive: true });
-  await writeFile(join(dataDir, ...BUNDLE_REL.split('/')), await readFile(FIXTURE_PATH));
+  await mkdir(join(dataDir, SAMPLE_INPUTS_DIR, 'raw', '13d'), { recursive: true });
+  await writeFile(join(dataDir, SAMPLE_INPUTS_DIR, ...BUNDLE_REL.split('/')), await readFile(FIXTURE_PATH));
   return dataDir;
 }
 
@@ -49,7 +50,7 @@ async function startManager(dataDir: string): Promise<SnapshotManager> {
 describe('Phase 1 Schedule 13D campaigns release', () => {
   it('builds campaigns into the release and lists them with summary, filters and ordering (no BigInt)', async () => {
     const dataDir = await makeDataDir();
-    const manifest = await buildRelease({ dataDir, releaseId: 'rel-1', builtAt: '2026-12-06T12:00:00.000Z' });
+    const manifest = await buildRelease({ dataDir, sourceMode: 'sample_fixtures', releaseId: 'rel-1', builtAt: '2026-12-06T12:00:00.000Z' });
     expect(manifest.schemaVersion).toBe('phase4.0');
     expect(manifest.inputs.map((i) => [i.path, i.kind])).toEqual([[BUNDLE_REL, 'raw']]);
     // Each campaign also surfaces as an Overview row; all three are withheld for a stated reason.
@@ -113,7 +114,7 @@ describe('Phase 1 Schedule 13D campaigns release', () => {
 
   it('returns full campaign detail identical to the state machine, and null for unknown keys', async () => {
     const dataDir = await makeDataDir();
-    await buildRelease({ dataDir, releaseId: 'rel-1' });
+    await buildRelease({ dataDir, sourceMode: 'sample_fixtures', releaseId: 'rel-1' });
     const manager = await startManager(dataDir);
 
     for (const input of FIXTURE) {
@@ -173,12 +174,12 @@ describe('Phase 1 Schedule 13D campaigns release', () => {
 
   it('pins ?releaseId= for list and detail and raises ReleaseEvictedError once evicted', async () => {
     const dataDir = await makeDataDir();
-    await buildRelease({ dataDir, releaseId: 'rel-a' });
+    await buildRelease({ dataDir, sourceMode: 'sample_fixtures', releaseId: 'rel-a' });
     const manager = await startManager(dataDir);
 
     // rel-b drops the Saba campaign.
-    await writeFile(join(dataDir, ...BUNDLE_REL.split('/')), JSON.stringify(FIXTURE.slice(0, 2)));
-    await buildRelease({ dataDir, releaseId: 'rel-b' });
+    await writeFile(join(dataDir, SAMPLE_INPUTS_DIR, ...BUNDLE_REL.split('/')), JSON.stringify(FIXTURE.slice(0, 2)));
+    await buildRelease({ dataDir, sourceMode: 'sample_fixtures', releaseId: 'rel-b' });
     await manager.refresh();
 
     expect((await manager.getCampaigns()).data.summary.totalCampaigns).toBe(2);
@@ -188,7 +189,7 @@ describe('Phase 1 Schedule 13D campaigns release', () => {
     expect((await manager.getCampaignDetail(SABA, { releaseId: 'rel-a' }))?.releaseId).toBe('rel-a');
     expect(await manager.getCampaignDetail(SABA)).toBeNull();
 
-    await buildRelease({ dataDir, releaseId: 'rel-c' });
+    await buildRelease({ dataDir, sourceMode: 'sample_fixtures', releaseId: 'rel-c' });
     await manager.refresh();
     await expect(manager.getCampaigns({ releaseId: 'rel-a' })).rejects.toBeInstanceOf(ReleaseEvictedError);
     const evicted = await manager.getCampaignDetail(SABA, { releaseId: 'rel-a' }).catch((error: unknown) => error);
@@ -200,42 +201,42 @@ describe('Phase 1 Schedule 13D campaigns release', () => {
   it('--from-manifest replays campaigns identically and refuses a tampered bundle', async () => {
     const dataDir = await makeDataDir();
     const releasesDir = releasesDirFor(dataDir);
-    const release1 = await buildRelease({ dataDir, releaseId: 'rel-1' });
+    const release1 = await buildRelease({ dataDir, sourceMode: 'sample_fixtures', releaseId: 'rel-1' });
     const manager = await startManager(dataDir);
     const originalList = await manager.getCampaigns();
     const originalDetail = await manager.getCampaignDetail(STARBOARD);
 
     // A later ingest bundle must not leak into the replay.
-    await writeFile(join(dataDir, 'raw', '13d', 'later.json'), JSON.stringify(FIXTURE.slice(2)));
+    await writeFile(join(dataDir, SAMPLE_INPUTS_DIR, 'raw', '13d', 'later.json'), JSON.stringify(FIXTURE.slice(2)));
     const manifestPath = join(releasesDir, 'rel-1', MANIFEST_FILE);
-    const replay = await buildRelease({ dataDir, releaseId: 'rel-replay', fromManifestPath: manifestPath });
+    const replay = await buildRelease({ dataDir, sourceMode: 'sample_fixtures', releaseId: 'rel-replay', fromManifestPath: manifestPath });
     expect(replay.inputs).toEqual(release1.inputs);
     expect(replay.stats).toEqual(release1.stats);
     await manager.refresh();
     expect((await manager.getCampaigns()).data).toEqual(originalList.data);
     expect((await manager.getCampaignDetail(STARBOARD))!.data).toEqual(originalDetail!.data);
 
-    const bundlePath = join(dataDir, ...BUNDLE_REL.split('/'));
+    const bundlePath = join(dataDir, SAMPLE_INPUTS_DIR, ...BUNDLE_REL.split('/'));
     const bytes = await readFile(bundlePath);
     bytes[bytes.indexOf('KVUE')] = 'Q'.charCodeAt(0);
     await writeFile(bundlePath, bytes);
-    const tampered = await buildRelease({ dataDir, releaseId: 'rel-tampered', fromManifestPath: manifestPath }).catch(
+    const tampered = await buildRelease({ dataDir, sourceMode: 'sample_fixtures', releaseId: 'rel-tampered', fromManifestPath: manifestPath }).catch(
       (error: unknown) => error,
     );
     expect(tampered).toBeInstanceOf(ManifestVerificationError);
-    expect((tampered as ManifestVerificationError).problems).toEqual([expect.stringMatching(/^raw\/13d\/phase1-campaigns\.json: sha256 /)]);
+    expect((tampered as ManifestVerificationError).problems).toEqual([expect.stringMatching(/^raw\/13d\/campaigns-fixture\.json: sha256 /)]);
     expect(existsSync(join(releasesDir, 'rel-tampered'))).toBe(false);
 
     await rm(bundlePath);
-    await expect(buildRelease({ dataDir, fromManifestPath: manifestPath })).rejects.toThrow(/phase1-campaigns\.json: missing/);
+    await expect(buildRelease({ dataDir, sourceMode: 'sample_fixtures', fromManifestPath: manifestPath })).rejects.toThrow(/campaigns-fixture\.json: missing/);
   });
 
   it('merges filings for one campaign split across several ingest bundles', async () => {
     const dataDir = await makeDataDir();
     const [starboard] = FIXTURE;
-    await writeFile(join(dataDir, ...BUNDLE_REL.split('/')), JSON.stringify([{ ...starboard, filings: starboard!.filings.slice(0, 2) }]));
-    await writeFile(join(dataDir, 'raw', '13d', 'zz-later.json'), JSON.stringify([{ ...starboard, filings: starboard!.filings.slice(2) }]));
-    await buildRelease({ dataDir, releaseId: 'rel-1' });
+    await writeFile(join(dataDir, SAMPLE_INPUTS_DIR, ...BUNDLE_REL.split('/')), JSON.stringify([{ ...starboard, filings: starboard!.filings.slice(0, 2) }]));
+    await writeFile(join(dataDir, SAMPLE_INPUTS_DIR, 'raw', '13d', 'zz-later.json'), JSON.stringify([{ ...starboard, filings: starboard!.filings.slice(2) }]));
+    await buildRelease({ dataDir, sourceMode: 'sample_fixtures', releaseId: 'rel-1' });
     const manager = await startManager(dataDir);
     expect((await manager.getCampaignDetail(STARBOARD))!.data).toEqual(reconstructCampaign(starboard!));
   });
@@ -259,10 +260,10 @@ describe('Phase 1 Schedule 13D campaigns release', () => {
         ),
       },
     ];
-    await writeFile(join(dataDir, 'raw', '13d', 'aa-clean.json'), JSON.stringify(cleanBundle));
-    await writeFile(join(dataDir, 'raw', '13d', 'zz-degraded.json'), JSON.stringify(degradedBundle));
-    await rm(join(dataDir, ...BUNDLE_REL.split('/')));
-    await buildRelease({ dataDir, releaseId: 'rel-merge-health' });
+    await writeFile(join(dataDir, SAMPLE_INPUTS_DIR, 'raw', '13d', 'aa-clean.json'), JSON.stringify(cleanBundle));
+    await writeFile(join(dataDir, SAMPLE_INPUTS_DIR, 'raw', '13d', 'zz-degraded.json'), JSON.stringify(degradedBundle));
+    await rm(join(dataDir, SAMPLE_INPUTS_DIR, ...BUNDLE_REL.split('/')));
+    await buildRelease({ dataDir, sourceMode: 'sample_fixtures', releaseId: 'rel-merge-health' });
     const manager = await startManager(dataDir);
     const detail = (await manager.getCampaignDetail(STARBOARD))!.data;
     expect(detail.campaign.ticker).toBe('KVUE');
@@ -290,8 +291,8 @@ describe('Phase 1 Schedule 13D campaigns release', () => {
         },
       ],
     };
-    await writeFile(join(dataDir, ...BUNDLE_REL.split('/')), JSON.stringify([earlierInstantHigherClock, laterInstantLowerClock]));
-    await buildRelease({ dataDir, releaseId: 'rel-tz-order' });
+    await writeFile(join(dataDir, SAMPLE_INPUTS_DIR, ...BUNDLE_REL.split('/')), JSON.stringify([earlierInstantHigherClock, laterInstantLowerClock]));
+    await buildRelease({ dataDir, sourceMode: 'sample_fixtures', releaseId: 'rel-tz-order' });
     const manager = await startManager(dataDir);
     const list = await manager.getCampaigns();
     expect(list.data.campaigns.map((c) => c.campaignKey)).toEqual([ELLIOTT, STARBOARD]);

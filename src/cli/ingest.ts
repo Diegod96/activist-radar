@@ -50,6 +50,8 @@ import {
   type MasterIdxEntry,
 } from '../sec/edgar-index.ts';
 import { MissingUserAgentError, SecFetcher, writeContentAddressedSnapshot } from '../sec/fetcher.ts';
+import { releasesDirFor } from '../db/builder.ts';
+import { commitLiveInput } from '../db/lock.ts';
 import {
   discoverExhibitsFromIndexHtml,
   extractHtmlExhibitBlocks,
@@ -143,7 +145,7 @@ export async function ingest13dFilings(options: Ingest13dOptions): Promise<Inges
   for (const campaign of [...campaigns.values()].sort((a, b) => (a.campaignKey < b.campaignKey ? -1 : 1))) {
     const bundle: ReconstructCampaignInput[] = [{ ...campaign, filings: sortCampaignFilings(campaign.filings) }];
     const baseName = `campaign-${campaign.campaignKey.replace(/[^A-Za-z0-9._-]/g, '_')}`;
-    const written = await writeContentAddressedSnapshot(bundleDir, baseName, `${JSON.stringify(bundle, null, 2)}\n`);
+    const written = await writeIngestSnapshot(options.dataDir, bundleDir, baseName, `${JSON.stringify(bundle, null, 2)}\n`);
     bundles.push({ campaignKey: campaign.campaignKey, path: written.filePath, filingCount: campaign.filings.length });
   }
   return { discovered: byAccession.size, ingested: entries.length - failures.length, failures, bundles };
@@ -230,6 +232,7 @@ async function parseExhibit(
         exhibitSeq: discovered.exhibitSeq,
         filename: discovered.filename,
         cacheDir: join(options.dataDir, 'cache', 'parsed-exhibits'),
+        commit: (action) => commitLiveInput(releasesDirFor(options.dataDir), action),
         liteParse: options.liteParse,
         cloudClient: options.cloudClient,
       });
@@ -306,9 +309,16 @@ export interface IngestForm4Result {
   bundle: { path: string; filingCount: number } | null;
 }
 
+function writeIngestSnapshot(dataDir: string, dir: string, baseName: string, content: Buffer | string) {
+  return writeContentAddressedSnapshot(dir, baseName, content, 'json', (action) =>
+    commitLiveInput(releasesDirFor(dataDir), action),
+  );
+}
+
 async function writeForm4Bundle(dataDir: string, baseName: string, filings: Form4FilingInput[]) {
   const sorted = [...filings].sort(compareFilingChronology);
-  const written = await writeContentAddressedSnapshot(
+  const written = await writeIngestSnapshot(
+    dataDir,
     join(dataDir, 'raw', 'form4'),
     baseName,
     `${JSON.stringify(sorted, null, 2)}\n`,
@@ -398,7 +408,7 @@ export async function writeForm13fBundle(
   const parts: Buffer[] = [Buffer.from(`{"schemaVersion":"1","filings":[\n`)];
   sorted.forEach((filing, i) => parts.push(Buffer.from(`${i === 0 ? '' : ',\n'}${JSON.stringify(filing)}`)));
   parts.push(Buffer.from(`\n]}\n`));
-  const written = await writeContentAddressedSnapshot(join(dataDir, 'raw', '13f'), baseName, Buffer.concat(parts));
+  const written = await writeIngestSnapshot(dataDir, join(dataDir, 'raw', '13f'), baseName, Buffer.concat(parts));
   return {
     path: written.filePath,
     filingCount: sorted.length,
@@ -473,7 +483,7 @@ export async function ingest13fFilings(options: Ingest13fOptions): Promise<Inges
     try {
       const text = await (await options.fetcher.fetch(buildSubmissionsUrl(cik))).text();
       submissionsByCik.set(cik, JSON.parse(text));
-      submissionsSnapshots.push((await writeContentAddressedSnapshot(join(rawDir, 'submissions'), `CIK${cik}`, text)).filePath);
+      submissionsSnapshots.push((await writeIngestSnapshot(options.dataDir, join(rawDir, 'submissions'), `CIK${cik}`, text)).filePath);
     } catch (error) {
       const message = (error as Error).message;
       failures.push({ cik, message });
@@ -482,7 +492,7 @@ export async function ingest13fFilings(options: Ingest13fOptions): Promise<Inges
   }
   const tickersText = await (await options.fetcher.fetch(buildCompanyTickersUrl())).text();
   JSON.parse(tickersText);
-  const companyTickersSnapshot = (await writeContentAddressedSnapshot(rawDir, 'company_tickers', tickersText)).filePath;
+  const companyTickersSnapshot = (await writeIngestSnapshot(options.dataDir, rawDir, 'company_tickers', tickersText)).filePath;
 
   const bundle = await writeForm13fBundle(
     options.dataDir,

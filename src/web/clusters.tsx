@@ -1,4 +1,4 @@
-import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { getRouteApi, useNavigate } from '@tanstack/react-router';
 import {
   createColumnHelper,
@@ -53,7 +53,7 @@ import {
   shortReleaseId,
 } from './format.ts';
 import { PivotIssuerButton, TickerPivotBar } from './pivot-bar.tsx';
-import { usePinnedRelease, type WorkspaceSearch } from './state.ts';
+import { keepSnapshotData, usePinnedRelease, type WorkspaceSearch } from './state.ts';
 
 const rootApi = getRouteApi('__root__');
 const SEARCH_DEBOUNCE_MS = 250;
@@ -197,10 +197,10 @@ export function ClustersWorkspace(): ReactElement {
     status: search.status,
     issuer: search.issuer,
   };
-  const clusters = useQuery({
+  const clusters = useQuery<ClustersResult>({
     queryKey: ['clusters', params],
     queryFn: ({ signal }) => fetchClusters(params, signal),
-    placeholderData: keepPreviousData,
+    placeholderData: (previous) => keepSnapshotData(previous, params.releaseId),
     refetchInterval: (query) => (query.state.data?.kind === 'no_release' ? 30_000 : false),
   });
   const result: ClustersResult | undefined = clusters.data;
@@ -218,7 +218,9 @@ export function ClustersWorkspace(): ReactElement {
   }, [result, clusters.isPlaceholderData, urlReleaseId, capturedReleaseId]);
 
   const conflict = result?.kind === 'evicted' ? result.conflict : null;
-  const envelope = result?.kind === 'ok' ? result.envelope : conflict ? lastOk : null;
+  const envelope = result?.kind === 'ok'
+    ? result.envelope
+    : conflict && lastOk?.releaseId === params.releaseId && params.releaseId === conflict.requestedReleaseId ? lastOk : null;
 
   const isRefreshingLatest = !urlReleaseId && capturedReleaseId === null && clusters.isFetching;
 
@@ -263,7 +265,7 @@ export function ClustersWorkspace(): ReactElement {
           <TickerPivotBar
             issuerCik={search.issuer}
             activePillar="form4"
-            releaseId={urlReleaseId ?? capturedReleaseId ?? undefined}
+            releaseId={envelope?.releaseId ?? params.releaseId}
             returnTo={search.returnTo}
             onClear={() => setSearch({ issuer: undefined, returnTo: undefined, cluster: undefined })}
           />
@@ -754,7 +756,6 @@ function ClusterAuditDrawer({
   const detail = useQuery({
     queryKey: ['cluster', clusterId, releaseId],
     queryFn: ({ signal }) => fetchClusterDetail(clusterId, { releaseId }, signal),
-    placeholderData: keepPreviousData,
   });
   const result = detail.data;
 

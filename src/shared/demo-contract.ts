@@ -14,6 +14,8 @@ import {
   OverlapListDataSchema,
   OverviewDataSchema,
   ReleaseManifestSchema,
+  snapshotMetadata,
+  SnapshotSourceModeSchema,
   TickerPivotDataSchema,
 } from './contracts.ts';
 
@@ -21,12 +23,12 @@ export const DemoTourTargetsSchema = z.object({
   overlap: z.object({ quarter: z.string(), edgeId: z.string(), label: z.string() }),
   campaign: z.object({ campaignKey: z.string(), label: z.string() }),
   cluster: z.object({ window: ClusterWindowSchema, clusterId: z.string(), label: z.string() }),
-});
+}).partial();
 export type DemoTourTargets = z.infer<typeof DemoTourTargetsSchema>;
 
 export const DemoSnapshotPayloadSchema = z.object({
   formatVersion: z.literal(1),
-  sourceMode: z.enum(['sample_fixtures', 'edgar_release']),
+  sourceMode: SnapshotSourceModeSchema,
   releaseId: z.string(),
   builtAt: z.string(),
   manifest: ReleaseManifestSchema,
@@ -49,7 +51,9 @@ export const DemoSnapshotPayloadSchema = z.object({
   tickerPivots: z.record(z.string(), TickerPivotDataSchema),
   /** Newest first, as DuckDB returns them. */
   availableQuarters: z.array(z.string()),
-});
+}).refine((payload) => payload.releaseId === payload.manifest.releaseId && payload.builtAt === payload.manifest.builtAt, {
+  message: 'Demo release identity must match its manifest',
+}).transform((payload) => ({ ...payload, sourceMode: snapshotMetadata(payload.manifest).sourceMode }));
 export type DemoSnapshotPayload = z.infer<typeof DemoSnapshotPayloadSchema>;
 
 const flag = (commonStockOnly: boolean | undefined) => (commonStockOnly ? '1' : '0');

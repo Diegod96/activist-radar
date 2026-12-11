@@ -18,6 +18,7 @@ import {
   OverlapQueryOptionsSchema,
   OverviewQueryOptionsSchema,
   ReleaseEvictedError,
+  snapshotMetadata,
   TickerPivotQueryOptionsSchema,
   type ApiEnvelope,
   type CampaignDetail,
@@ -34,8 +35,9 @@ import {
   type OverlapNotFoundResponse,
   type OverviewData,
   type ReleaseConflictResponse,
-  type ReleaseManifest,
   type SnapshotReaderInterface,
+  type SnapshotHandleInfo,
+  type SnapshotMetadata,
   type TickerNotFoundResponse,
   type TickerPivotData,
 } from '../shared/contracts.ts';
@@ -50,13 +52,11 @@ export interface HealthResponse {
   ok: true;
   releaseId: string | null;
   builtAt: string | null;
+  sourceMode: SnapshotMetadata['sourceMode'] | null;
+  filingCoverage: SnapshotMetadata['filingCoverage'];
 }
 
-export interface CurrentReleaseResponse {
-  releaseId: string;
-  builtAt: string;
-  manifest: ReleaseManifest;
-}
+export type CurrentReleaseResponse = SnapshotHandleInfo & SnapshotMetadata;
 
 const NO_RELEASE_MESSAGE = 'No filing snapshot has been published yet. Run `pnpm build` to publish one.';
 
@@ -83,13 +83,26 @@ export function createApp(snapshotReader: SnapshotReaderInterface) {
     })
     .get('/api/health', (c) => {
       const info = snapshotReader.getCurrentInfo();
-      const body: HealthResponse = { ok: true, releaseId: info?.releaseId ?? null, builtAt: info?.builtAt ?? null };
+      const metadata = info && snapshotMetadata(info.manifest);
+      const body: HealthResponse = {
+        ok: true,
+        releaseId: info?.releaseId ?? null,
+        builtAt: info?.builtAt ?? null,
+        sourceMode: metadata?.sourceMode ?? null,
+        filingCoverage: metadata?.filingCoverage ?? null,
+      };
       return c.json(body, 200);
     })
     .get('/api/releases/current', (c) => {
       const info = snapshotReader.getCurrentInfo();
       if (!info) return c.json(noRelease(), 503);
-      const body: CurrentReleaseResponse = { releaseId: info.releaseId, builtAt: info.builtAt, manifest: info.manifest };
+      const body: CurrentReleaseResponse = { ...info, ...snapshotMetadata(info.manifest) };
+      return c.json(body, 200);
+    })
+    .get('/api/releases/by-id/:releaseId', (c) => {
+      const info = snapshotReader.getReleaseInfo(c.req.param('releaseId'));
+      if (!info) return c.json({ error: 'release_not_found', message: 'This snapshot is no longer available.' }, 404);
+      const body: CurrentReleaseResponse = { ...info, ...snapshotMetadata(info.manifest) };
       return c.json(body, 200);
     })
     .get(

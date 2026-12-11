@@ -220,6 +220,7 @@ export async function writeContentAddressedSnapshot(
   baseName: string,
   content: Buffer | string,
   ext = 'json',
+  commit: (renameFile: () => Promise<void>) => Promise<void> = (renameFile) => renameFile(),
 ): Promise<ContentAddressedSnapshot> {
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(baseName)) {
     throw new Error(`Invalid snapshot baseName ${JSON.stringify(baseName)}: use letters, digits, '.', '_' or '-'`);
@@ -247,7 +248,7 @@ export async function writeContentAddressedSnapshot(
     } finally {
       await handle.close();
     }
-    await rename(tmpPath, filePath);
+    await commit(() => rename(tmpPath, filePath));
   } catch (error) {
     await rm(tmpPath, { force: true });
     throw error;
