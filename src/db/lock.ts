@@ -10,8 +10,10 @@
 import { DuckDBInstance } from '@duckdb/node-api';
 import { mkdir, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
+import { setTimeout } from 'node:timers/promises';
 
 export const BUILD_LOCK_FILE = '.build.lock.duckdb';
+const INPUT_COMMIT_LOCK_FILE = '.input-commit.lock.duckdb';
 
 export interface BuildLockHandle {
   lockPath: string;
@@ -37,9 +39,38 @@ function isLockConflict(error: unknown): boolean {
 }
 
 export async function acquireBuildLock(releasesDir: string): Promise<BuildLockHandle> {
+  return acquireLock(releasesDir, BUILD_LOCK_FILE);
+}
+
+export function acquireInputCommitLock(releasesDir: string): Promise<BuildLockHandle> {
+  return acquireLock(releasesDir, INPUT_COMMIT_LOCK_FILE);
+}
+
+/** Serialize input renames with the final sample eligibility check. Never acquires the build lock. */
+export async function commitLiveInput(releasesDir: string, commit: () => Promise<void>): Promise<void> {
+  const deadline = Date.now() + 5_000;
+  while (true) {
+    let lock: BuildLockHandle;
+    try {
+      lock = await acquireInputCommitLock(releasesDir);
+    } catch (error) {
+      if (!(error instanceof BuildLockHeldError) || Date.now() >= deadline) throw error;
+      await setTimeout(25);
+      continue;
+    }
+    try {
+      await commit();
+      return;
+    } finally {
+      await lock.release();
+    }
+  }
+}
+
+async function acquireLock(releasesDir: string, file: string): Promise<BuildLockHandle> {
   await mkdir(releasesDir, { recursive: true });
   const canonicalDir = await realpath(releasesDir);
-  const lockPath = join(canonicalDir, BUILD_LOCK_FILE);
+  const lockPath = join(canonicalDir, file);
   if (heldInProcess.has(lockPath)) throw new BuildLockHeldError(lockPath);
   heldInProcess.add(lockPath);
   let instance: DuckDBInstance;

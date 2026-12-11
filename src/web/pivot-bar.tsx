@@ -132,8 +132,7 @@ export function TickerPivotBar({
   const pivot = useQuery({
     queryKey: ['ticker-pivot', issuerCik, releaseId ?? null],
     queryFn: ({ signal }) => fetchTickerPivot(issuerCik, { releaseId }, signal),
-    // Keep counts on screen while the same issuer is re-read against a newly pinned snapshot.
-    placeholderData: (previous, previousQuery) => (previousQuery?.queryKey[1] === issuerCik ? previous : undefined),
+    enabled: releaseId !== undefined,
   });
   const result: TickerPivotResult | undefined = pivot.data;
   const data = result?.kind === 'ok' ? result.envelope.data : null;

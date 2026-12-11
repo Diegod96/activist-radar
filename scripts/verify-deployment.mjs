@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, readdir, rm, symlink } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -315,7 +315,8 @@ async function main() {
   try { await checkLocal(cwd); } finally { await rm(cwd, { recursive: true, force: true }); }
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+const entry = process.argv[1];
+if (entry && existsSync(entry) && realpathSync(entry) === realpathSync(fileURLToPath(import.meta.url))) {
   process.once('SIGINT', () => signal.abort());
   process.once('SIGTERM', () => signal.abort());
   try {

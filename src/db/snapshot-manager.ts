@@ -169,6 +169,11 @@ export class SnapshotManager implements SnapshotReaderInterface {
     return current ? { releaseId: current.releaseId, builtAt: current.builtAt, manifest: current.manifest } : null;
   }
 
+  getReleaseInfo(releaseId: string): SnapshotHandleInfo | null {
+    const handle = this.handles.find((candidate) => candidate.releaseId === releaseId);
+    return handle ? { releaseId: handle.releaseId, builtAt: handle.builtAt, manifest: handle.manifest } : null;
+  }
+
   async getOverview(options?: OverviewQueryOptions): Promise<ApiEnvelope<OverviewData>> {
     if (this.closed) throw new Error('SnapshotManager is closed');
     const current = this.handles[0];

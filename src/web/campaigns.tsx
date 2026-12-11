@@ -1,4 +1,4 @@
-import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { getRouteApi, useNavigate } from '@tanstack/react-router';
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode } from 'react';
 import type {
@@ -42,7 +42,7 @@ import {
   UNCERTAINTY_LABEL,
 } from './format.ts';
 import { PivotIssuerButton, TickerPivotBar } from './pivot-bar.tsx';
-import { usePinnedRelease, type ExhibitWarningFilter, type WorkspaceSearch } from './state.ts';
+import { keepSnapshotData, usePinnedRelease, type ExhibitWarningFilter, type WorkspaceSearch } from './state.ts';
 
 const rootApi = getRouteApi('__root__');
 const SEARCH_DEBOUNCE_MS = 250;
@@ -134,10 +134,10 @@ export function CampaignsWorkspace(): ReactElement {
     extractionStatus: search.thesis,
     issuer: search.issuer,
   };
-  const campaigns = useQuery({
+  const campaigns = useQuery<CampaignsResult>({
     queryKey: ['campaigns', params],
     queryFn: ({ signal }) => fetchCampaigns(params, signal),
-    placeholderData: keepPreviousData,
+    placeholderData: (previous) => keepSnapshotData(previous, params.releaseId),
     refetchInterval: (query) => (query.state.data?.kind === 'no_release' ? 30_000 : false),
   });
   const result: CampaignsResult | undefined = campaigns.data;
@@ -155,7 +155,9 @@ export function CampaignsWorkspace(): ReactElement {
   }, [result, campaigns.isPlaceholderData, urlReleaseId, capturedReleaseId]);
 
   const conflict = result?.kind === 'evicted' ? result.conflict : null;
-  const envelope = result?.kind === 'ok' ? result.envelope : conflict ? lastOk : null;
+  const envelope = result?.kind === 'ok'
+    ? result.envelope
+    : conflict && lastOk?.releaseId === params.releaseId && params.releaseId === conflict.requestedReleaseId ? lastOk : null;
 
   const isRefreshingLatest = !urlReleaseId && capturedReleaseId === null && campaigns.isFetching;
 
@@ -197,7 +199,7 @@ export function CampaignsWorkspace(): ReactElement {
           <TickerPivotBar
             issuerCik={search.issuer}
             activePillar="13d"
-            releaseId={urlReleaseId ?? capturedReleaseId ?? undefined}
+            releaseId={envelope?.releaseId ?? params.releaseId}
             returnTo={search.returnTo}
             onClear={() => setSearch({ issuer: undefined, returnTo: undefined, campaign: undefined })}
           />
@@ -635,7 +637,6 @@ function CampaignDetailPanel({
   const detail = useQuery({
     queryKey: ['campaign', campaignKey, releaseId],
     queryFn: ({ signal }) => fetchCampaignDetail(campaignKey, { releaseId }, signal),
-    placeholderData: keepPreviousData,
   });
   const result = detail.data;
 

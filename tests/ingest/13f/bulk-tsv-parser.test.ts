@@ -142,6 +142,20 @@ describe('parseForm13fTsvTables', () => {
     const bad = { ...TABLES, coverPageTsv: TABLES.coverPageTsv.replace('13F HOLDINGS REPORT\n', 'SOMETHING\n') };
     expect(() => parseForm13fTsvTables(bad)).toThrow(/REPORTTYPE/);
   });
+
+  it('keeps the complete base and amendment for the selected manager and report period', () => {
+    const tables = {
+      ...TABLES,
+      submissionTsv: TABLES.submissionTsv + '0001791786-26-000012\t21-NOV-2026\t13F-HR/A\t1791786\t30-JUN-2026\n',
+      infoTableTsv: TABLES.infoTableTsv + '0001900099-26-000001\t30\tPEER SECURITY\tCOM\n',
+    };
+    const sample = { reportPeriod: '2026-09-30', maxFilings: 2, maxHoldings: 4, maxUncompressedBytes: 4096 };
+    const options = { seedCiks: new Set([SEED]), includeNonSeed: false, sample };
+    const selected = parseForm13fTsvTables(tables, options);
+    expect(selected.map((row) => [row.formType, row.holdings.length])).toEqual([['13F-HR', 3], ['13F-HR/A', 1]]);
+    expect(() => parseForm13fTsvTables(tables, { ...options, sample: { ...sample, maxFilings: 1 } })).toThrow('limit of 1');
+    expect(() => parseForm13fTsvTables(tables, { ...options, sample: { ...sample, maxHoldings: 3 } })).toThrow('limit of 3 rows');
+  });
 });
 
 describe('form13f.zip', () => {
@@ -160,6 +174,12 @@ describe('form13f.zip', () => {
   it('reports a missing table', () => {
     const partial = buildZip([{ name: 'SUBMISSION.tsv', method: 0, data: Buffer.from(TABLES.submissionTsv) }]);
     expect(() => extractForm13fZip(partial)).toThrow(/missing COVERPAGE\.TSV/);
+  });
+
+  it('rejects an archive that declares more expanded bytes than the sample permits', () => {
+    expect(() => parseForm13fZip(zip, {
+      sample: { reportPeriod: '2026-09-30', maxFilings: 2, maxHoldings: 4, maxUncompressedBytes: 100 },
+    })).toThrow('100 byte expansion limit');
   });
 });
 

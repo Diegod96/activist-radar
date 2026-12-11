@@ -18,6 +18,7 @@ import {
   readCurrentPointer,
   releasesDirFor,
 } from '../../src/db/builder.ts';
+import { SAMPLE_INPUTS_DIR } from '../../src/db/snapshot-provenance.ts';
 import { SnapshotManager } from '../../src/db/snapshot-manager.ts';
 import {
   deriveParserConfigDigest,
@@ -156,14 +157,14 @@ function makeSidecar(
 }
 
 async function writeData(dataDir: string, rel: string, value: unknown): Promise<void> {
-  await writeFile(join(dataDir, ...rel.split('/')), typeof value === 'string' ? value : JSON.stringify(value, null, 2));
+  await writeFile(join(dataDir, SAMPLE_INPUTS_DIR, ...rel.split('/')), typeof value === 'string' ? value : JSON.stringify(value, null, 2));
 }
 
 async function makeDataDir(): Promise<string> {
   const dataDir = await mkdtemp(join(tmpdir(), 'ar-extractions-'));
   cleanups.push(() => rm(dataDir, { recursive: true, force: true }));
-  await mkdir(join(dataDir, 'raw', '13d'), { recursive: true });
-  await mkdir(join(dataDir, 'cache', 'extractions'), { recursive: true });
+  await mkdir(join(dataDir, SAMPLE_INPUTS_DIR, 'raw', '13d'), { recursive: true });
+  await mkdir(join(dataDir, SAMPLE_INPUTS_DIR, 'cache', 'extractions'), { recursive: true });
   await writeData(dataDir, BUNDLE_REL, ALL_INPUTS);
   // Active-profile sidecars: Starboard (valid), Elliott (withheld), Acme (too large); Saba has none.
   await writeData(dataDir, sidecarRel(cacheKeyFor(STARBOARD_INPUT)), makeSidecar(STARBOARD_INPUT, 'citations_valid', STARBOARD_CATALYSTS));
@@ -195,7 +196,7 @@ describe('Phase 2 Schedule 13D extraction join', () => {
   it('joins only the active profile sidecars by reconstructCampaignAndCacheKey and serves them', async () => {
     const dataDir = await makeDataDir();
     const foreign = await writeForeignSidecars(dataDir);
-    const manifest = await buildRelease({ dataDir, releaseId: 'rel-1', activeAiProfile: PROFILE });
+    const manifest = await buildRelease({ dataDir, sourceMode: 'sample_fixtures', releaseId: 'rel-1', activeAiProfile: PROFILE });
 
     const expectedSidecars = [STARBOARD_INPUT, ELLIOTT_INPUT, ACME_INPUT].map((i) => sidecarRel(cacheKeyFor(i))).sort();
     expect(manifest.schemaVersion).toBe('phase4.0');
@@ -278,7 +279,7 @@ describe('Phase 2 Schedule 13D extraction join', () => {
 
   it('with no active profile every campaign is pending, matches PENDING_CAMPAIGN_EXTRACTION and no sidecar is frozen', async () => {
     const dataDir = await makeDataDir();
-    const manifest = await buildRelease({ dataDir, releaseId: 'rel-1' });
+    const manifest = await buildRelease({ dataDir, sourceMode: 'sample_fixtures', releaseId: 'rel-1' });
     expect(manifest.activeAiProfile).toBeNull();
     expect(manifest.inputs.map((i) => i.path)).toEqual([BUNDLE_REL]);
 
@@ -314,10 +315,10 @@ describe('Phase 2 Schedule 13D extraction join', () => {
   ])('fails the build loudly when the active sidecar %s, leaving current.json untouched', async (_label, sidecar, message) => {
     const dataDir = await makeDataDir();
     const releasesDir = releasesDirFor(dataDir);
-    await buildRelease({ dataDir, releaseId: 'rel-good', activeAiProfile: PROFILE });
+    await buildRelease({ dataDir, sourceMode: 'sample_fixtures', releaseId: 'rel-good', activeAiProfile: PROFILE });
 
     await writeData(dataDir, sidecarRel(cacheKeyFor(STARBOARD_INPUT)), sidecar());
-    await expect(buildRelease({ dataDir, releaseId: 'rel-bad', activeAiProfile: PROFILE })).rejects.toThrow(message);
+    await expect(buildRelease({ dataDir, sourceMode: 'sample_fixtures', releaseId: 'rel-bad', activeAiProfile: PROFILE })).rejects.toThrow(message);
     expect((await readCurrentPointer(releasesDir))?.releaseId).toBe('rel-good');
     expect(existsSync(join(releasesDir, 'rel-bad'))).toBe(false);
   });
@@ -325,7 +326,7 @@ describe('Phase 2 Schedule 13D extraction join', () => {
   it('--from-manifest replays the frozen extractions after new sidecars arrive and refuses a 1-byte-mutated sidecar', async () => {
     const dataDir = await makeDataDir();
     const releasesDir = releasesDirFor(dataDir);
-    const release1 = await buildRelease({ dataDir, releaseId: 'rel-1', activeAiProfile: PROFILE });
+    const release1 = await buildRelease({ dataDir, sourceMode: 'sample_fixtures', releaseId: 'rel-1', activeAiProfile: PROFILE });
     const manager = await startManager(dataDir);
     const originalList = (await manager.getCampaigns()).data;
     const originalDetails = await Promise.all(ALL_INPUTS.map(async (i) => (await manager.getCampaignDetail(i.campaignKey))!.data));
@@ -343,7 +344,7 @@ describe('Phase 2 Schedule 13D extraction join', () => {
     // Keep a copy outside releases/: rel-1 itself is pruned once two newer releases publish.
     const manifestPath = join(dataDir, 'rel-1-manifest.json');
     await writeFile(manifestPath, await readFile(join(releasesDir, 'rel-1', MANIFEST_FILE)));
-    const replay = await buildRelease({ dataDir, releaseId: 'rel-replay', fromManifestPath: manifestPath, activeAiProfile: OTHER_PROFILE });
+    const replay = await buildRelease({ dataDir, sourceMode: 'sample_fixtures', releaseId: 'rel-replay', fromManifestPath: manifestPath, activeAiProfile: OTHER_PROFILE });
     expect(replay.inputs).toEqual(release1.inputs);
     expect(replay.activeAiProfile).toBe(PROFILE);
     await manager.refresh();
@@ -355,17 +356,17 @@ describe('Phase 2 Schedule 13D extraction join', () => {
     expect((await manager.getCampaignDetail(SABA))!.data.extraction.status).toBe('pending_extraction');
 
     // A fresh (non-manifest) build does pick up Saba's new sidecar.
-    await buildRelease({ dataDir, releaseId: 'rel-2', activeAiProfile: PROFILE });
+    await buildRelease({ dataDir, sourceMode: 'sample_fixtures', releaseId: 'rel-2', activeAiProfile: PROFILE });
     await manager.refresh();
     expect((await manager.getCampaignDetail(SABA))!.data.extraction).toMatchObject({ status: 'citations_valid', catalysts: [expect.any(Object)] });
 
     // Flip one byte (same size) of a sidecar frozen in release 1.
     const starboardSidecar = sidecarRel(cacheKeyFor(STARBOARD_INPUT));
-    const absPath = join(dataDir, ...starboardSidecar.split('/'));
+    const absPath = join(dataDir, SAMPLE_INPUTS_DIR, ...starboardSidecar.split('/'));
     const bytes = await readFile(absPath);
     bytes[bytes.indexOf('board seats')] = 'B'.charCodeAt(0);
     await writeFile(absPath, bytes);
-    const tampered = await buildRelease({ dataDir, releaseId: 'rel-tampered', fromManifestPath: manifestPath }).catch(
+    const tampered = await buildRelease({ dataDir, sourceMode: 'sample_fixtures', releaseId: 'rel-tampered', fromManifestPath: manifestPath }).catch(
       (error: unknown) => error,
     );
     expect(tampered).toBeInstanceOf(ManifestVerificationError);
@@ -376,7 +377,7 @@ describe('Phase 2 Schedule 13D extraction join', () => {
     expect((await readCurrentPointer(releasesDir))?.releaseId).toBe('rel-2');
 
     await rm(absPath);
-    await expect(buildRelease({ dataDir, fromManifestPath: manifestPath })).rejects.toThrow(
+    await expect(buildRelease({ dataDir, sourceMode: 'sample_fixtures', fromManifestPath: manifestPath })).rejects.toThrow(
       new RegExp(`${cacheKeyFor(STARBOARD_INPUT)}\\.json: missing`),
     );
   }, 30_000);

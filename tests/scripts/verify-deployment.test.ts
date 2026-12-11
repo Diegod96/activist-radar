@@ -1,8 +1,27 @@
+import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
+import { mkdtemp, rm, symlink } from 'node:fs/promises';
 import { createServer, type RequestListener, type Server } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 // @ts-expect-error The deployment verifier is a directly runnable JavaScript CLI.
 import { checkDemoOverlapTour, checkImage, waitForHealth } from '../../scripts/verify-deployment.mjs';
+
+it('runs CLI validation even when invoked through a symlink', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'ar-verifier-link-'));
+  try {
+    const entry = join(dir, 'verify.mjs');
+    await symlink(fileURLToPath(new URL('../../scripts/verify-deployment.mjs', import.meta.url)), entry);
+    const result = spawnSync(process.execPath, [entry, '--unknown-option'], { encoding: 'utf8', timeout: 10_000 });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('[verify-deployment]');
+    expect(result.stderr).toContain('--unknown-option');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 15_000);
 
 describe('deployment health probe', () => {
   it('rejects a redirect without sending a request to the target origin', async () => {

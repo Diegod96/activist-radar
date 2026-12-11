@@ -34,7 +34,7 @@ beforeAll(async () => {
   dataDir = await mkdtemp(join(tmpdir(), 'ar-demo-parity-'));
   await buildSampleDemoRelease(dataDir);
   const out = join(dataDir, 'out', 'demo-snapshot.json');
-  await exportReleaseSnapshot(dataDir, out, 'sample_fixtures');
+  await exportReleaseSnapshot(dataDir, out);
   json = await readFile(out, 'utf8');
   payload = DemoSnapshotPayloadSchema.parse(JSON.parse(json));
   manager = new SnapshotManager({ releasesDir: releasesDirFor(dataDir), pollIntervalMs: 60_000 });
@@ -64,7 +64,8 @@ async function expectAllParity(paths: string[], expectedStatus?: number): Promis
 
 describe('StaticSnapshotReader parity with SnapshotManager', () => {
   it('serves health and the current release identically', async () => {
-    await expectAllParity(['/api/health', '/api/releases/current'], 200);
+    await expectAllParity(['/api/health', '/api/releases/current', `/api/releases/by-id/${payload.releaseId}`], 200);
+    await expectAllParity(['/api/releases/by-id/evicted'], 404);
   });
 
   it('filters the overview identically', async () => {
@@ -184,14 +185,14 @@ describe('StaticSnapshotReader parity with SnapshotManager', () => {
   });
 
   it('rejects stale releaseId pins with the same 409 body', async () => {
-    const someEdge = payload.tour.overlap.edgeId;
+    const someEdge = payload.tour.overlap!.edgeId;
     await expectAllParity(
       [
         '/api/overview?releaseId=rel-stale',
         '/api/campaigns?releaseId=rel-stale',
         `/api/campaigns/${CAMPAIGNS[0]}?releaseId=rel-stale`,
         '/api/clusters?releaseId=rel-stale',
-        `/api/clusters/${encodeURIComponent(payload.tour.cluster.clusterId)}?releaseId=rel-stale`,
+        `/api/clusters/${encodeURIComponent(payload.tour.cluster!.clusterId)}?releaseId=rel-stale`,
         '/api/overlap?releaseId=rel-stale',
         `/api/overlap/edges/${encodeURIComponent(someEdge)}?releaseId=rel-stale`,
         `/api/overlap/managers/${STARBOARD}?releaseId=rel-stale`,
@@ -204,6 +205,14 @@ describe('StaticSnapshotReader parity with SnapshotManager', () => {
 });
 
 describe('demo snapshot payload', () => {
+  it('treats a legacy export with only the old caller-provided source as unknown', async () => {
+    const legacyManifest = { ...payload.manifest, sourceMode: undefined, filingCoverage: undefined };
+    const legacy = DemoSnapshotPayloadSchema.parse({ ...payload, manifest: legacyManifest, sourceMode: 'edgar_release' });
+    expect(legacy.sourceMode).toBe('unknown');
+    const response = await createApp(new StaticSnapshotReader(legacy)).request('/api/health');
+    expect(await response.json()).toMatchObject({ sourceMode: 'unknown', filingCoverage: null });
+  });
+
   it('ships citations_valid extractions for all three campaigns', () => {
     expect(payload.sourceMode).toBe('sample_fixtures');
     expect(Object.keys(payload.campaignDetails).sort()).toEqual([...CAMPAIGNS].sort());
@@ -216,10 +225,10 @@ describe('demo snapshot payload', () => {
   });
 
   it('points the tour at KVUE and the highest-overlap edge', () => {
-    expect(payload.tour.campaign.campaignKey).toBe('0001944048:0001517137');
-    expect(payload.tour.cluster.clusterId.startsWith(`${KVUE}:`)).toBe(true);
+    expect(payload.tour.campaign?.campaignKey).toBe('0001944048:0001517137');
+    expect(payload.tour.cluster?.clusterId.startsWith(`${KVUE}:`)).toBe(true);
     const edges = Object.values(payload.overlapByVariant).flatMap((v) => v.edges);
-    expect(edges.find((e) => e.edgeId === payload.tour.overlap.edgeId)?.overlapPct).toBe(Math.max(...edges.map((e) => e.overlapPct)));
+    expect(edges.find((e) => e.edgeId === payload.tour.overlap?.edgeId)?.overlapPct).toBe(Math.max(...edges.map((e) => e.overlapPct)));
   });
 
   it('contains no raw CUSIPs', async () => {

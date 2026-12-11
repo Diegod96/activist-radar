@@ -9,20 +9,18 @@ import { serveStatic } from '@hono/node-server/serve-static';
 import { fileURLToPath } from 'node:url';
 import { Hono } from 'hono';
 import { buildSampleDemoRelease } from '../cli/export-demo.ts';
-import { readCurrentPointer, releasesDirFor } from '../db/builder.ts';
 import { SnapshotManager } from '../db/snapshot-manager.ts';
 import { createApp } from './app.ts';
 
 const SHUTDOWN_GRACE_MS = 5_000;
 
 /**
- * Opt-in (ACTIVIST_BOOTSTRAP_SAMPLE=true): seeds the sample fixture release when no
- * release pointer exists yet. Never touches an existing release.
+ * Opt-in (ACTIVIST_BOOTSTRAP_SAMPLE=true): seeds the sample fixture release before
+ * any release or live input files exist.
  */
 export async function maybeBootstrapSampleRelease(dataDir: string, env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
   if (env.ACTIVIST_BOOTSTRAP_SAMPLE !== 'true') return false;
-  if (await readCurrentPointer(releasesDirFor(dataDir))) return false;
-  await buildSampleDemoRelease(dataDir);
+  if (!(await buildSampleDemoRelease(dataDir))) return false;
   console.log(`[server] no release found; bootstrapped sample release in ${path.resolve(dataDir)}`);
   return true;
 }

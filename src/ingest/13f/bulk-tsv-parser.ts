@@ -34,6 +34,8 @@ export interface Form13fParseOptions {
   seedCiks?: ReadonlySet<string>;
   /** Keep non-seed managers (for full-universe peer pricing). Default true. */
   includeNonSeed?: boolean;
+  /** Optional exact report period and safety limits for a bounded sample. Exceeding a limit fails the import. */
+  sample?: { reportPeriod: string; maxFilings: number; maxHoldings: number; maxUncompressedBytes: number };
 }
 
 const FORM_TYPES: ReadonlySet<string> = new Set<Form13fFormType>(['13F-HR', '13F-HR/A', '13F-NT', '13F-NT/A']);
@@ -130,27 +132,38 @@ function compareAccession(a: Form13fFilingRawInput, b: Form13fFilingRawInput): n
 
 /** Builds one validated `Form13fFilingRawInput` per 13F-HR / 13F-NT submission (and amendments), sorted by accession. */
 export function parseForm13fTsvTables(tables: Form13fTsvTables, options: Form13fParseOptions = {}): Form13fFilingRawInput[] {
-  const covers = byAccession(parseTsv(tables.coverPageTsv));
-  const summaries = byAccession(parseTsv(tables.summaryPageTsv));
-  const infos = byAccession(parseTsv(tables.infoTableTsv));
   const includeNonSeed = options.includeNonSeed ?? true;
-  const filings: Form13fFilingRawInput[] = [];
-
-  for (const sub of parseTsv(tables.submissionTsv)) {
+  const submissions = parseTsv(tables.submissionTsv).flatMap((sub) => {
     const formType = sub.SUBMISSIONTYPE?.trim().toUpperCase();
-    if (!formType || !FORM_TYPES.has(formType)) continue;
+    if (!formType || !FORM_TYPES.has(formType)) return [];
     const rawAccession = sub.ACCESSION_NUMBER ?? '';
     const accessionNumber = normalizeAccession(rawAccession);
     const managerCik = normalizeCik(sub.CIK ?? '');
     const isSeedCohort = options.seedCiks ? options.seedCiks.has(managerCik) : true;
-    if (!isSeedCohort && !includeNonSeed) continue;
-
+    if (!isSeedCohort && !includeNonSeed) return [];
+    return [{ sub, formType, rawAccession, accessionNumber, managerCik, isSeedCohort }];
+  });
+  const coverAccessions = options.sample ? new Set(submissions.map((entry) => entry.rawAccession)) : undefined;
+  const covers = byAccession(parseTsv(tables.coverPageTsv, coverAccessions));
+  const selected = submissions.flatMap((entry) => {
+    const { sub, rawAccession, accessionNumber } = entry;
     const cover = covers.get(rawAccession)?.[0] ?? {};
+    const periodOfReport = parseSecDate(sub.PERIODOFREPORT ?? cover.REPORTCALENDARORQUARTER);
+    if (periodOfReport === null) throw new Error(`Invalid PERIODOFREPORT ${JSON.stringify(sub.PERIODOFREPORT)} for ${accessionNumber}`);
+    if (options.sample && periodOfReport !== options.sample.reportPeriod) return [];
+    return [{ ...entry, cover, periodOfReport }];
+  });
+  if (options.sample && selected.length > options.sample.maxFilings) {
+    throw new Error(`Selected 13F filings exceed the limit of ${options.sample.maxFilings}. Choose a different scope.`);
+  }
+  const accessions = options.sample ? new Set(selected.map((entry) => entry.rawAccession)) : undefined;
+  const summaries = byAccession(parseTsv(tables.summaryPageTsv, accessions));
+  const infos = byAccession(parseTsv(tables.infoTableTsv, accessions, options.sample?.maxHoldings));
+  const filings: Form13fFilingRawInput[] = [];
+  for (const { sub, formType, rawAccession, accessionNumber, managerCik, isSeedCohort, cover, periodOfReport } of selected) {
     const summary = summaries.get(rawAccession)?.[0] ?? {};
     const filingDate = parseSecDate(sub.FILING_DATE);
     if (filingDate === null) throw new Error(`Invalid FILING_DATE ${JSON.stringify(sub.FILING_DATE)} for ${accessionNumber}`);
-    const periodOfReport = parseSecDate(sub.PERIODOFREPORT ?? cover.REPORTCALENDARORQUARTER);
-    if (periodOfReport === null) throw new Error(`Invalid PERIODOFREPORT ${JSON.stringify(sub.PERIODOFREPORT)} for ${accessionNumber}`);
 
     let reportType = cover.REPORTTYPE?.trim().toUpperCase().replace(/\s+/g, ' ');
     if (!reportType && formType.startsWith('13F-NT')) reportType = '13F NOTICE';
@@ -199,9 +212,9 @@ const FORM13F_FILES = {
 } as const;
 
 /** Finds the four 13F tables (case-insensitive basename) inside a `form13f.zip`. */
-export function extractForm13fZip(zipBuffer: Buffer): Form13fTsvTables {
+export function extractForm13fZip(zipBuffer: Buffer, maxUncompressedBytes?: number): Form13fTsvTables {
   const byBase = new Map<string, Buffer>();
-  for (const [path, data] of extractZipEntries(zipBuffer)) {
+  for (const [path, data] of extractZipEntries(zipBuffer, maxUncompressedBytes)) {
     byBase.set(path.split('/').pop()!.toUpperCase(), data);
   }
   const tables = {} as Form13fTsvTables;
@@ -214,7 +227,7 @@ export function extractForm13fZip(zipBuffer: Buffer): Form13fTsvTables {
 }
 
 export function parseForm13fZip(zipBuffer: Buffer, options?: Form13fParseOptions): Form13fFilingRawInput[] {
-  return parseForm13fTsvTables(extractForm13fZip(zipBuffer), options);
+  return parseForm13fTsvTables(extractForm13fZip(zipBuffer, options?.sample?.maxUncompressedBytes), options);
 }
 
 // ---------------------------------------------------------------------------

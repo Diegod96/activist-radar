@@ -52,6 +52,8 @@ import {
   type MasterIdxEntry,
 } from '../sec/edgar-index.ts';
 import { MissingUserAgentError, SecFetcher, writeContentAddressedSnapshot } from '../sec/fetcher.ts';
+import { releasesDirFor } from '../db/builder.ts';
+import { commitLiveInput } from '../db/lock.ts';
 import {
   discoverExhibitsFromIndexHtml,
   extractHtmlExhibitBlocks,
@@ -67,6 +69,7 @@ import { parsePrimaryDoc13dXml } from '../ingest/13d/xml-parser.ts';
 import { enrichAcceptanceTimesFromSubmissions, parseCompanyTickersJson, parseForm13fZip } from '../ingest/13f/bulk-tsv-parser.ts';
 import { validCusipHash } from '../ingest/13f/security-resolver.ts';
 import { parseForm345Zip } from '../ingest/form4/bulk-tsv-parser.ts';
+import type { Form13fParseOptions } from '../ingest/13f/bulk-tsv-parser.ts';
 import { compareFilingChronology } from '../ingest/form4/reconciler.ts';
 import { parseForm4Xml } from '../ingest/form4/xml-parser.ts';
 import { disableLangSmithUnlessEnabled } from './env.ts';
@@ -146,7 +149,7 @@ export async function ingest13dFilings(options: Ingest13dOptions): Promise<Inges
   for (const campaign of [...campaigns.values()].sort((a, b) => (a.campaignKey < b.campaignKey ? -1 : 1))) {
     const bundle: ReconstructCampaignInput[] = [{ ...campaign, filings: sortCampaignFilings(campaign.filings) }];
     const baseName = `campaign-${campaign.campaignKey.replace(/[^A-Za-z0-9._-]/g, '_')}`;
-    const written = await writeContentAddressedSnapshot(bundleDir, baseName, `${JSON.stringify(bundle, null, 2)}\n`);
+    const written = await writeIngestSnapshot(options.dataDir, bundleDir, baseName, `${JSON.stringify(bundle, null, 2)}\n`);
     bundles.push({ campaignKey: campaign.campaignKey, path: written.filePath, filingCount: campaign.filings.length });
   }
   return { discovered: byAccession.size, ingested: entries.length - failures.length, failures, bundles };
@@ -235,6 +238,7 @@ async function parseExhibit(
         exhibitSeq: discovered.exhibitSeq,
         filename: discovered.filename,
         cacheDir: join(options.dataDir, 'cache', 'parsed-exhibits'),
+        commit: (action) => commitLiveInput(releasesDirFor(options.dataDir), action),
         liteParse: options.liteParse,
         cloudClient: options.cloudClient,
       });
@@ -301,6 +305,8 @@ export interface IngestForm4Options {
   limit?: number;
   /** Keep only index rows filed under these CIKs (issuer or reporting owner). */
   allowedCiks?: ReadonlySet<string>;
+  /** Inclusive filing dates, applied before the filing limit. */
+  filingDates?: { from: string; through: string };
   log?: (message: string) => void;
 }
 
@@ -311,9 +317,16 @@ export interface IngestForm4Result {
   bundle: { path: string; filingCount: number } | null;
 }
 
+function writeIngestSnapshot(dataDir: string, dir: string, baseName: string, content: Buffer | string) {
+  return writeContentAddressedSnapshot(dir, baseName, content, 'json', (action) =>
+    commitLiveInput(releasesDirFor(dataDir), action),
+  );
+}
+
 async function writeForm4Bundle(dataDir: string, baseName: string, filings: Form4FilingInput[]) {
   const sorted = [...filings].sort(compareFilingChronology);
-  const written = await writeContentAddressedSnapshot(
+  const written = await writeIngestSnapshot(
+    dataDir,
     join(dataDir, 'raw', 'form4'),
     baseName,
     `${JSON.stringify(sorted, null, 2)}\n`,
@@ -332,6 +345,7 @@ export async function ingestForm4Filings(options: IngestForm4Options): Promise<I
   const byAccession = new Map<string, MasterIdxEntry>();
   for (const url of options.indexUrls) {
     for (const entry of await discoverForm4FromMasterIdx(options.fetcher, url, { allowedCiks: options.allowedCiks })) {
+      if (options.filingDates && (entry.dateFiled < options.filingDates.from || entry.dateFiled > options.filingDates.through)) continue;
       // master.idx lists a Form 4 under both the issuer and each reporting owner; keep one row.
       if (!byAccession.has(entry.accession)) byAccession.set(entry.accession, entry);
     }
@@ -403,7 +417,7 @@ export async function writeForm13fBundle(
   const parts: Buffer[] = [Buffer.from(`{"schemaVersion":"1","filings":[\n`)];
   sorted.forEach((filing, i) => parts.push(Buffer.from(`${i === 0 ? '' : ',\n'}${JSON.stringify(filing)}`)));
   parts.push(Buffer.from(`\n]}\n`));
-  const written = await writeContentAddressedSnapshot(join(dataDir, 'raw', '13f'), baseName, Buffer.concat(parts));
+  const written = await writeIngestSnapshot(dataDir, join(dataDir, 'raw', '13f'), baseName, Buffer.concat(parts));
   return {
     path: written.filePath,
     filingCount: sorted.length,
@@ -429,13 +443,13 @@ export async function ingest13fBulkZip(
   const filings = parseForm13fZip(await readFile(zipPath), { seedCiks: options.seedCiks });
   if (options.companyTickersPath !== undefined) {
     const text = await readFile(options.companyTickersPath, 'utf8');
-    await writeCompanyTickersSnapshot(join(dataDir, 'raw', '13f'), text, options.companyTickersAsOf);
+    await writeCompanyTickersSnapshot(dataDir, join(dataDir, 'raw', '13f'), text, options.companyTickersAsOf);
   }
   const stem = basename(zipPath).replace(/\.zip$/i, '').replace(/[^A-Za-z0-9._-]/g, '_');
   return writeForm13fBundle(dataDir, `form13f-bulk-${stem}`, filings);
 }
 
-async function writeCompanyTickersSnapshot(rawDir: string, text: string, observedOn?: string): Promise<string> {
+async function writeCompanyTickersSnapshot(dataDir: string, rawDir: string, text: string, observedOn?: string): Promise<string> {
   if (observedOn !== undefined && !z.iso.date().safeParse(observedOn).success) {
     throw new Error('--company-tickers-as-of must be a date in YYYY-MM-DD format');
   }
@@ -443,7 +457,7 @@ async function writeCompanyTickersSnapshot(rawDir: string, text: string, observe
     throw new Error('The SEC company_tickers snapshot contains no valid ticker entries');
   }
   const baseName = observedOn === undefined ? 'company_tickers' : `company_tickers-${observedOn}`;
-  return (await writeContentAddressedSnapshot(rawDir, baseName, text)).filePath;
+  return (await writeIngestSnapshot(dataDir, rawDir, baseName, text)).filePath;
 }
 
 export interface Ingest13fOptions {
@@ -454,6 +468,8 @@ export interface Ingest13fOptions {
   quarter: 1 | 2 | 3 | 4;
   /** `master.idx` URLs used to discover which seed managers filed 13Fs. */
   indexUrls: ReadonlyArray<string>;
+  /** Bound ingestion to complete filings by selected seed managers for an exact report period. */
+  sample?: Form13fParseOptions['sample'];
   log?: (message: string) => void;
 }
 
@@ -484,7 +500,9 @@ export async function ingest13fFilings(options: Ingest13fOptions): Promise<Inges
   log(`[ingest] ${discovered.size} seed 13F filing(s) discovered in master.idx`);
 
   const zipUrl = buildForm13fBulkZipUrl(options.year, options.quarter);
-  const filings = parseForm13fZip(await options.fetcher.fetchBuffer(zipUrl), { seedCiks });
+  const filings = parseForm13fZip(await options.fetcher.fetchBuffer(zipUrl), {
+    seedCiks, includeNonSeed: options.sample === undefined, sample: options.sample,
+  });
   log(`[ingest] ${filings.length} 13F filing(s) parsed from ${zipUrl}`);
 
   const managerCiks = new Set<string>([...discovered.values()].map((e) => e.cik).filter((cik) => seedCiks.has(cik)));
@@ -497,7 +515,7 @@ export async function ingest13fFilings(options: Ingest13fOptions): Promise<Inges
     try {
       const text = await (await options.fetcher.fetch(buildSubmissionsUrl(cik))).text();
       submissionsByCik.set(cik, JSON.parse(text));
-      submissionsSnapshots.push((await writeContentAddressedSnapshot(join(rawDir, 'submissions'), `CIK${cik}`, text)).filePath);
+      submissionsSnapshots.push((await writeIngestSnapshot(options.dataDir, join(rawDir, 'submissions'), `CIK${cik}`, text)).filePath);
     } catch (error) {
       const message = (error as Error).message;
       failures.push({ cik, message });
@@ -505,7 +523,7 @@ export async function ingest13fFilings(options: Ingest13fOptions): Promise<Inges
     }
   }
   const tickersText = await (await options.fetcher.fetch(buildCompanyTickersUrl())).text();
-  const companyTickersSnapshot = await writeCompanyTickersSnapshot(rawDir, tickersText, new Date().toISOString().slice(0, 10));
+  const companyTickersSnapshot = await writeCompanyTickersSnapshot(options.dataDir, rawDir, tickersText, new Date().toISOString().slice(0, 10));
 
   const bundle = await writeForm13fBundle(
     options.dataDir,

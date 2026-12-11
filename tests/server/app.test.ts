@@ -57,6 +57,7 @@ const ENVELOPE: ApiEnvelope<OverviewData> = {
 function mockReader(overrides: Partial<SnapshotReaderInterface> = {}) {
   const reader = {
     getCurrentInfo: vi.fn<SnapshotReaderInterface['getCurrentInfo']>(() => INFO),
+    getReleaseInfo: vi.fn<SnapshotReaderInterface['getReleaseInfo']>((id) => id === INFO.releaseId ? INFO : null),
     getOverview: vi.fn<SnapshotReaderInterface['getOverview']>(async () => ENVELOPE),
     getCampaigns: vi.fn<SnapshotReaderInterface['getCampaigns']>(async () => ({
       releaseId: MANIFEST.releaseId,
@@ -108,13 +109,13 @@ describe('GET /api/health', () => {
   it('reports the current release', async () => {
     const res = await createApp(mockReader()).request('/api/health');
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true, releaseId: INFO.releaseId, builtAt: INFO.builtAt });
+    expect(await res.json()).toEqual({ ok: true, releaseId: INFO.releaseId, builtAt: INFO.builtAt, sourceMode: 'unknown', filingCoverage: null });
   });
 
   it('stays healthy with nulls when nothing is published', async () => {
     const res = await createApp(mockReader({ getCurrentInfo: () => null })).request('/api/health');
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true, releaseId: null, builtAt: null });
+    expect(await res.json()).toEqual({ ok: true, releaseId: null, builtAt: null, sourceMode: null, filingCoverage: null });
   });
 });
 
@@ -122,7 +123,7 @@ describe('GET /api/releases/current', () => {
   it('returns the current release and its manifest', async () => {
     const res = await createApp(mockReader()).request('/api/releases/current');
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ releaseId: INFO.releaseId, builtAt: INFO.builtAt, manifest: MANIFEST });
+    expect(await res.json()).toEqual({ ...INFO, sourceMode: 'unknown', filingCoverage: null });
   });
 
   it('returns 503 no_release_published when nothing is published', async () => {

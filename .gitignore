@@ -22,6 +22,8 @@ build/
 data/raw/
 data/releases/
 data/cache/
+sample-inputs/
+.sample-inputs-*/
 data/eval/
 *.duckdb
 *.duckdb.wal

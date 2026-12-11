@@ -125,6 +125,16 @@ async function expectCompleteRelease(releasesDir: string, releaseId: string): Pr
 }
 
 describe('Phase 0 publication', () => {
+  it('records filing coverage for a release built from curated overview rows', async () => {
+    const dataDir = await makeDataDir();
+    const manifest = await buildRelease({ dataDir, builtAt: '2026-12-11T12:00:00Z' });
+    expect(manifest.filingCoverage).toEqual({
+      schedule13d: { earliest: '2025-03-10', latest: '2025-03-10' },
+      form4: { earliest: '2025-01-13', latest: '2025-01-14' },
+      form13f: { earliest: '2025-05-15', latest: '2025-05-15' },
+    });
+  });
+
   it('1. SIGKILLed writer releases the OS lock; exactly one replacement writer publishes while a reader stays live', async () => {
     const dataDir = await makeDataDir();
     const releasesDir = releasesDirFor(dataDir);
