@@ -118,7 +118,7 @@ describe('demo banner & guided tour', () => {
 
     const banner = await screen.findByTestId('demo-banner');
     expect(banner.textContent).toContain('Interactive Demo');
-    expect(banner.textContent).toContain('Read-only sample SEC snapshot');
+    expect(banner.textContent).toContain('Read-only demo');
     expect(within(banner).getByRole('link', { name: 'Run locally for live EDGAR ingest' }).getAttribute('target')).toBe(
       '_blank',
     );
@@ -126,7 +126,12 @@ describe('demo banner & guided tour', () => {
       within(banner).getByTestId(id);
     }
     // The snapshot pill is served by the in-browser app too.
-    await waitFor(() => expect(screen.getByTestId('snapshot-pill').className).toContain('snapshot-pill--live'));
+    const status = await screen.findByText('Sample data');
+    const panel = status.closest('[role="status"]')!;
+    expect(panel.textContent).toContain('Includes simulated filings and thesis summaries');
+    expect(panel.textContent).toContain('Latest filings');
+    expect(panel.querySelector(`time[datetime="${payload.builtAt}"]`)).not.toBeNull();
+    expect(panel.querySelector('time[datetime="2026-11-23"]')).not.toBeNull();
   });
 
   it('opens the 13F overlap edge audit drawer', async () => {
@@ -134,7 +139,7 @@ describe('demo banner & guided tour', () => {
     fireEvent.click(await screen.findByTestId('tour-chip-overlap'));
 
     await waitFor(() => expect(router.state.location.pathname).toBe('/overlap'));
-    expect(router.state.location.search).toMatchObject({ quarter: '2026Q3', edge: payload.tour.overlap.edgeId });
+    expect(router.state.location.search).toMatchObject({ quarter: '2026Q3', edge: payload.tour.overlap!.edgeId });
     const drawer = await screen.findByTestId('edge-audit-drawer');
     await waitFor(() => within(drawer).getByTestId('edge-overlap-pct'));
     expect(drawer.textContent).toContain('Starboard');
@@ -148,7 +153,7 @@ describe('demo banner & guided tour', () => {
     fireEvent.click(await screen.findByTestId('tour-chip-campaign'));
 
     await waitFor(() => expect(router.state.location.pathname).toBe('/campaigns'));
-    expect(router.state.location.search).toEqual({ campaign: payload.tour.campaign.campaignKey });
+    expect(router.state.location.search).toEqual({ campaign: payload.tour.campaign!.campaignKey });
     const detail = await screen.findByTestId('campaign-detail');
     expect(detail.textContent).toContain('KVUE');
     expect(detail.textContent).toContain('Starboard');
@@ -163,7 +168,7 @@ describe('demo banner & guided tour', () => {
     fireEvent.click(await screen.findByTestId('tour-chip-cluster'));
 
     await waitFor(() => expect(router.state.location.pathname).toBe('/clusters'));
-    expect(router.state.location.search).toEqual({ window: '14d', cluster: payload.tour.cluster.clusterId });
+    expect(router.state.location.search).toEqual({ window: '14d', cluster: payload.tour.cluster!.clusterId });
     const drawer = await screen.findByTestId('cluster-audit-drawer');
     await waitFor(() => expect(drawer.textContent).toContain('HARTWELL'));
     expect(drawer.textContent).toContain('KVUE');

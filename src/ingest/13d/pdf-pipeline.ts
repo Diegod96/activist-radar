@@ -399,13 +399,17 @@ async function readCachedArtifact(path: string): Promise<ParsedExhibitArtifact |
   }
 }
 
-async function writeArtifactAtomic(path: string, artifact: ParsedExhibitArtifact): Promise<void> {
+async function writeArtifactAtomic(
+  path: string,
+  artifact: ParsedExhibitArtifact,
+  commit: (renameFile: () => Promise<void>) => Promise<void> = (renameFile) => renameFile(),
+): Promise<void> {
   const validated = ParsedExhibitArtifactSchema.parse(artifact);
   await mkdir(dirname(path), { recursive: true });
   const tmp = `${path}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
   try {
     await writeFile(tmp, `${JSON.stringify(validated, null, 2)}\n`, 'utf8');
-    await rename(tmp, path);
+    await commit(() => rename(tmp, path));
   } catch (error) {
     await rm(tmp, { force: true });
     throw error;
@@ -434,6 +438,8 @@ export interface ParseExhibitPdfOptions {
   filename?: string;
   /** Default `data/cache/parsed-exhibits` (resolved against cwd). */
   cacheDir?: string;
+  /** For ingest, coordinates publication of live inputs with sample bootstrap. */
+  commit?: (renameFile: () => Promise<void>) => Promise<void>;
   /**
    * An adapter instance (caller owns its lifecycle) or a factory (created per call, closed after
    * parsing). Default: {@link createDefaultLiteParse}.
@@ -590,7 +596,7 @@ export async function parseExhibitPdf(options: ParseExhibitPdfOptions): Promise<
   const localDrafts = parsed.pages.map(localPageDraft);
   if (hardPages.length === 0) {
     const artifact = assemble(localDrafts, 'clean', null);
-    await writeArtifactAtomic(cleanPath, artifact);
+    await writeArtifactAtomic(cleanPath, artifact, options.commit);
     await rm(degradedPath, { force: true });
     return result(artifact, cleanPath, false);
   }
@@ -614,12 +620,12 @@ export async function parseExhibitPdf(options: ParseExhibitPdfOptions): Promise<
         totalPages: parsed.totalPages,
         errorMessage: `LlamaParse HTTP ${status}: ${errorMessageOf(error)}`,
       });
-      await writeArtifactAtomic(rejectedPath, artifact);
+      await writeArtifactAtomic(rejectedPath, artifact, options.commit);
       await rm(degradedPath, { force: true });
       throw new PermanentCloudRejectionError(artifact, status, rejectedPath);
     }
     const artifact = assemble(localDrafts, 'degraded_cloud_failed', errorMessageOf(error));
-    await writeArtifactAtomic(degradedPath, artifact);
+    await writeArtifactAtomic(degradedPath, artifact, options.commit);
     return result(artifact, degradedPath, false);
   }
 
@@ -643,12 +649,12 @@ export async function parseExhibitPdf(options: ParseExhibitPdfOptions): Promise<
       'degraded_cloud_failed',
       `LlamaParse returned no result for page(s) ${missingPages.join(',')}`,
     );
-    await writeArtifactAtomic(degradedPath, artifact);
+    await writeArtifactAtomic(degradedPath, artifact, options.commit);
     return result(artifact, degradedPath, false);
   }
 
   const artifact = assemble(drafts, 'clean', null);
-  await writeArtifactAtomic(cleanPath, artifact);
+  await writeArtifactAtomic(cleanPath, artifact, options.commit);
   await rm(degradedPath, { force: true });
   return result(artifact, cleanPath, false);
 }

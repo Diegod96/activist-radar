@@ -2,9 +2,9 @@
  * `tsx src/cli/export-demo.ts [--out <path>] [--data-dir <path>]`
  *
  * Exports every API response of one real DuckDB release as a static `DemoSnapshotPayload` for
- * the GitHub Pages demo. With `--data-dir` it reads that directory's current release
- * (`edgar_release`); without it, it builds an enriched sample release from the committed
- * fixtures in a temp directory (`sample_fixtures`), never mutating the fixtures themselves.
+ * the GitHub Pages demo. With `--data-dir` it reads that directory's current release and its
+ * recorded source. Otherwise it builds an enriched sample from the committed fixtures in a
+ * temporary directory.
  */
 import { copyFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -20,14 +20,16 @@ import {
   cacheKeyOptionsForProfile,
   parsePinnedAiProfile,
 } from '../ai/config.ts';
-import { buildRelease, campaignSidecarPath, releasesDirFor } from '../db/builder.ts';
+import { bootstrapSampleRelease, campaignSidecarPath, releasesDirFor } from '../db/builder.ts';
 import { SnapshotManager } from '../db/snapshot-manager.ts';
+import { SAMPLE_EXTRACTION_TIMESTAMP } from '../ai/sample-provenance.ts';
 import { deriveParserConfigDigest, reconstructCampaignAndCacheKey, type ReconstructCampaignInput } from '../ingest/13d/state-machine.ts';
-import type {
-  CampaignExtractionSidecar,
-  ClusterWindow,
-  Form4FilingInput,
-  ThesisCatalyst,
+import {
+  snapshotMetadata,
+  type CampaignExtractionSidecar,
+  type ClusterWindow,
+  type Form4FilingInput,
+  type ThesisCatalyst,
 } from '../shared/contracts.ts';
 import {
   DemoSnapshotPayloadSchema,
@@ -40,7 +42,6 @@ import {
 } from '../shared/demo-contract.ts';
 
 export const DEFAULT_DEMO_OUT = 'dist/demo-public/demo-snapshot.json';
-const SAMPLE_RELEASE_ID = 'demo-sample';
 const KVUE_CIK = '0001944048';
 const WINDOWS: readonly ClusterWindow[] = ['7d', '14d', '30d'];
 const FIXTURES_DIR = fileURLToPath(new URL('../../tests/fixtures/', import.meta.url));
@@ -53,26 +54,22 @@ export interface ExportDemoOptions {
 
 export async function exportDemoSnapshot(options: ExportDemoOptions = {}): Promise<DemoSnapshotPayload> {
   const out = options.out ?? DEFAULT_DEMO_OUT;
-  if (options.dataDir) return exportReleaseSnapshot(options.dataDir, out, 'edgar_release');
+  if (options.dataDir) return exportReleaseSnapshot(options.dataDir, out);
   const dataDir = await mkdtemp(join(tmpdir(), 'ar-demo-'));
   try {
     await buildSampleDemoRelease(dataDir);
-    return await exportReleaseSnapshot(dataDir, out, 'sample_fixtures');
+    return await exportReleaseSnapshot(dataDir, out);
   } finally {
     await rm(dataDir, { recursive: true, force: true });
   }
 }
 
 /** Reads the current release of `dataDir`, validates the payload and writes it atomically to `out`. */
-export async function exportReleaseSnapshot(
-  dataDir: string,
-  out: string,
-  sourceMode: DemoSnapshotPayload['sourceMode'],
-): Promise<DemoSnapshotPayload> {
+export async function exportReleaseSnapshot(dataDir: string, out: string): Promise<DemoSnapshotPayload> {
   const manager = new SnapshotManager({ releasesDir: releasesDirFor(dataDir), pollIntervalMs: 60_000 });
   try {
     await manager.start();
-    const payload = DemoSnapshotPayloadSchema.parse(await collectDemoPayload(manager, sourceMode));
+    const payload = DemoSnapshotPayloadSchema.parse(await collectDemoPayload(manager));
     const json = JSON.stringify(payload);
     if (/"cusip"/i.test(json)) throw new Error('Demo snapshot must not contain raw CUSIP fields');
     await mkdir(dirname(out), { recursive: true });
@@ -86,10 +83,7 @@ export async function exportReleaseSnapshot(
 }
 
 /** Queries every endpoint variant of the manager's current release. */
-export async function collectDemoPayload(
-  manager: SnapshotManager,
-  sourceMode: DemoSnapshotPayload['sourceMode'],
-): Promise<DemoSnapshotPayload> {
+export async function collectDemoPayload(manager: SnapshotManager): Promise<DemoSnapshotPayload> {
   const info = manager.getCurrentInfo();
   if (!info) throw new Error('No release has been published in this data directory. Run `pnpm build` first.');
   const releaseId = info.releaseId;
@@ -147,7 +141,7 @@ export async function collectDemoPayload(
 
   return {
     formatVersion: 1,
-    sourceMode,
+    sourceMode: snapshotMetadata(info.manifest).sourceMode,
     releaseId,
     builtAt: info.builtAt,
     manifest: info.manifest,
@@ -178,20 +172,17 @@ function pickTour(
   const campaign = valid.find((c) => c.issuerCik === KVUE_CIK) ?? valid[0];
   const verified = (['14d', '7d', '30d'] as const).flatMap((w) => clustersByWindow[w].clusters.filter((c) => c.status === 'verified'));
   const cluster = verified.find((c) => c.issuerCik === KVUE_CIK) ?? verified[0];
-  if (!edge || !campaign || !cluster) {
-    throw new Error('Release lacks a verified overlap edge, citations_valid campaign or verified cluster for the demo tour');
-  }
   return {
-    overlap: {
+    overlap: edge && {
       quarter: edge.quarterLabel,
       edgeId: edge.edgeId,
       label: `${edge.managerAName} ↔ ${edge.managerBName}: ${edge.overlapPct.toFixed(1)}% overlap (${edge.quarterLabel})`,
     },
-    campaign: {
+    campaign: campaign && {
       campaignKey: campaign.campaignKey,
       label: `${campaign.leadActivistName} at ${campaign.ticker ?? campaign.issuerName}`,
     },
-    cluster: {
+    cluster: cluster && {
       window: cluster.window,
       clusterId: cluster.clusterId,
       label: `${cluster.distinctOfficerCount} officers bought ${cluster.ticker ?? cluster.issuerName} (${cluster.window} window)`,
@@ -336,8 +327,12 @@ const SAMPLE_CATALYSTS: Record<string, ThesisCatalyst[]> = {
   ],
 };
 
-/** Writes the enriched fixtures and citations_valid sidecars into `dataDir` and builds the release. */
-export async function buildSampleDemoRelease(dataDir: string, aiProfile: string = DEFAULT_AI_PROFILE): Promise<void> {
+/** Publishes a sample to an empty target with independently stored fixture inputs. */
+export function buildSampleDemoRelease(dataDir: string, aiProfile: string = DEFAULT_AI_PROFILE): Promise<boolean> {
+  return bootstrapSampleRelease(dataDir, aiProfile, (inputDir) => writeSampleInputs(inputDir, aiProfile));
+}
+
+async function writeSampleInputs(dataDir: string, aiProfile: string): Promise<void> {
   for (const dir of ['raw/13d', 'raw/form4', 'raw/13f', 'cache/extractions']) await mkdir(join(dataDir, dir), { recursive: true });
   await copyFile(join(FIXTURES_DIR, 'phase1-campaigns.json'), join(dataDir, 'raw/13d/phase1-campaigns.json'));
   await copyFile(join(FIXTURES_DIR, 'phase4-13f.json'), join(dataDir, 'raw/13f/phase4-13f.json'));
@@ -350,7 +345,8 @@ export async function buildSampleDemoRelease(dataDir: string, aiProfile: string 
     const catalysts = SAMPLE_CATALYSTS[input.campaignKey];
     if (!catalysts) continue;
     const { detail, extractionCacheKey } = reconstructCampaignAndCacheKey(input, aiProfile, cacheKeyOptionsForProfile(pinned));
-    const sidecar: CampaignExtractionSidecar = {
+    const sidecar: CampaignExtractionSidecar & { syntheticDemo: true } = {
+      syntheticDemo: true,
       schemaVersion: THESIS_13D_SCHEMA_VERSION,
       promptVersion: THESIS_13D_PROMPT_VERSION,
       verifierVersion: VERIFIER_VERSION,
@@ -369,12 +365,10 @@ export async function buildSampleDemoRelease(dataDir: string, aiProfile: string 
       verifierErrors: [],
       refusalReason: null,
       attemptCount: 1,
-      extractedAt: '2026-12-01T15:00:00.000Z',
+      extractedAt: SAMPLE_EXTRACTION_TIMESTAMP,
     };
     await writeFile(join(dataDir, ...campaignSidecarPath(extractionCacheKey).split('/')), JSON.stringify(sidecar, null, 2));
   }
-
-  await buildRelease({ dataDir, releaseId: SAMPLE_RELEASE_ID, activeAiProfile: aiProfile });
 }
 
 async function main(): Promise<number> {

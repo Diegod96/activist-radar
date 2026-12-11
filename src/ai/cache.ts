@@ -7,6 +7,7 @@ import { mkdir, open, readFile, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { type CampaignExtractionSidecar, CampaignExtractionSidecarSchema } from '../shared/contracts.ts';
 import type { PinnedAiProfile } from '../shared/ai-profile.ts';
+import { isSyntheticDemoExtraction } from './sample-provenance.ts';
 import {
   type ReconstructCampaignInput,
   type ReconstructedCampaignWithCacheKey,
@@ -21,8 +22,8 @@ export class CorruptCacheError extends Error {
   readonly cachePath: string;
   readonly reason: string;
 
-  constructor(cachePath: string, reason: string) {
-    super(`Corrupt extraction cache file ${cachePath}: ${reason}. Delete it and re-run \`pnpm extract\`.`);
+  constructor(cachePath: string, reason: string, remedy = 'Delete it and re-run `pnpm extract`.') {
+    super(`Corrupt extraction cache file ${cachePath}: ${reason}. ${remedy}`);
     this.cachePath = cachePath;
     this.reason = reason;
   }
@@ -50,6 +51,13 @@ export async function readExtractionSidecar(cacheDir: string, cacheKey: string):
     json = JSON.parse(text);
   } catch (error) {
     throw new CorruptCacheError(path, `invalid JSON (${(error as Error).message})`);
+  }
+  if (isSyntheticDemoExtraction(json)) {
+    throw new CorruptCacheError(
+      path,
+      'contains a simulated demo extraction',
+      'Move it outside the live cache and re-run `pnpm extract` on confirmed EDGAR inputs. See docs/snapshot-provenance.md.',
+    );
   }
   const parsed = CampaignExtractionSidecarSchema.safeParse(json);
   if (!parsed.success) {

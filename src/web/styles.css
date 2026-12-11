@@ -100,6 +100,7 @@ code {
 
 .masthead {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
@@ -132,30 +133,30 @@ code {
 }
 
 .snapshot-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
+  display: grid;
+  gap: 2px;
   font-size: 12px;
   color: var(--ink-2);
   border: 1px solid var(--hairline);
-  border-radius: 999px;
-  padding: 4px 12px;
-  white-space: nowrap;
+  border-radius: 8px;
+  padding: 6px 12px;
 }
 
-.snapshot-pill__dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--ink-4);
+.snapshot-pill__meta,
+.snapshot-pill__coverage {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 12px;
 }
 
-.snapshot-pill--live .snapshot-pill__dot {
-  background: var(--verified);
+.snapshot-pill__meta strong {
+  color: var(--ink);
 }
 
-.snapshot-pill--empty .snapshot-pill__dot {
-  background: var(--warning-border);
+.snapshot-pill--sample_fixtures {
+  border-color: var(--warning-border);
+  background: var(--withheld-soft);
 }
 
 .demo-banner {

@@ -113,6 +113,16 @@ export async function fetchCurrentRelease(signal?: AbortSignal): Promise<Current
   throw new ApiRequestError(status, `Snapshot status is unavailable (HTTP ${status}).`);
 }
 
+export async function fetchRelease(releaseId: string, signal?: AbortSignal): Promise<CurrentReleaseResponse | null> {
+  const res = await api.api.releases['by-id'][':releaseId'].$get(
+    { param: { releaseId: encodeURIComponent(releaseId) } },
+    { init: { signal } },
+  );
+  if (res.status === 200) return await res.json();
+  if (res.status === 404) return null;
+  throw new ApiRequestError((res as Response).status, 'Snapshot status is unavailable.');
+}
+
 export async function fetchCampaigns(query: CampaignsQueryOptions, signal?: AbortSignal): Promise<CampaignsResult> {
   const res = await api.api.campaigns.$get({ query }, { init: { signal } });
   if (res.status === 200) return { kind: 'ok', envelope: await res.json() };

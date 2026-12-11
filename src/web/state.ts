@@ -134,6 +134,16 @@ export interface PinnedRelease {
 
 export const PinnedReleaseContext = createContext<PinnedRelease | null>(null);
 
+/** Preserve filter results only when the requested release is already known and unchanged. */
+export function keepSnapshotData<T extends { kind: 'ok'; envelope: { releaseId: string } } | { kind: 'no_release' | 'evicted' }>(
+  previous: T | undefined,
+  releaseId: string | undefined,
+): T | undefined {
+  // Keep expired-release recovery controls while the unpinned request runs.
+  if (previous?.kind === 'evicted' && releaseId === undefined) return previous;
+  return previous?.kind === 'ok' && previous.envelope.releaseId === releaseId ? previous : undefined;
+}
+
 export function usePinnedRelease(): PinnedRelease {
   const value = useContext(PinnedReleaseContext);
   if (!value) throw new Error('usePinnedRelease must be used inside the workspace layout');
