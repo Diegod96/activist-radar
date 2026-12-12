@@ -200,7 +200,10 @@ class HoldingIdentities {
   private readonly hashesByRawCusip = new Map<string, string | null>();
   private readonly namesByHash = new Map<string, Map<string, string>>();
 
-  constructor(filings: ReadonlyArray<Form13fFilingRawInput>) {
+  constructor(
+    filings: ReadonlyArray<Form13fFilingRawInput>,
+    private readonly acceptsPair: (hash: string, figi: string, period: string) => boolean,
+  ) {
     for (const filing of filings) {
       for (const holding of filing.holdings) {
         const hash = this.validRawHash(holding.cusip);
@@ -239,7 +242,17 @@ class HoldingIdentities {
     // A supplied hash is a stable position key. Only raw, corroborated evidence can authorize issuer inference.
     const issuerEvidenceHash = rawHash ?? (rawDate !== undefined && rawDate <= period ? hash : null);
     const figis = keysAsOf(hash ? this.figisByHash.get(hash) : undefined, period);
-    const figi = reportedFigi ?? (figis.length === 1 ? figis[0]! : null);
+    const candidate = reportedFigi ?? (figis.length === 1 ? figis[0]! : null);
+    // Check historical associations before they can contribute names, issuer evidence or aliases.
+    // A current CUSIP still identifies the position even when its old FIGI has been retired.
+    const inferredPair = !reportedFigi || (!rawHash && !reportedHash);
+    const figi = inferredPair && hash && candidate && !this.acceptsPair(hash, candidate, period) ? null : candidate;
+    if (reportedFigi && !figi) {
+      return {
+        hash: null, issuerEvidenceHash: null, figi: null, ambiguous: true, conflictingIdentifiers: true,
+        securityId: `unresolved:${sha256String(`figi:${reportedFigi}`).slice(0, 16)}`,
+      };
+    }
     const hashes = figi === reportedFigi ? linkedHashes : keysAsOf(figi ? this.hashesByFigi.get(figi) : undefined, period);
     const otherReportedFigis = keysAsOf(hash ? this.reportedFigisByHash.get(hash) : undefined, period);
     const otherReportedHashes = keysAsOf(figi ? this.reportedHashesByFigi.get(figi) : undefined, period);
@@ -316,7 +329,6 @@ export class SecurityResolver {
     filings: ReadonlyArray<Form13fFilingRawInput> = [],
   ) {
     this.evidence = new IssuerEvidence(companyTickers, evidence);
-    this.identities = new HoldingIdentities(filings);
     for (const filing of filings) append(this.filingsByPeriod, filing.periodOfReport, filing);
     for (const mapping of mappings) {
       const hashes = new Set<string>();
@@ -330,6 +342,16 @@ export class SecurityResolver {
         for (const figi of figis) append(this.byFigi, figi, mapping);
       }
     }
+    this.identities = new HoldingIdentities(filings, (hash, figi, period) => {
+      if (!this.byHash.has(hash)) return true;
+      const winners = effectiveWinners(this.hashDeclarations(hash, period), period);
+      const mapping = latestEffective(winners);
+      if (!mapping) return true;
+      const conflicting = conflictingMappingReferences(winners);
+      if (mappingSecurityId(mapping, conflicting) === `figi:${figi}`) return true;
+      const declared = declaredFigis(mapping).filter(Boolean);
+      return !conflicting && (declared.length === 0 || declared.includes(figi));
+    });
   }
 
   /** Uses the same decisions that resolve holdings, plus declarations for unheld instruments. */
@@ -411,6 +433,10 @@ export class SecurityResolver {
   private hasKnownBinding(declarations: ReadonlyArray<Form13fSecurityMappingInput>, period: string): boolean {
     return declarations.some((mapping) =>
       mapping.source !== 'unresolved' && mapping.effectiveDate <= period && this.hashesByMapping.get(mapping)!.size > 0);
+  }
+
+  private hashDeclarations(hash: string, period: string): Form13fSecurityMappingInput[] {
+    return (this.byHash.get(hash) ?? []).filter((mapping) => this.idWinners(mapping.securityId, period).includes(mapping));
   }
 
   private activeHashDeclarations(hash: string, period: string): Form13fSecurityMappingInput[] {
@@ -495,13 +521,9 @@ export class SecurityResolver {
     const { holding, hash, identity } = context;
     const { issuerEvidenceHash: observedHash, securityId: observedId } = identity;
     const canInfer = !identity.ambiguous && observedHash !== null && observedId !== null;
-    const figiLinkedHash = holding && !holding.cusip && holding.cusipHash === undefined && observedHash !== null
-      ? identity.figi : null;
     const securityType = holding?.securityType ?? inferSecurityType(holding?.titleOfClass);
-    const declarations = (hash === null ? [] : this.byHash.get(hash) ?? [])
-      .filter((mapping) => this.idWinners(mapping.securityId, period).includes(mapping));
+    const declarations = hash === null ? [] : this.hashDeclarations(hash, period);
     let ambiguousDeclarations: Form13fSecurityMappingInput[] | undefined;
-    let retiredFigi = false;
 
     for (const tier of identity.conflictingIdentifiers ? [] : TIERS) {
       let candidates = effectiveWinners(declarations, period, tier);
@@ -537,15 +559,6 @@ export class SecurityResolver {
           break;
         }
         const conflicting = conflictingMappingReferences(winners);
-        const declared = declaredFigis(mapping).filter((figi): figi is string => figi !== null);
-        // A historical FIGI observation cannot pull a FIGI-only row onto an instrument
-        // whose winning declaration now names a different FIGI. Exact CUSIP claims still resolve.
-        if (figiLinkedHash && mappingSecurityId(mapping, conflicting) !== `figi:${figiLinkedHash}` &&
-            (conflicting || (declared.length > 0 && !declared.includes(figiLinkedHash)))) {
-          ambiguousDeclarations = winners;
-          retiredFigi = true;
-          break;
-        }
         const security = this.fromMapping(mapping, period, false, conflicting);
         return { security: conflicting ? security : withFigiReference(security, identity, mapping.figi), declarations: winners };
       }
@@ -576,15 +589,13 @@ export class SecurityResolver {
         }, identity) };
       }
     }
-    const unresolvedId = `unresolved:${retiredFigi
-      ? sha256String(`figi:${figiLinkedHash}`).slice(0, 16)
-      : holding && holding.cusipHash === undefined
-        ? holdingCusipHash(holding)
-        : sha256String(holding?.cusipHash ?? hash ?? '').slice(0, 16)}`;
+    const unresolvedId = `unresolved:${holding && holding.cusipHash === undefined
+      ? holdingCusipHash(holding)
+      : sha256String(holding?.cusipHash ?? hash ?? '').slice(0, 16)}`;
     return {
       declarations: ambiguousDeclarations,
       security: {
-        securityId: retiredFigi ? unresolvedId : identity.securityId ?? unresolvedId,
+        securityId: identity.securityId ?? unresolvedId,
         mapped: false,
         issuerCik: null,
         ticker: null,

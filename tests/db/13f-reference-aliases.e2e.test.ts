@@ -280,6 +280,40 @@ describe('dated aliases for supplied 13F valuation references', () => {
   });
 
   it.each([
+    { source: '13d_xml', reverse: false }, { source: '13d_xml', reverse: true },
+    { source: 'company_tickers', reverse: false }, { source: 'company_tickers', reverse: true },
+  ])('rejects retired FIGI links before $source inference, reverse=$reverse', ({ source, reverse }) => {
+    const january = { ...curated, source: 'infotable_figi' as const, cusip: undefined };
+    const may = { ...january, cusip: CUSIP, figi: OTHER_FIGI, effectiveDate: '2026-05-01' };
+    const securityMappings = reverse ? [may, january] : [january, may];
+    const march = {
+      ...filing(OTHER_MANAGER, 2), periodOfReport: '2026-03-31', isSeedCohort: false,
+    };
+    const filings = [march, ...twoQuarters.map((entry) => ({
+      ...entry,
+      holdings: entry.holdings.map((h) => ({ ...h, cusip: undefined, nameOfIssuer: 'Different issuer' })),
+    }))];
+    const directory = source === 'company_tickers' ? companyTickers : [];
+    const issuerCusips = source === '13d_xml' ? [{
+      cusipHash: hashCusip(CUSIP), issuerCik: ISSUER, issuerName: curated.issuerName, effectiveDate: may.effectiveDate,
+    }] : [];
+    const resolver = new SecurityResolver(securityMappings, directory, { issuerCusips }, filings);
+    const figiOnly = filings[1]!.holdings[0]!;
+    expect(resolver.resolve(figiOnly, '2026-04-30').issuerCik).toBe(ISSUER);
+    expect(resolver.resolve(figiOnly, may.effectiveDate)).toMatchObject({ issuerCik: null, mapped: false });
+    const exact = resolver.resolve({ ...figiOnly, cusip: CUSIP, figi: null }, '2026-06-30');
+    expect(exact).toMatchObject({ securityId: CANONICAL, issuerCik: ISSUER, source });
+    expect(exact.referenceFigi).not.toBe(LEGACY);
+    const { cohort, evaluated } = run13fPipeline({
+      filings, securityMappings, splitEvents: [split],
+      form4PriceAnchors: [...prices(LEGACY, 2), ...prices(LEGACY, 3)].map((p) => ({ ...p, issuerCik: ISSUER })),
+    }, { companyTickers: directory, issuerCusips });
+    expect(evaluated.referencePrices).toEqual([]);
+    expect(evaluated.splitEvents).toEqual([split]);
+    expect(cohort.managers.map((m) => m.status)).toEqual(Array(4).fill('withheld_unit_scale'));
+  });
+
+  it.each([
     { scenario: 'active foreign declaration with only FIGI prices', superseded: false, anchorId: LEGACY, verified: false, factor: null },
     { scenario: 'active foreign declaration with exact CUSIP prices', superseded: false, anchorId: CANONICAL, verified: true, factor: 1 },
     { scenario: 'superseded foreign declaration', superseded: true, anchorId: LEGACY, verified: true, factor: 2 },
