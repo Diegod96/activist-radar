@@ -105,6 +105,8 @@ export interface CreateExtractionGraphOptions {
   profile: PinnedAiProfile;
   /** Defaults to `data/cache/extractions`. */
   cacheDir?: string;
+  /** Skip sidecar reads and writes for independent evaluation cases. */
+  useCache?: boolean;
   /** Defaults to the digest derived from the campaign's exhibits. */
   parserConfigDigest?: string;
   /** Re-extract campaigns whose cached sidecar is `withheld_extraction_failed`. Default false. */
@@ -119,6 +121,7 @@ export interface CreateExtractionGraphOptions {
   retryInitialIntervalMs?: number;
   retryBackoffFactor?: number;
   retryJitter?: boolean;
+  retryLogWarning?: boolean;
   /** Clock for `extractedAt` (tests). */
   now?: () => Date;
 }
@@ -140,6 +143,7 @@ export interface CampaignExtractionRunResult {
 export function createExtractionGraph(options: CreateExtractionGraphOptions) {
   const { profile } = options;
   const cacheDir = options.cacheDir ?? DEFAULT_EXTRACTIONS_CACHE_DIR;
+  const useCache = options.useCache ?? true;
   const now = options.now ?? (() => new Date());
   let invoker = options.modelInvoker;
   const getInvoker = (): ExtractionModelInvoker =>
@@ -209,6 +213,7 @@ export function createExtractionGraph(options: CreateExtractionGraphOptions) {
 
   // 2. Sidecar cache lookup (corrupt files throw CorruptCacheError).
   const lookupSidecarCache = async (state: State): Promise<Update> => {
+    if (!useCache) return {};
     const sidecar = await readExtractionSidecar(cacheDir, state.cacheKey);
     if (sidecar === null) return { fromCache: false };
     const sidecarPath = extractionSidecarPath(cacheDir, state.cacheKey);
@@ -270,6 +275,7 @@ export function createExtractionGraph(options: CreateExtractionGraphOptions) {
 
   // 5. Persist a verified extraction.
   const writeSidecarCache = async (state: State): Promise<Update> => {
+    if (!useCache) return { outcomeStatus: 'citations_valid' };
     const { catalysts } = Thesis13DStrictSchema.parse(state.parsedOutput);
     const sidecarPath = await writeSidecar(state, {
       status: 'citations_valid',
@@ -283,6 +289,7 @@ export function createExtractionGraph(options: CreateExtractionGraphOptions) {
 
   // 6. Persist a failed extraction so later runs do not re-spend tokens on it.
   const markWithheldContent = async (state: State): Promise<Update> => {
+    if (!useCache) return { outcomeStatus: 'withheld_extraction_failed' };
     const sidecarPath = await writeSidecar(state, {
       status: 'withheld_extraction_failed',
       catalysts: [],
@@ -295,6 +302,10 @@ export function createExtractionGraph(options: CreateExtractionGraphOptions) {
 
   // 7. Persist an oversize withhold (zero LLM calls); idempotent so existing sidecar bytes stay immutable.
   const markWithheldOversize = async (state: State): Promise<Update> => {
+    const verifierErrors = [
+      `Extraction prompt is ${state.promptChars} characters, above the ${MAX_EXTRACTION_PROMPT_CHARS}-character limit`,
+    ];
+    if (!useCache) return { outcomeStatus: 'withheld_input_too_large', verifierErrors };
     const sidecarPath = extractionSidecarPath(cacheDir, state.cacheKey);
     const existing = await readExtractionSidecar(cacheDir, state.cacheKey);
     if (existing !== null) {
@@ -309,9 +320,6 @@ export function createExtractionGraph(options: CreateExtractionGraphOptions) {
         sidecarPath,
       };
     }
-    const verifierErrors = [
-      `Extraction prompt is ${state.promptChars} characters, above the ${MAX_EXTRACTION_PROMPT_CHARS}-character limit`,
-    ];
     await writeSidecar(state, {
       status: 'withheld_input_too_large',
       catalysts: [],
@@ -348,6 +356,7 @@ export function createExtractionGraph(options: CreateExtractionGraphOptions) {
         initialInterval: options.retryInitialIntervalMs ?? 500,
         backoffFactor: options.retryBackoffFactor ?? 2,
         jitter: options.retryJitter ?? true,
+        logWarning: options.retryLogWarning,
       },
     })
     .addNode(NODE_VERIFY_EXTRACTION, verifyExtraction)
