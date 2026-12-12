@@ -75,8 +75,11 @@ function Disclosure({ summary, children }: { summary: ReactNode; children: React
   const ref = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
     // Blur can precede link activation or leave focus on the body during text selection.
-    const dismissOutside = (event: Event) => {
+    const dismissOutside = (event: UIEvent) => {
       const details = ref.current;
+      // Pointer dismissal depends on where the press began, even when a drag ends outside.
+      // Keep click-only activation for keyboards and assistive technology.
+      if (event.type === 'click' && event.detail > 0) return;
       if (event.type === 'focusin' && event.target === document.body) return;
       if (details?.open && event.target instanceof Node && !details.contains(event.target)) details.open = false;
     };

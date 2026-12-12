@@ -135,7 +135,14 @@ describe('demo banner & guided tour', () => {
     fireEvent.pointerDown(within(disclosure).getByText(payload.releaseId));
     fireEvent.blur(summary, { relatedTarget: null });
     expect(disclosure.open).toBe(true);
+    // A selection drag ending outside sends its click to the nearest common ancestor.
+    fireEvent.pointerUp(document.body);
+    fireEvent.click(document.body, { detail: 1 });
+    expect(disclosure.open).toBe(true);
     fireEvent.pointerDown(outside);
+    expect(disclosure.open).toBe(false);
+    fireEvent.click(summary);
+    fireEvent.click(outside, { detail: 0 });
     expect(disclosure.open).toBe(false);
     fireEvent.click(summary);
     summary.focus();
