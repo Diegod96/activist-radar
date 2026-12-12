@@ -135,6 +135,8 @@ export interface BuildReleaseOptions {
   activeAiProfile?: string | null;
   sourceMode?: SnapshotSourceMode;
   fromManifestPath?: string;
+  /** Optional allowlist of data-root-relative paths and their expected SHA-256 for a fresh build. */
+  inputHashes?: ReadonlyMap<string, string>;
   onLockAcquired?: () => Promise<void> | void;
   onBeforeCommit?: () => Promise<void> | void;
 }
@@ -181,6 +183,7 @@ export async function buildRelease(options: BuildReleaseOptions): Promise<Releas
   if (options.releaseId !== undefined && !isValidReleaseId(options.releaseId)) {
     throw new Error(`Invalid releaseId ${JSON.stringify(options.releaseId)}: use letters, digits, '.', '_' or '-'`);
   }
+  if (options.fromManifestPath && options.inputHashes) throw new Error('Cannot combine manifest replay and input hashes');
   const releasesDir = releasesDirFor(dataDir);
   const lock = await acquireBuildLock(releasesDir);
   try {
@@ -195,7 +198,7 @@ export async function buildRelease(options: BuildReleaseOptions): Promise<Releas
     } else {
       sourceMode = options.sourceMode ?? 'unknown';
       const inputDir = sourceMode === 'sample_fixtures' ? join(dataDir, SAMPLE_INPUTS_DIR) : dataDir;
-      selection = await scanInputs(inputDir, options.activeAiProfile ?? null);
+      selection = await scanInputs(inputDir, options.activeAiProfile ?? null, options.inputHashes);
     }
     assertNoSampleInputs(selection.inputs, selection.contents, sourceMode);
     return await publishRelease(releasesDir, options, selection, sourceMode);
@@ -327,7 +330,7 @@ async function publishRelease(
       inputs: selection.inputs,
       stats,
     });
-    await writeFileDurable(join(releaseDir, MANIFEST_FILE), `${JSON.stringify(manifest, null, 2)}\n`);
+    await writeFileAtomic(join(releaseDir, MANIFEST_FILE), `${JSON.stringify(manifest, null, 2)}\n`);
 
     await options.onBeforeCommit?.();
 
@@ -476,9 +479,15 @@ async function discoverInputs(dataDir: string): Promise<Array<{ path: string; ki
   return candidates.sort((a, b) => comparePaths(a.path, b.path));
 }
 
-async function scanInputs(dataDir: string, activeAiProfile: string | null): Promise<InputSelection> {
-  const candidates = await discoverInputs(dataDir);
+async function scanInputs(dataDir: string, activeAiProfile: string | null, inputHashes?: ReadonlyMap<string, string>): Promise<InputSelection> {
+  const discovered = await discoverInputs(dataDir);
+  const candidates = inputHashes ? discovered.filter(({ path }) => inputHashes.has(path)) : discovered;
+  if (inputHashes && candidates.length !== inputHashes.size) throw new Error('A selected build input is missing');
   const scanned = new Map<string, ManifestInput>();
+  const addInput = (candidate: Pick<ManifestInput, 'path' | 'kind'>, sha256: string, bytes: number) => {
+    if (inputHashes && inputHashes.get(candidate.path) !== sha256) throw new Error('A selected build input changed');
+    scanned.set(candidate.path, { ...candidate, sha256, bytes });
+  };
   const contents = new Map<string, Buffer>();
   const extractionCandidates: Array<{ path: string; kind: ManifestInputKind }> = [];
   for (const candidate of candidates) {
@@ -494,10 +503,10 @@ async function scanInputs(dataDir: string, activeAiProfile: string | null): Prom
     ) {
       const data = await readFile(absPath);
       contents.set(candidate.path, data);
-      scanned.set(candidate.path, { ...candidate, sha256: sha256Buffer(data), bytes: data.length });
+      addInput(candidate, sha256Buffer(data), data.length);
     } else {
       const [sha256, info] = await Promise.all([sha256File(absPath), stat(absPath)]);
-      scanned.set(candidate.path, { ...candidate, sha256, bytes: info.size });
+      addInput(candidate, sha256, info.size);
     }
   }
 
@@ -517,7 +526,7 @@ async function scanInputs(dataDir: string, activeAiProfile: string | null): Prom
       const data = await readFile(join(dataDir, ...candidate.path.split('/')));
       if (!isCampaignSidecar && !sidecarMatchesProfile(candidate.path, data, activeAiProfile)) continue;
       contents.set(candidate.path, data);
-      scanned.set(candidate.path, { ...candidate, sha256: sha256Buffer(data), bytes: data.length });
+      addInput(candidate, sha256Buffer(data), data.length);
     }
   }
 
@@ -1560,11 +1569,7 @@ async function pruneReleases(releasesDir: string, keep: Array<string | undefined
   }
 }
 
-/**
- * Permanently reserves `releaseId` under the writer lock so pruned release IDs can never be
- * reused and silently alias an older cached snapshot in readers.
- */
-async function reserveReleaseId(releasesDir: string, releaseId: string): Promise<void> {
+async function readReservedReleaseIds(releasesDir: string): Promise<Set<string>> {
   const historyPath = join(releasesDir, RELEASE_HISTORY_FILE);
   const reserved = new Set<string>();
   try {
@@ -1580,9 +1585,25 @@ async function reserveReleaseId(releasesDir: string, releaseId: string): Promise
       reserved.add(entry.name);
     }
   }
+  return reserved;
+}
+
+/** A change indicates possible intervening publication. Reservations do not establish a commit. */
+export async function releaseReservationFingerprint(releasesDir: string, attemptId: string): Promise<string> {
+  const reserved = await readReservedReleaseIds(releasesDir);
+  reserved.delete(attemptId);
+  return sha256Buffer(Buffer.from(JSON.stringify([...reserved].sort())));
+}
+
+/**
+ * Permanently reserves `releaseId` under the writer lock so pruned release IDs can never be
+ * reused and silently alias an older cached snapshot in readers.
+ */
+async function reserveReleaseId(releasesDir: string, releaseId: string): Promise<void> {
+  const reserved = await readReservedReleaseIds(releasesDir);
   if (reserved.has(releaseId)) {
     throw new Error(`Release ID ${JSON.stringify(releaseId)} has already been used and cannot be reused`);
   }
   reserved.add(releaseId);
-  await writeFileAtomic(historyPath, `${JSON.stringify([...reserved].sort(), null, 2)}\n`);
+  await writeFileAtomic(join(releasesDir, RELEASE_HISTORY_FILE), `${JSON.stringify([...reserved].sort(), null, 2)}\n`);
 }
