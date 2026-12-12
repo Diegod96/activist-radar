@@ -259,8 +259,9 @@ async function evaluateCase(
         signal: AbortSignal.any([request.signal, deadline]),
         redirect: 'error',
       });
-      modelCompletionFailed = await verifyProviderEnvelope(profile.provider, response, destination.pathname) === 'model_failure';
-      return response;
+      const verified = await verifyProviderEnvelope(profile.provider, response, destination.pathname);
+      modelCompletionFailed = verified.completion === 'model_failure';
+      return verified.response;
     } catch (error) {
       if (error instanceof ProviderDestinationError || error instanceof InvalidProviderEnvelopeError) boundaryError = error;
       fetchFailed = true;

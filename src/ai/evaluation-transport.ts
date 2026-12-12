@@ -57,13 +57,19 @@ export class InvalidProviderEnvelopeError extends Error {
 type Completion = 'complete' | 'model_failure';
 
 /** Validate the non-streaming HTTP envelope before the SDK parses any model-generated content. */
-export async function verifyProviderEnvelope(provider: AiProvider, response: Response, path = ''): Promise<Completion | undefined> {
-  if (!response.ok) return;
+export async function verifyProviderEnvelope(
+  provider: AiProvider, response: Response, path = '',
+): Promise<{ response: Response; completion?: Completion }> {
+  if (!response.ok) return { response };
   try {
     const fields = record(await response.clone().json());
     if (fields && fields.error == null && fields.type !== 'error' && fields.object !== 'error') {
       const completion = envelopeCompletion(provider, fields, path);
-      if (completion) return completion;
+      if (completion) {
+        const filtered = provider === 'openai' && path.endsWith('/responses')
+          ? withoutCommentary(response, fields) : response;
+        return { completion, response: filtered };
+      }
     }
   } catch {
     // Keep response bytes and decoder errors inside the transport boundary.
@@ -136,6 +142,23 @@ function openAiChatChoice(value: unknown): Completion | undefined {
   }
 }
 
+function isCommentary(value: unknown): boolean {
+  const item = record(value);
+  return item?.type === 'message' && item.phase === 'commentary';
+}
+
+// The SDK concatenates all message text before parsing the extraction.
+function withoutCommentary(response: Response, fields: Record<string, unknown>): Response {
+  if (!Array.isArray(fields.output) || !fields.output.some(isCommentary)) return response;
+  const output = fields.output.filter((item) => !isCommentary(item));
+  const headers = new Headers(response.headers);
+  headers.delete('content-length');
+  headers.delete('content-encoding');
+  delete fields.output_text;
+  void response.body?.cancel().catch(() => undefined);
+  return Response.json({ ...fields, output }, { status: response.status, headers });
+}
+
 function openAiResponseItem(value: unknown, incomplete: boolean): boolean {
   const item = record(value);
   if (!item) return false;
@@ -148,6 +171,7 @@ function openAiResponseItem(value: unknown, incomplete: boolean): boolean {
       (Array.isArray(item.summary) && item.summary.every((part) => typeof record(part)?.text === 'string'));
   }
   if (item.type !== 'message' || item.role !== 'assistant' || !Array.isArray(item.content)) return false;
+  if (item.phase != null && item.phase !== 'commentary' && item.phase !== 'final_answer') return false;
   return (item.content.length > 0 || incomplete) && item.content.every((entry) => {
     const part = record(entry);
     if (part?.type === 'refusal') return nonemptyString(part.refusal);
@@ -161,8 +185,10 @@ function openAiResponsesCompletion(fields: Record<string, unknown>): Completion 
   const incomplete = fields.status === 'incomplete' && (reason === 'max_output_tokens' || reason === 'content_filter');
   if (!Array.isArray(fields.output) || !fields.output.every((item) => openAiResponseItem(item, incomplete))) return;
   if (incomplete) return 'model_failure';
-  if (fields.status !== 'completed' || fields.incomplete_details != null || fields.output.length === 0) return;
-  const refused = fields.output.some((entry) => {
+  if (fields.status !== 'completed' || fields.incomplete_details != null) return;
+  const answers = fields.output.filter((entry) => record(entry)?.type !== 'reasoning' && !isCommentary(entry));
+  if (answers.length === 0) return;
+  const refused = answers.some((entry) => {
     const item = record(entry);
     return item?.type === 'message' && Array.isArray(item.content) && item.content.some((part) => record(part)?.type === 'refusal');
   });

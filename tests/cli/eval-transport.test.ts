@@ -217,7 +217,7 @@ describe('eval transport boundary', () => {
     }],
     ['google', '/v1beta/models/test:generateContent', { candidates: [{ finishReason: 'SAFETY' }] }],
   ] as const)('accepts an explicit refusal or safety block in a valid %s envelope', async (provider, path, payload) => {
-    await expect(verifyProviderEnvelope(provider, Response.json(payload), path)).resolves.toBe('model_failure');
+    await expect(verifyProviderEnvelope(provider, Response.json(payload), path)).resolves.toMatchObject({ completion: 'model_failure' });
   });
 
   it('rejects missing, unknown and suspended Anthropic stop reasons even with parseable content', async () => {
@@ -227,10 +227,10 @@ describe('eval transport boundary', () => {
         .rejects.toHaveProperty('name', 'InvalidProviderEnvelopeError');
     }
     for (const stop_reason of ['end_turn', 'stop_sequence']) {
-      await expect(verifyProviderEnvelope('anthropic', Response.json({ content, stop_reason }))).resolves.toBe('complete');
+      await expect(verifyProviderEnvelope('anthropic', Response.json({ content, stop_reason }))).resolves.toMatchObject({ completion: 'complete' });
     }
     for (const stop_reason of ['max_tokens', 'model_context_window_exceeded', 'refusal']) {
-      await expect(verifyProviderEnvelope('anthropic', Response.json({ content: [], stop_reason }))).resolves.toBe('model_failure');
+      await expect(verifyProviderEnvelope('anthropic', Response.json({ content: [], stop_reason }))).resolves.toMatchObject({ completion: 'model_failure' });
     }
   });
 
@@ -242,9 +242,9 @@ describe('eval transport boundary', () => {
         .rejects.toHaveProperty('name', 'InvalidProviderEnvelopeError');
     }
     for (const reason of ['length', 'content_filter']) {
-      await expect(verifyProviderEnvelope('openai', response(reason), '/v1/chat/completions')).resolves.toBe('model_failure');
+      await expect(verifyProviderEnvelope('openai', response(reason), '/v1/chat/completions')).resolves.toMatchObject({ completion: 'model_failure' });
     }
-    await expect(verifyProviderEnvelope('openai', response('stop'), '/v1/chat/completions')).resolves.toBe('complete');
+    await expect(verifyProviderEnvelope('openai', response('stop'), '/v1/chat/completions')).resolves.toMatchObject({ completion: 'complete' });
   });
 
   it('checks both OpenAI Responses status levels and permits optional tool and reasoning item statuses', async () => {
@@ -261,15 +261,27 @@ describe('eval transport boundary', () => {
     }
     const tool = { type: 'function_call', name: 'extract_13d_catalysts', arguments: '{"catalysts":[]}', call_id: 'test' };
     const reasoning = { type: 'reasoning', summary: [] };
+    for (const phase of ['commentary', 'unknown']) {
+      await expect(check({ status: 'completed', output: [reasoning, { ...message, phase }] }))
+        .rejects.toHaveProperty('name', 'InvalidProviderEnvelopeError');
+    }
+    for (const phase of [null, undefined, 'final_answer']) {
+      await expect(check({ status: 'completed', output: [{ ...message, phase }] })).resolves.toMatchObject({ completion: 'complete' });
+    }
+    const interim = { ...message, phase: 'commentary' };
+    const final = { ...message, phase: 'final_answer' };
+    const mixed = await check({ status: 'completed', output: [interim, reasoning, final], output_text: 'stale' });
+    expect(await mixed.response.json()).toEqual({ status: 'completed', output: [reasoning, final] });
+    await expect(check({ status: 'completed', output: [reasoning] })).rejects.toHaveProperty('name', 'InvalidProviderEnvelopeError');
     for (const item of [tool, reasoning]) {
       await expect(check({ status: 'completed', output: [{ ...item, status: 'in_progress' }, message] }))
         .rejects.toHaveProperty('name', 'InvalidProviderEnvelopeError');
     }
-    await expect(check({ status: 'completed', output: [reasoning, tool] })).resolves.toBe('complete');
+    await expect(check({ status: 'completed', output: [reasoning, tool] })).resolves.toMatchObject({ completion: 'complete' });
     await expect(check({ status: 'completed', output: [message], incomplete_details: { reason: 'max_output_tokens' } }))
       .rejects.toHaveProperty('name', 'InvalidProviderEnvelopeError');
     await expect(check({ status: 'incomplete', output: [message], incomplete_details: { reason: 'max_output_tokens' } }))
-      .resolves.toBe('model_failure');
+      .resolves.toMatchObject({ completion: 'model_failure' });
   });
 
   it('distinguishes known Gemini terminal no-output reasons from an unspecified or unknown finish', async () => {
@@ -283,13 +295,47 @@ describe('eval transport boundary', () => {
       'MODEL_ARMOR', 'MALFORMED_FUNCTION_CALL', 'IMAGE_SAFETY', 'IMAGE_PROHIBITED_CONTENT', 'IMAGE_OTHER', 'NO_IMAGE',
       'IMAGE_RECITATION', 'UNEXPECTED_TOOL_CALL', 'TOO_MANY_TOOL_CALLS', 'MISSING_THOUGHT_SIGNATURE', 'MALFORMED_RESPONSE',
     ]) {
-      await expect(check({ candidates: [{ finishReason }] })).resolves.toBe('model_failure');
+      await expect(check({ candidates: [{ finishReason }] })).resolves.toMatchObject({ completion: 'model_failure' });
     }
     for (const blockReason of ['SAFETY', 'OTHER', 'BLOCKLIST', 'PROHIBITED_CONTENT', 'IMAGE_SAFETY']) {
-      await expect(check({ promptFeedback: { blockReason }, candidates: [] })).resolves.toBe('model_failure');
+      await expect(check({ promptFeedback: { blockReason }, candidates: [] })).resolves.toMatchObject({ completion: 'model_failure' });
     }
     await expect(check({ promptFeedback: { blockReason: 'BLOCK_REASON_UNSPECIFIED' } })).rejects.toHaveProperty('name', 'InvalidProviderEnvelopeError');
-    await expect(check({ candidates: [{ finishReason: 'STOP', content }] })).resolves.toBe('complete');
+    await expect(check({ candidates: [{ finishReason: 'STOP', content }] })).resolves.toMatchObject({ completion: 'complete' });
+  });
+
+  it.each(['commentary only', 'commentary then final'] as const)('grades only final OpenAI Responses output with %s', async (scenario) => {
+    const { dir, cleanup } = await makeTempDir();
+    const message = (phase: string, text: string) => ({
+      id: 'msg-' + phase, type: 'message', role: 'assistant', status: 'completed', phase,
+      content: [{ type: 'output_text', text, annotations: [] }],
+    });
+    const empty = '{"catalysts":[]}';
+    const only = scenario === 'commentary only';
+    const output = only
+      ? [message('commentary', empty)]
+      : [message('commentary', 'Checking the exhibit.'), message('final_answer', empty)];
+    try {
+      const result = await runEval({
+        live: true, env: PROVIDER_KEYS, datasetPath: DATASET, caseIds: [BOILERPLATE_CASE],
+        profiles: [DEFAULT_EVAL_PROFILES[0]!, RESPONSES_PROFILE], outputPath: join(dir, 'report.json'),
+        fetch: async (input) => new URL(new Request(input).url).pathname === '/v1/responses'
+          ? Response.json({ id: 'resp-test', object: 'response', status: 'completed', output })
+          : Response.json({ id: 'msg-test', type: 'message', role: 'assistant', stop_reason: 'end_turn',
+              content: [{ type: 'text', text: empty }], usage: { input_tokens: 10, output_tokens: 5 } }),
+      });
+      expect(result).toMatchObject({
+        status: only ? 'incomplete' : 'completed',
+        profiles: [
+          { perCase: [{ status: 'pass' }] },
+          { perCase: [only
+            ? { status: 'execution_error', error: 'provider_transport', providerRequests: 3 }
+            : { status: 'pass', providerRequests: 1, grade: { overallExactMatch: 1 } }] },
+        ],
+      });
+    } finally {
+      await cleanup();
+    }
   });
 
   it('blocks a base URL override activated after preflight and rejects redirect following', async () => {
