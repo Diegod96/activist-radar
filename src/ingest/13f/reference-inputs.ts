@@ -1,10 +1,11 @@
 import type { Form13fForm4PriceAnchorInput, Form13fSplitEventInput } from '../../shared/contracts.ts';
 import { daysBetween, PRIMARY_MAX_DAYS } from './pricing-window.ts';
-import { periodToQuarterLabel, type ResolvedSecurity } from './security-resolver.ts';
+import { periodToQuarterLabel, type ExplicitSecurityOwnership, type ResolvedSecurity } from './security-resolver.ts';
 
 interface PeriodReferences {
   byId: Map<string, { aliases: Set<string>; issuers: Set<string> }>;
   byAlias: Map<string, Set<string>>;
+  explicit?: ExplicitSecurityOwnership;
 }
 
 /** Exact IDs keep their existing meaning. Only unambiguous aliases can change a reference. */
@@ -12,10 +13,12 @@ export class SecurityReferenceIndex {
   private readonly periods = new Map<string, PeriodReferences>();
   private readonly quarterPeriods = new Map<string, Set<string>>();
 
+  constructor(private readonly explicitOwnership?: (period: string) => ExplicitSecurityOwnership) {}
+
   add(period: string, security: ResolvedSecurity): void {
     let scope = this.periods.get(period);
     if (!scope) {
-      scope = { byId: new Map(), byAlias: new Map() };
+      scope = { byId: new Map(), byAlias: new Map(), explicit: this.explicitOwnership?.(period) };
       this.periods.set(period, scope);
       const quarter = periodToQuarterLabel(period);
       const periods = this.quarterPeriods.get(quarter) ?? new Set<string>();
@@ -36,12 +39,16 @@ export class SecurityReferenceIndex {
 
   private lookup(period: string, id: string): string | null | undefined {
     const scope = this.periods.get(period);
-    if (scope?.byId.has(id)) return id;
-    const candidates = scope?.byAlias.get(id);
-    if (!candidates) return undefined;
+    if (!scope) return undefined;
+    if (scope.byId.has(id) || scope.explicit?.exactIds.has(id)) return id;
+    if (scope.explicit?.ambiguousAliases.has(id)) return null;
+    const declaredOwners = scope.explicit?.byAlias.get(id);
+    const candidates = scope.byAlias.get(id);
+    if (!candidates) return declaredOwners?.size ? null : undefined;
     if (candidates.size !== 1) return null;
     const target = candidates.values().next().value!;
-    return scope!.byId.get(target)!.issuers.size > 1 ? null : target;
+    if (declaredOwners && (declaredOwners.size !== 1 || !declaredOwners.has(target))) return null;
+    return scope.byId.get(target)!.issuers.size > 1 ? null : target;
   }
 
   aliasesFor(period: string, id: string): string[] {

@@ -19,7 +19,7 @@ import type {
   Form13fSecurityMappingSource,
   Form13fSecurityType,
 } from '../../shared/contracts.ts';
-import { sha256String } from '../../shared/hash.ts';
+import { canonicalJson, sha256String } from '../../shared/hash.ts';
 import { inferSecurityType, type CompanyTickerEntry } from './bulk-tsv-parser.ts';
 import { IssuerEvidence, issuerNameKey, type IssuerEvidenceInputs } from './issuer-evidence.ts';
 
@@ -98,12 +98,35 @@ function latestEffective(candidates: Form13fSecurityMappingInput[]): Form13fSecu
     if (
       best === null ||
       c.effectiveDate > best.effectiveDate ||
-      (c.effectiveDate === best.effectiveDate && c.securityId < best.securityId)
+      (c.effectiveDate === best.effectiveDate && (c.securityId < best.securityId ||
+        (c.securityId === best.securityId && canonicalJson(c) < canonicalJson(best))))
     ) {
       best = c;
     }
   }
   return best;
+}
+
+function declaredFigis(mapping: Form13fSecurityMappingInput): Array<string | null> {
+  return [mapping.figi, mapping.shareClassFigi, mapping.compositeFigi]
+    .map((figi) => figi?.trim().toUpperCase() || null);
+}
+
+function conflictingMappingReferences(winners: ReadonlyArray<Form13fSecurityMappingInput>): boolean {
+  return new Set(winners.map((m) => canonicalJson([m.securityId, ...declaredFigis(m)]))).size > 1;
+}
+
+function mappingSecurityId(mapping: Form13fSecurityMappingInput, conflictingReferences = false): string {
+  const preferred = mapping.shareClassFigi ?? mapping.compositeFigi ?? mapping.figi;
+  return mapping.source === 'openfigi' && preferred && !conflictingReferences
+    ? `figi:${preferred.trim().toUpperCase()}`
+    : mapping.securityId;
+}
+
+export interface ExplicitSecurityOwnership {
+  exactIds: ReadonlySet<string>;
+  byAlias: ReadonlyMap<string, ReadonlySet<string>>;
+  ambiguousAliases: ReadonlySet<string>;
 }
 
 function hasConflictingIssuers(candidates: Form13fSecurityMappingInput[], effectiveDate: string): boolean {
@@ -221,6 +244,7 @@ class HoldingIdentities {
 export class SecurityResolver {
   private readonly byHash = new Map<string, Form13fSecurityMappingInput[]>();
   private readonly byFigi = new Map<string, Form13fSecurityMappingInput[]>();
+  private readonly withoutHash = new Map<string, Form13fSecurityMappingInput[]>();
   private readonly evidence: IssuerEvidence;
   private readonly identities: HoldingIdentities;
 
@@ -237,12 +261,50 @@ export class SecurityResolver {
       if (mapping.cusip) hashes.add(hashCusip(mapping.cusip));
       if (mapping.cusipHash) hashes.add(mapping.cusipHash);
       for (const hash of hashes) this.push(this.byHash, hash, mapping);
+      const figis = declaredFigis(mapping).filter((figi): figi is string => figi !== null);
       if (mapping.source === 'infotable_figi') {
-        for (const figi of [mapping.figi, mapping.shareClassFigi, mapping.compositeFigi]) {
-          if (figi) this.push(this.byFigi, figi.trim().toUpperCase(), mapping);
+        for (const figi of figis) this.push(this.byFigi, figi, mapping);
+      }
+      if (hashes.size === 0) {
+        const identities = mapping.source === 'infotable_figi' && figis.length > 0
+          ? figis.map((figi) => `figi:${figi}`)
+          : [mapping.securityId];
+        for (const id of identities) this.push(this.withoutHash, id, mapping);
+      }
+    }
+  }
+
+  /** Reserves current explicit identifiers even when the mapped instrument has no holdings. */
+  explicitOwnershipAsOf(period: string): ExplicitSecurityOwnership {
+    const exactIds = new Set<string>();
+    const byAlias = new Map<string, Set<string>>();
+    const ambiguousAliases = new Set<string>();
+    for (const groups of [this.byHash, this.withoutHash]) {
+      for (const declarations of groups.values()) {
+        const effective = declarations.filter((m) => m.effectiveDate <= period);
+        for (const tier of TIERS) {
+          const candidates = effective.filter((m) => m.source === tier);
+          const latest = latestEffective(candidates);
+          if (!latest) continue;
+          const winners = candidates.filter((m) => m.effectiveDate === latest.effectiveDate);
+          const conflicting = conflictingMappingReferences(winners);
+          for (const mapping of winners) {
+            const id = mappingSecurityId(mapping, conflicting);
+            exactIds.add(id);
+            for (const figi of declaredFigis(mapping)) {
+              if (!figi) continue;
+              const alias = `figi:${figi}`;
+              if (conflicting) ambiguousAliases.add(alias);
+              const owners = byAlias.get(alias) ?? new Set<string>();
+              owners.add(id);
+              byAlias.set(alias, owners);
+            }
+          }
+          break;
         }
       }
     }
+    return { exactIds, byAlias, ambiguousAliases };
   }
 
   private push(map: Map<string, Form13fSecurityMappingInput[]>, key: string, mapping: Form13fSecurityMappingInput) {
@@ -287,7 +349,10 @@ export class SecurityResolver {
       }
       if (mapping) {
         if (hasConflictingIssuers(candidates, mapping.effectiveDate)) break;
-        return withFigiReference(this.fromMapping(mapping, periodOfReport), identity, mapping.figi);
+        const winners = candidates.filter((m) => m.effectiveDate === mapping.effectiveDate);
+        const conflicting = conflictingMappingReferences(winners);
+        const security = this.fromMapping(mapping, periodOfReport, false, conflicting);
+        return conflicting ? security : withFigiReference(security, identity, mapping.figi);
       }
       if (tier === 'company_tickers' && canInfer && securityType === 'common_stock') {
         const names = this.identities.namesAsOf(observedHash, holding.nameOfIssuer, periodOfReport);
@@ -327,7 +392,9 @@ export class SecurityResolver {
     };
   }
 
-  private fromMapping(mapping: Form13fSecurityMappingInput, period: string, inferred = false): ResolvedSecurity {
+  private fromMapping(
+    mapping: Form13fSecurityMappingInput, period: string, inferred = false, conflictingReferences = false,
+  ): ResolvedSecurity {
     let issuerCik = mapping.issuerCik ?? null;
     let ticker = mapping.ticker ?? null;
     if (ticker === null && issuerCik !== null) {
@@ -336,10 +403,8 @@ export class SecurityResolver {
     if (issuerCik === null && ticker !== null) {
       issuerCik = this.evidence.unambiguousCik(ticker.toUpperCase(), period);
     }
-    const preferredFigi =
-      mapping.source === 'openfigi' ? (mapping.shareClassFigi ?? mapping.compositeFigi ?? mapping.figi ?? null) : null;
     return {
-      securityId: preferredFigi ? `figi:${preferredFigi.trim().toUpperCase()}` : mapping.securityId,
+      securityId: mappingSecurityId(mapping, conflictingReferences),
       mapped: true,
       issuerCik,
       ticker,

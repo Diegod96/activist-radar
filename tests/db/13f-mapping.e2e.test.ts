@@ -262,6 +262,8 @@ describe('13F issuer mapping from native ingest inputs', () => {
     { title: 'Common Stock A/B', holdingTitle: 'COM', code: 'S', verified: false },
     { title: 'Class A-B Common Stock', holdingTitle: 'CLASS A-B COMMON STOCK', code: 'S', verified: false },
     { title: 'Common Stock, $0.01 par value per share', holdingTitle: 'COM', code: 'S', verified: true },
+    { title: 'Common Stock, par value $0.01 per share.', holdingTitle: 'COM', code: 'S', verified: true },
+    { title: 'Common Stock A-2, par value $0.01 per share.', holdingTitle: 'COM', code: 'S', verified: false },
     { title: 'Common Stock (par value $0.0001 per share)', holdingTitle: 'COM (PAR VALUE $0.0001)', code: 'S', verified: true },
     { title: 'Common Stock, no par value', holdingTitle: 'COM', code: 'S', verified: true },
     { title: 'Ordinary Shares (nominal value €0.01 per share)', holdingTitle: 'ORD SHS', code: 'S', verified: true },

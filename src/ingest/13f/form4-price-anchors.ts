@@ -52,13 +52,13 @@ const NOMINAL_AMOUNT = `(?:${CURRENCY}\\s*)?(?:\\d+(?:\\.\\d+)?|\\.\\d+)(?:\\s+(
 const NOMINAL_KIND = '(?:PAR|NOMINAL) VALUE';
 const NOMINAL_VALUE = new RegExp(
   `(?:^|[\\s,(])(?:NO PAR VALUE|WITHOUT PAR VALUE|${NOMINAL_KIND}\\s+(?:OF\\s+)?${NOMINAL_AMOUNT}|` +
-  `${NOMINAL_AMOUNT}\\s+${NOMINAL_KIND})(?:\\s+PER SHARE)?(?=$|[\\s,)])`,
+  `${NOMINAL_AMOUNT}\\s+${NOMINAL_KIND})(?:\\s+PER SHARE)?(?:\\.(?=\\s*\\)?$))?(?=$|[\\s,)])`,
   'g',
 );
 
 /** Accepts only recognized equity, class, voting and nominal-value terms. */
 function equityClass(title: string): EquityClass | null {
-  let remainder = title.normalize('NFKC').toUpperCase().replace(/[\u2010-\u2015]/g, '-')
+  let remainder = title.normalize('NFKC').toUpperCase().trim().replace(/[\u2010-\u2015]/g, '-')
     .replace(/\s+/g, ' ').replace(NOMINAL_VALUE, ' ').replace(/[(),]/g, ' ');
   let designation: string | null = null;
   let voting: string | null = null;

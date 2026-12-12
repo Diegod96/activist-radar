@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { buildRelease, MANIFEST_FILE, releasesDirFor } from '../../src/db/builder.ts';
+import { buildRelease, MANIFEST_FILE, mergeForm13fBundles, releasesDirFor } from '../../src/db/builder.ts';
 import { SnapshotManager } from '../../src/db/snapshot-manager.ts';
 import { hashCusip, managerQuarterKey, run13fPipeline } from '../../src/ingest/13f/index.ts';
 import type { Form4PriceTrade } from '../../src/ingest/13f/form4-price-anchors.ts';
@@ -18,6 +18,8 @@ const FIGI = 'BBG000B9XRY4';
 const OTHER_FIGI = 'BBG000BPH459';
 const CANONICAL = `cusip:${hashCusip(CUSIP)}`;
 const LEGACY = `figi:${FIGI}`;
+const OTHER_CUSIP = '594918104';
+const OTHER_MANAGER = '0001991083';
 const ISSUER = '0001991080';
 const MANAGERS = ['0001991081', '0001991082'];
 const companyTickers = [{ cik: ISSUER, ticker: 'TEST', title: 'Example Software Inc.', observedOn: '2026-05-01' }];
@@ -79,6 +81,23 @@ function nativePrices(count: number): Form4PriceTrade[] {
 
 const twoQuarters = MANAGERS.flatMap((cik) => [filing(cik, 2), filing(cik, 3)]);
 const currentKey = managerQuarterKey(MANAGERS[0]!, '2026Q3');
+const curated: Form13fSecurityMappingInput = {
+  cusip: CUSIP,
+  figi: FIGI,
+  issuerCik: ISSUER,
+  issuerName: 'Example Software Inc.',
+  securityId: 'sec:curated',
+  securityType: 'common_stock',
+  source: '13d_xml',
+  effectiveDate: '2026-01-01',
+};
+const otherOwner: Form13fSecurityMappingInput = {
+  ...curated,
+  cusip: OTHER_CUSIP,
+  issuerCik: '0001991090',
+  issuerName: 'Other Issuer',
+  securityId: LEGACY,
+};
 
 describe('dated aliases for supplied 13F valuation references', () => {
   it.each([LEGACY, CANONICAL])('applies the same anchors and split under %s', (key) => {
@@ -131,27 +150,186 @@ describe('dated aliases for supplied 13F valuation references', () => {
   });
 
   it('honors the winning dated explicit ID and its FIGI once the mapping becomes effective', () => {
-    const curated: Form13fSecurityMappingInput = {
-      cusip: CUSIP,
-      figi: FIGI,
-      issuerCik: ISSUER,
-      issuerName: 'Example Software Inc.',
-      securityId: 'sec:curated',
-      securityType: 'common_stock',
-      source: '13d_xml',
-      effectiveDate: '2026-07-01',
-    };
     const filings = twoQuarters.map((entry) => ({
       ...entry,
       holdings: entry.holdings.map((holding) => ({ ...holding, figi: null })),
     }));
     const { evaluated } = run13fPipeline({
       filings,
-      securityMappings: [curated],
+      securityMappings: [{ ...curated, effectiveDate: '2026-07-01' }],
       form4PriceAnchors: [...prices(LEGACY, 2), ...prices(LEGACY, 3), ...prices(curated.securityId, 3, 2)],
     }, { companyTickers });
     expect(evaluated.referencePrices).toMatchObject([
       { securityId: curated.securityId, quarterLabel: '2026Q3', observationCount: 3 },
+    ]);
+  });
+
+  it.each(['figi', 'shareClassFigi', 'compositeFigi'] as const)('preserves distinct %s declarations and coalesces exact copies', (field) => {
+    const declared = { ...curated, [field]: FIGI };
+    const alternative = { ...curated, [field]: OTHER_FIGI };
+    const path = 'raw/13f/distinct-declarations.json';
+    const bytes = Buffer.from(JSON.stringify({ filings: [], securityMappings: [declared, alternative, declared] }));
+    const merged = mergeForm13fBundles(
+      [{ path, bytes: bytes.length, sha256: 'a'.repeat(64), kind: 'raw' }],
+      new Map([[path, bytes]]),
+    );
+    expect(merged.securityMappings).toHaveLength(2);
+    expect(merged.securityMappings).toEqual(expect.arrayContaining([declared, alternative]));
+    const { evaluated } = run13fPipeline({
+      filings: twoQuarters,
+      securityMappings: merged.securityMappings,
+      form4PriceAnchors: [...prices(LEGACY, 2), ...prices(LEGACY, 3)],
+      splitEvents: [split],
+    }, { companyTickers });
+    expect(evaluated.referencePrices).toEqual([]);
+    expect(evaluated.splitEvents).toEqual([split]);
+  });
+
+  it('does not activate a conflicting CUSIP declaration indirectly through a FIGI-only holding', () => {
+    const { evaluated } = run13fPipeline({
+      filings: twoQuarters.map((entry) => ({
+        ...entry,
+        holdings: entry.holdings.map((holding) => ({ ...holding, cusip: undefined })),
+      })),
+      securityMappings: [
+        { ...curated, source: 'infotable_figi' },
+        { ...curated, source: 'infotable_figi', figi: OTHER_FIGI },
+      ],
+      form4PriceAnchors: [...prices(LEGACY, 2), ...prices(LEGACY, 3)],
+      splitEvents: [split],
+    }, { companyTickers });
+    expect(evaluated.referencePrices).toEqual([]);
+    expect(evaluated.splitEvents).toEqual([split]);
+  });
+
+  it.each([
+    { layout: 'same file', reverse: false },
+    { layout: 'same file', reverse: true },
+    { layout: 'separate files', reverse: false },
+    { layout: 'separate files', reverse: true },
+  ])('keeps ambiguous aliases withheld in $layout, reverse=$reverse, and replays exact keys', async ({ layout, reverse }) => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ar-13f-reference-conflicts-'));
+    const manager = new SnapshotManager({ releasesDir: releasesDirFor(dataDir), pollIntervalMs: 60_000 });
+    try {
+      const rawDir = join(dataDir, 'raw', '13f');
+      await mkdir(rawDir, { recursive: true });
+      const mappings = [curated, { ...curated, figi: OTHER_FIGI }];
+      if (reverse) mappings.reverse();
+      const groups = layout === 'same file' ? [mappings] : mappings.map((mapping) => [mapping]);
+      await Promise.all(groups.map((securityMappings, i) =>
+        writeFile(join(rawDir, `mappings-${i}.json`), JSON.stringify({ filings: [], securityMappings })),
+      ));
+      const path = join(rawDir, 'holdings.json');
+      const writeHoldings = (key: string) => writeFile(path, JSON.stringify({
+        filings: twoQuarters,
+        form4PriceAnchors: [...prices(key, 2), ...prices(key, 3)],
+        splitEvents: [split],
+      }));
+      await writeHoldings(LEGACY);
+      await buildRelease({ dataDir, releaseId: 'ambiguous-aliases' });
+      await manager.start();
+      const rejected = (await manager.getManagerHoldings(MANAGERS[0]!, { quarter: '2026Q3' }))!.data;
+      expect(rejected.manager.status).toBe('withheld_unit_scale');
+
+      await writeHoldings(curated.securityId);
+      const exact = await buildRelease({ dataDir, releaseId: 'exact-references' });
+      await manager.refresh();
+      const holdings = (await manager.getManagerHoldings(MANAGERS[0]!, { quarter: '2026Q3' }))!.data;
+      expect(holdings.manager.status).toBe('verified');
+      expect(holdings.positions).toMatchObject([{ securityId: curated.securityId, shareDeltaPct: 100, splitFactorApplied: 1 }]);
+      const replay = await buildRelease({
+        dataDir,
+        releaseId: 'reference-replay',
+        fromManifestPath: join(releasesDirFor(dataDir), exact.releaseId, MANIFEST_FILE),
+      });
+      expect(replay.inputs).toEqual(exact.inputs);
+      await manager.refresh();
+      expect((await manager.getManagerHoldings(MANAGERS[0]!, { quarter: '2026Q3' }))!.data).toEqual(holdings);
+    } finally {
+      await manager.close();
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    { scenario: 'effective exact owner', mappings: [otherOwner], quarters: [], factor: 1 },
+    { scenario: 'effective alias claimant', mappings: [{ ...otherOwner, securityId: 'sec:other' }], quarters: [], factor: 1 },
+    { scenario: 'owner effective in Q3', mappings: [{ ...otherOwner, effectiveDate: '2026-07-01' }], quarters: ['2026Q2'], factor: 1 },
+    {
+      scenario: 'future-only owner', mappings: [{ ...otherOwner, effectiveDate: '2026-10-01' }],
+      quarters: ['2026Q2', '2026Q3'], factor: 2,
+    },
+    {
+      scenario: 'superseded owner', mappings: [otherOwner, { ...otherOwner, securityId: 'sec:other', figi: OTHER_FIGI, effectiveDate: '2026-05-01' }],
+      quarters: ['2026Q2', '2026Q3'], factor: 2,
+    },
+    {
+      scenario: 'lower tier owner', mappings: [
+        { ...otherOwner, source: 'company_tickers' as const, effectiveDate: '2026-05-01' },
+        { ...otherOwner, securityId: 'sec:other', figi: OTHER_FIGI },
+      ],
+      quarters: ['2026Q2', '2026Q3'], factor: 2,
+    },
+  ])('checks unheld explicit ownership for $scenario', ({ mappings, quarters, factor }) => {
+    const supplied = run13fPipeline({
+      filings: twoQuarters,
+      securityMappings: mappings,
+      form4PriceAnchors: [...prices(LEGACY, 2), ...prices(LEGACY, 3)],
+    }, { companyTickers });
+    expect(supplied.evaluated.referencePrices.map((p) => p.quarterLabel)).toEqual(quarters);
+
+    const exact = run13fPipeline({
+      filings: twoQuarters,
+      securityMappings: mappings,
+      form4PriceAnchors: [...prices(CANONICAL, 2), ...prices(CANONICAL, 3)],
+      splitEvents: [split],
+    }, { companyTickers });
+    expect(exact.cohort.positionsByManagerQuarter.get(currentKey)).toMatchObject([{
+      securityId: CANONICAL, shareDeltaPct: factor === 2 ? 0 : 100, splitFactorApplied: factor,
+    }]);
+  });
+
+  it('keeps the held exact owner eligible for FIGI prices and splits', () => {
+    const { cohort, evaluated } = run13fPipeline({
+      filings: [...twoQuarters, filing(OTHER_MANAGER, 2, OTHER_CUSIP, null), filing(OTHER_MANAGER, 3, OTHER_CUSIP, null)],
+      securityMappings: [otherOwner],
+      form4PriceAnchors: [...prices(LEGACY, 2), ...prices(LEGACY, 3)],
+      splitEvents: [split],
+    }, { companyTickers });
+    expect(evaluated.referencePrices.map((p) => p.securityId)).toEqual([LEGACY, LEGACY]);
+    expect(cohort.managers.filter((m) => m.managerCik !== OTHER_MANAGER).every((m) => m.status === 'withheld_unit_scale')).toBe(true);
+    expect(cohort.positionsByManagerQuarter.get(managerQuarterKey(OTHER_MANAGER, '2026Q3'))).toMatchObject([
+      { securityId: LEGACY, splitFactorApplied: 2, shareDeltaPct: 0 },
+    ]);
+  });
+
+  it('excludes observed peer FIGIs from pre-cutoff and superseded holdings', () => {
+    const original = { ...filing(OTHER_MANAGER, 3, OTHER_CUSIP, FIGI), isSeedCohort: false };
+    const early = {
+      ...original,
+      accessionNumber: `${OTHER_MANAGER}-23-000001`,
+      periodOfReport: '2022-12-31',
+      filingDate: '2023-02-13',
+      edgarAcceptanceTime: '2023-02-13T23:59:59Z',
+    };
+    const restatement = {
+      ...original,
+      accessionNumber: `${OTHER_MANAGER}-26-000005`,
+      formType: '13F-HR/A' as const,
+      amendmentNo: 1,
+      amendmentType: 'RESTATEMENT' as const,
+      filingDate: '2026-11-14',
+      edgarAcceptanceTime: '2026-11-14T23:59:59Z',
+      holdings: [{ ...original.holdings[0]!, figi: OTHER_FIGI }],
+    };
+    const { cohort } = run13fPipeline({
+      filings: [...twoQuarters, early, original, restatement],
+      form4PriceAnchors: [...prices(LEGACY, 2), ...prices(LEGACY, 3)],
+      splitEvents: [split],
+    }, { companyTickers });
+    expect(cohort.managers.map((m) => m.status)).toEqual(Array(4).fill('verified'));
+    expect(cohort.positionsByManagerQuarter.get(currentKey)).toMatchObject([
+      { securityId: CANONICAL, splitFactorApplied: 2, shareDeltaPct: 0 },
     ]);
   });
 

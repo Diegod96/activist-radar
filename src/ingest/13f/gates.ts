@@ -337,7 +337,7 @@ export function evaluate13fBundle(
   });
 
   const targets = new Map<string, { securityId: string; periodOfReport: string }>();
-  const references = new SecurityReferenceIndex();
+  const references = new SecurityReferenceIndex((period) => resolver.explicitOwnershipAsOf(period));
   for (const { filing, resolved } of entries) {
     const period = filing.periodOfReport;
     resolved.forEach((r, i) => {

@@ -764,7 +764,7 @@ function mergeCompanyTickers(
 /**
  * Unions every raw 13F bundle (path order) into one deterministic `Form13fBundleInput`:
  * filings by `accessionNumber` (later bundle wins), security mappings by
- * `(cusip|cusipHash, securityId, source, effectiveDate)`, split events by
+ * exact declaration, split events by
  * `(securityId, fromQuarter, toQuarter)` and price anchors preserving distinct same-day/same-price
  * observations within a bundle while deduplicating identical bundle copies. The valuation
  * pipeline compares this source with the reconciled Form 4 prices under period-specific IDs.
@@ -784,7 +784,7 @@ export function mergeForm13fBundles(
     const bundle = parseForm13fBundle(input.path, data);
     for (const filing of bundle.filings) filings.set(filing.accessionNumber, filing);
     for (const m of bundle.securityMappings ?? []) {
-      mappings.set(canonicalJson([m.cusip ?? null, m.cusipHash ?? null, m.securityId, m.source, m.effectiveDate, m.issuerCik ?? null]), m);
+      mappings.set(canonicalJson(m), m);
     }
     for (const e of bundle.splitEvents ?? []) splits.set(`${e.securityId}|${e.fromQuarter}|${e.toQuarter}`, e);
     const seenInBundle = new Map<string, number>();
