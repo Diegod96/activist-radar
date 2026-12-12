@@ -16,6 +16,8 @@ import type {
   ThesisCatalyst,
 } from '../shared/contracts.ts';
 import { fetchCampaignDetail, fetchCampaigns, type CampaignsResult } from './api/client.ts';
+import { DetailPanel } from './detail-panel.tsx';
+import { FilterSelect, PinnedSnapshot, ResultsMeta, SearchField } from './filters.tsx';
 import { Item4DiffView } from './diff-view.tsx';
 import {
   ACTION_STANCE_LABEL,
@@ -64,7 +66,7 @@ const EXHIBIT_WARNING_LABEL: Record<ExhibitWarningFilter, string> = {
   false: 'Clean exhibits',
 };
 
-/** Filter pills name each withheld reason, since the list filter matches one status at a time. */
+/** Filter options name each withheld reason, since the list filter matches one status at a time. */
 const THESIS_FILTER_LABEL: Record<CampaignExtractionStatus, string> = {
   citations_valid: 'Verified',
   pending_extraction: 'Pending review',
@@ -190,8 +192,7 @@ export function CampaignsWorkspace(): ReactElement {
         <section className="page-heading">
           <h1>13D Campaigns</h1>
           <p>
-            Activist stakes disclosed on Schedule 13D, followed amendment by amendment: what changed in the stated
-            purpose, who owns what, and which evidence is current.
+            Track activist stakes, changes in purpose and evidence across Schedule 13D amendments.
           </p>
         </section>
 
@@ -224,56 +225,45 @@ export function CampaignsWorkspace(): ReactElement {
           </div>
         )}
 
+        {envelope && <CampaignKpis summary={envelope.data.summary} />}
+
         <div className="toolbar" role="search">
-          <label className="search-field">
-            <span className="visually-hidden">Search campaigns</span>
-            <input
-              type="search"
-              placeholder="Search issuer, ticker, CIK or activist"
-              value={draft}
-              onChange={(event) => setDraft(event.target.value)}
-            />
-          </label>
-          <FilterGroup
+          <SearchField
+            label="Search campaigns"
+            placeholder="Issuer, ticker, CIK or activist"
+            value={draft}
+            onChange={setDraft}
+          />
+          <FilterSelect
             label="Evidence scope"
             options={UNCERTAINTY_OPTIONS}
             value={search.uncertainty}
             onChange={(value) => setSearch({ uncertainty: value })}
           />
-          <FilterGroup
+          <FilterSelect
             label="Exhibit warnings"
             options={EXHIBIT_WARNING_OPTIONS}
             value={search.exhibitWarning}
             onChange={(value) => setSearch({ exhibitWarning: value })}
           />
-          <FilterGroup
+          <FilterSelect
             label="Thesis"
             options={THESIS_OPTIONS}
             value={search.thesis}
             onChange={(value) => setSearch({ thesis: value })}
           />
-          {urlReleaseId && (
-            <div className="pinned" data-testid="pinned-release">
-              Viewing snapshot <span className="mono">{shortReleaseId(urlReleaseId)}</span>
-              <button type="button" className="link-button" onClick={refreshToLatest}>
-                Return to latest
-              </button>
-            </div>
-          )}
+          <PinnedSnapshot onReturn={refreshToLatest} />
         </div>
 
         {envelope ? (
           <>
-            <CampaignKpis summary={envelope.data.summary} />
-            <div className="results-meta">
-              <span>
-                {formatCount(rows.length)} {rows.length === 1 ? 'campaign' : 'campaigns'} shown
-              </span>
-              <span className="results-meta__snapshot">
-                Snapshot built {formatDateTime(envelope.builtAt)}
-                {campaigns.isFetching && <span className="updating"> · Updating…</span>}
-              </span>
-            </div>
+            <ResultsMeta
+              builtAt={envelope.builtAt}
+              updating={campaigns.isFetching}
+              onReset={hasFilters && rows.length > 0 ? resetFilters : undefined}
+            >
+              {formatCount(rows.length)} {rows.length === 1 ? 'campaign' : 'campaigns'} shown
+            </ResultsMeta>
             {rows.length > 0 ? (
               <CampaignTable
                 campaigns={rows}
@@ -320,7 +310,7 @@ export function CampaignsWorkspace(): ReactElement {
             </button>
           </div>
         ) : campaigns.isPending ? (
-          <div className="empty-card empty-card--loading" aria-busy="true">
+          <div className="empty-card empty-card--loading" role="status" aria-busy="true">
             Loading campaigns…
           </div>
         ) : null}
@@ -343,34 +333,6 @@ export function CampaignsWorkspace(): ReactElement {
 // ---------------------------------------------------------------------------
 // Shared bits
 // ---------------------------------------------------------------------------
-
-function FilterGroup<T extends string>({
-  label,
-  options,
-  value,
-  onChange,
-}: {
-  label: string;
-  options: { value: T | undefined; label: string }[];
-  value: T | undefined;
-  onChange: (value: T | undefined) => void;
-}) {
-  return (
-    <div className="filter-group" role="group" aria-label={label}>
-      {options.map((option) => (
-        <button
-          key={option.label}
-          type="button"
-          className="filter-pill"
-          aria-pressed={option.value === value}
-          onClick={() => onChange(option.value)}
-        >
-          {option.label}
-        </button>
-      ))}
-    </div>
-  );
-}
 
 function EdgarLink({ url, label = 'View on SEC EDGAR ↗' }: { url: string; label?: string }) {
   return (
@@ -505,12 +467,13 @@ function CampaignTable({
                 key={campaign.campaignKey}
                 data-testid="campaign-row"
                 tabIndex={0}
+                aria-haspopup="dialog"
                 aria-selected={selected}
                 className={selected ? 'is-selected' : undefined}
                 onClick={() => onSelect(campaign.campaignKey)}
                 onKeyDown={(event) => onKeyDown(event, campaign.campaignKey)}
               >
-                <td className="tabular nowrap">{formatFiledDate(campaign.latestFilingDate)}</td>
+                <td data-label="Latest filed" className="tabular nowrap">{formatFiledDate(campaign.latestFilingDate)}</td>
                 <td>
                   <div className="issuer">{campaign.issuerName}</div>
                   <div className="subtle mono">
@@ -522,8 +485,8 @@ function CampaignTable({
                     />
                   </div>
                 </td>
-                <td>{campaign.leadActivistName}</td>
-                <td>
+                <td data-label="Lead activist">{campaign.leadActivistName}</td>
+                <td data-label="Filings">
                   <div className="nowrap">
                     <span className="mono">{formatFormLabel(campaign.latestFormType, campaign.latestAmendmentNo)}</span>
                     <span className="subtle">
@@ -537,13 +500,13 @@ function CampaignTable({
                     </div>
                   )}
                 </td>
-                <td>
+                <td data-label="Evidence scope">
                   <div className="cell-badges">
                     <ScopeBadge state={campaign.uncertaintyState} />
                     {campaign.preXmlLegacyBase && <LegacyBadge />}
                   </div>
                 </td>
-                <td>
+                <td data-label="Exhibits">
                   <div className="tabular">{formatCount(campaign.exhibitCount)}</div>
                   {warnings.length > 0 && (
                     <div className="cell-badges">
@@ -553,7 +516,7 @@ function CampaignTable({
                     </div>
                   )}
                 </td>
-                <td data-testid="campaign-thesis-cell">
+                <td data-label="Thesis" data-testid="campaign-thesis-cell">
                   <ExtractionStatusBadge status={campaign.extractionStatus} />
                   {campaign.extractionStatus === 'citations_valid' && (
                     <div className="subtle nowrap catalyst-count">{catalystCountLabel(campaign.catalystCount)}</div>
@@ -642,16 +605,16 @@ function CampaignDetailPanel({
 
   let body: ReactElement;
   if (result?.kind === 'ok') {
-    body = <CampaignDetailBody detail={result.envelope.data} onClose={onClose} />;
+    body = <CampaignDetailBody detail={result.envelope.data} />;
   } else if (result?.kind === 'not_found') {
     body = (
-      <DetailMessage title="This campaign is not in the current snapshot" onClose={onClose}>
+      <DetailMessage title="This campaign is not in the current snapshot">
         <p>It may have been removed or regrouped in a newer snapshot. Choose another campaign from the list.</p>
       </DetailMessage>
     );
   } else if (result?.kind === 'evicted') {
     body = (
-      <DetailMessage title="Snapshot no longer available" onClose={onClose}>
+      <DetailMessage title="Snapshot no longer available">
         <p>The snapshot this campaign was read from has been replaced. Load the latest snapshot to continue.</p>
         <button type="button" className="button button--primary" disabled={isRefreshingLatest} onClick={onLoadLatest}>
           {isRefreshingLatest ? 'Loading latest…' : 'Load latest snapshot'}
@@ -660,13 +623,13 @@ function CampaignDetailPanel({
     );
   } else if (result?.kind === 'no_release') {
     body = (
-      <DetailMessage title="No snapshot published" onClose={onClose}>
+      <DetailMessage title="No snapshot published">
         <p>{result.message}</p>
       </DetailMessage>
     );
   } else if (detail.isError) {
     body = (
-      <DetailMessage title="This campaign could not be loaded" onClose={onClose}>
+      <DetailMessage title="This campaign could not be loaded">
         <p>{detail.error.message}</p>
         <button type="button" className="button" onClick={() => void detail.refetch()}>
           Try again
@@ -675,34 +638,39 @@ function CampaignDetailPanel({
     );
   } else {
     body = (
-      <div className="empty-card empty-card--loading" aria-busy="true">
+      <div className="empty-card empty-card--loading" role="status" aria-busy="true">
         Loading campaign…
       </div>
     );
   }
 
   return (
-    <section className="campaign-detail" aria-label="Campaign detail" data-testid="campaign-detail">
+    <DetailPanel
+      label="Campaign detail"
+      closeLabel="Close campaign detail"
+      testId="campaign-detail"
+      contentClassName="campaign-detail"
+      onClose={onClose}
+      wide
+    >
+      <PinnedSnapshot onReturn={onLoadLatest} />
       {body}
-    </section>
+    </DetailPanel>
   );
 }
 
-function DetailMessage({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+function DetailMessage({ title, children }: { title: string; children: ReactNode }) {
   return (
     <div className="campaign-detail__message" role="status">
       <div className="campaign-detail__message-head">
         <h2>{title}</h2>
-        <button type="button" className="icon-button" onClick={onClose} aria-label="Close campaign detail">
-          ×
-        </button>
       </div>
       {children}
     </div>
   );
 }
 
-function CampaignDetailBody({ detail, onClose }: { detail: CampaignDetail; onClose: () => void }) {
+function CampaignDetailBody({ detail }: { detail: CampaignDetail }) {
   const { campaign } = detail;
   const filings = sortFilings(detail.filings);
   const exhibitCount = filings.reduce((total, filing) => total + filing.exhibits.length, 0);
@@ -753,9 +721,6 @@ function CampaignDetailBody({ detail, onClose }: { detail: CampaignDetail; onClo
         </div>
         <div className="campaign-detail__actions">
           <EdgarLink url={campaign.latestEdgarUrl} label="View latest filing on SEC EDGAR ↗" />
-          <button type="button" className="icon-button" onClick={onClose} aria-label="Close campaign detail">
-            ×
-          </button>
         </div>
       </header>
 
@@ -1140,7 +1105,7 @@ function OwnershipTable({ filing }: { filing: CampaignFiling }) {
   }
   return (
     <div className="ownership">
-      <div className="table-frame">
+      <div className="table-frame" role="region" aria-label="Reporting persons" tabIndex={0}>
         <table className="evidence-table ownership-table" aria-label={`Reporting persons, ${formatFormLabel(filing.formType, filing.amendmentNo)}`}>
           <thead>
             <tr>
@@ -1207,7 +1172,7 @@ function ExhibitList({ filings }: { filings: CampaignFiling[] }) {
     );
   }
   return (
-    <div className="table-frame" data-testid="campaign-exhibits">
+    <div className="table-frame" role="region" aria-label="Campaign exhibits" tabIndex={0} data-testid="campaign-exhibits">
       <table className="evidence-table exhibit-table">
         <thead>
           <tr>

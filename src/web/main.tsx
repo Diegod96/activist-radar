@@ -1,7 +1,7 @@
-import { createHashHistory } from '@tanstack/react-router';
 import { StrictMode, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App, createAppQueryClient, createAppRouter } from './app.tsx';
+import { createDemoHistory } from './demo/history.ts';
 import './styles.css';
 
 const container = document.getElementById('root');
@@ -22,7 +22,7 @@ if (import.meta.env.VITE_DEMO_MODE === 'true') {
       const demoMode = await initDemoMode();
       render(
         <App
-          router={createAppRouter({ history: createHashHistory() })}
+          router={createAppRouter({ history: createDemoHistory() })}
           queryClient={createAppQueryClient()}
           demoMode={demoMode}
         />,

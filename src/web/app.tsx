@@ -8,12 +8,13 @@ import {
   RouterProvider,
   type RouterHistory,
 } from '@tanstack/react-router';
-import { createContext, useContext, useMemo, useState, type ReactElement } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { snapshotMetadata, type FilingCoverage, type SnapshotSourceMode } from '../shared/contracts.ts';
 import { fetchCurrentRelease, fetchRelease } from './api/client.ts';
 import type { DemoModeInfo } from './demo/bootstrap.ts';
-import { formatDateTime, formatFiledDate, shortReleaseId } from './format.ts';
-import { PinnedReleaseContext, validateWorkspaceSearch, type WorkspaceSearch } from './state.ts';
+import { Icon, RadarMark } from './icons.tsx';
+import { formatDateTime, formatFiledDate } from './format.ts';
+import { PinnedReleaseContext, SnapshotSourceContext, validateWorkspaceSearch, type WorkspaceSearch } from './state.ts';
 import { CampaignsWorkspace } from './campaigns.tsx';
 import { ClustersWorkspace } from './clusters.tsx';
 import { OverlapView } from './overlap.tsx';
@@ -23,12 +24,12 @@ import { Workspace } from './workspace.tsx';
 // Layout
 // ---------------------------------------------------------------------------
 
-const NAV: { to: '/' | '/campaigns' | '/clusters' | '/overlap'; label: string }[] = [
-  { to: '/', label: 'Overview' },
-  { to: '/campaigns', label: '13D Campaigns' },
-  { to: '/clusters', label: 'Form 4 Clusters' },
-  { to: '/overlap', label: '13F Overlap' },
-];
+const NAV = [
+  { to: '/', label: 'Overview', short: 'Overview', icon: 'overview' },
+  { to: '/campaigns', label: '13D Campaigns', short: '13D', icon: 'campaign' },
+  { to: '/clusters', label: 'Form 4 Clusters', short: 'Form 4', icon: 'cluster' },
+  { to: '/overlap', label: '13F Overlap', short: '13F', icon: 'overlap' },
+] as const;
 
 const SOURCE_LABELS: Record<SnapshotSourceMode, string> = {
   sample_fixtures: 'Sample data',
@@ -42,7 +43,7 @@ const FILING_LABELS: [keyof FilingCoverage, string][] = [
   ['form13f', '13F'],
 ];
 
-function SnapshotStatusPill({ releaseId }: { releaseId: string | undefined }): ReactElement {
+function useSnapshotStatus(releaseId: string | undefined) {
   const current = useQuery({
     queryKey: ['release', 'current'],
     queryFn: ({ signal }) => fetchCurrentRelease(signal),
@@ -64,40 +65,77 @@ function SnapshotStatusPill({ releaseId }: { releaseId: string | undefined }): R
     if (showPinned && pinned.data === null) label = 'Snapshot details unavailable';
     else if (showPinned ? pinned.isError : current.isError) label = 'Snapshot status unavailable';
     else if (!showPinned && current.data?.kind === 'no_release') label = 'No snapshot published';
-    return <div className="snapshot-pill" role="status" data-testid="snapshot-pill">{label}</div>;
+    return { label };
   }
-
   const { sourceMode, filingCoverage } = snapshotMetadata(release.manifest);
+  return { label: SOURCE_LABELS[sourceMode], sourceMode, filingCoverage, release };
+}
+
+function Disclosure({ summary, children }: { summary: ReactNode; children: ReactNode }) {
+  const ref = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    // Blur can precede link activation or leave focus on the body during text selection.
+    const dismissOutside = (event: UIEvent) => {
+      const details = ref.current;
+      // Pointer dismissal depends on where the press began, even when a drag ends outside.
+      // Keep click-only activation for keyboards and assistive technology.
+      if (event.type === 'click' && event.detail > 0) return;
+      if (event.type === 'focusin' && event.target === document.body) return;
+      if (details?.open && event.target instanceof Node && !details.contains(event.target)) details.open = false;
+    };
+    const dismissOnEscape = (event: KeyboardEvent) => {
+      const details = ref.current;
+      if (event.key !== 'Escape' || !details?.open || event.defaultPrevented) return;
+      details.open = false;
+      details.querySelector('summary')?.focus();
+    };
+    document.addEventListener('pointerdown', dismissOutside, true);
+    document.addEventListener('click', dismissOutside, true);
+    document.addEventListener('focusin', dismissOutside, true);
+    document.addEventListener('keydown', dismissOnEscape);
+    return () => {
+      document.removeEventListener('pointerdown', dismissOutside, true);
+      document.removeEventListener('click', dismissOutside, true);
+      document.removeEventListener('focusin', dismissOutside, true);
+      document.removeEventListener('keydown', dismissOnEscape);
+    };
+  }, []);
+
+  return (
+    <details
+      ref={ref}
+      className="disclosure"
+      onClick={(event) => {
+        if (event.target instanceof Element && event.target.closest('a[href]')) event.currentTarget.open = false;
+      }}
+    >
+      <summary>{summary}<Icon name="down" size={15} /></summary>
+      <div className="disclosure__panel">{children}</div>
+    </details>
+  );
+}
+
+function SnapshotStatusPill({ status }: { status: ReturnType<typeof useSnapshotStatus> }) {
+  const { label, release, sourceMode, filingCoverage } = status;
   const dates = FILING_LABELS.flatMap(([pillar, label]) => {
     const range = filingCoverage?.[pillar];
     return range ? [{ label, ...range }] : [];
   });
   return (
-    <div
-      className={`snapshot-pill snapshot-pill--${sourceMode}`}
-      role="status"
-      data-testid="snapshot-pill"
-      title={`Release ${release.releaseId}`}
-    >
-      <div className="snapshot-pill__meta">
-        <strong>{SOURCE_LABELS[sourceMode]}</strong>
-        <span className="tabular">
-          Built <time dateTime={release.builtAt}>{formatDateTime(release.builtAt)}</time> · {shortReleaseId(release.releaseId)}
-        </span>
-      </div>
-      {sourceMode === 'sample_fixtures' && <span>Includes simulated filings and thesis summaries</span>}
-      <div className="snapshot-pill__coverage">
-        {dates.length > 0 ? (
-          <>
-            <span>Latest filings</span>
-            {dates.map(({ label, earliest, latest }) => (
-              <span key={label} title={`${label} filing dates: ${formatFiledDate(earliest)} to ${formatFiledDate(latest)}`}>
-                {label} <time dateTime={latest}>{formatFiledDate(latest)}</time>
-              </span>
-            ))}
-          </>
-        ) : filingCoverage ? 'No filing dates in this snapshot' : 'Filing dates unavailable'}
-      </div>
+    <div className={`snapshot-pill snapshot-pill--${sourceMode ?? 'unknown'}`} role="status" data-testid="snapshot-pill">
+      {release ? (
+        <Disclosure summary={<strong>{label}</strong>}>
+          {sourceMode === 'sample_fixtures' && <p>Includes simulated filings and thesis summaries</p>}
+          <p>Built <time dateTime={release.builtAt}>{formatDateTime(release.builtAt)}</time></p>
+          <p className="mono">{release.releaseId}</p>
+          <strong>Latest filings</strong>
+          {dates.length > 0 ? dates.map(({ label, earliest, latest }) => (
+            <div key={label} className="coverage-date" title={`First filing ${formatFiledDate(earliest)}`}>
+              {label} <time dateTime={latest}>{formatFiledDate(latest)}</time>
+            </div>
+          )) : <p>{filingCoverage ? 'No filing dates in this snapshot' : 'Filing dates unavailable'}</p>}
+        </Disclosure>
+      ) : label}
     </div>
   );
 }
@@ -111,53 +149,54 @@ function DemoBanner({ demoMode }: { demoMode: DemoModeInfo }): ReactElement {
   const { overlap, campaign, cluster } = demoMode.tour;
   return (
     <section className="demo-banner" aria-label="Interactive demo tour" data-testid="demo-banner">
-      <p className="demo-banner__meta">
-        <span className="demo-banner__pill">Interactive Demo</span>
-        <span>
-          Read-only demo ·{' '}
-          <a href={LOCAL_DEV_URL} target="_blank" rel="noopener noreferrer">
-            Run locally for live EDGAR ingest
-          </a>
-        </span>
-      </p>
-      {/* Only the target search fields: stale filters from other views can't hide the drawer. */}
-      {(overlap || campaign || cluster) && (
-        <div className="demo-banner__chips" role="group" aria-label="Guided demo tour">
-          {overlap && (
-            <Link
-              to="/overlap"
-              search={{ quarter: overlap.quarter, edge: overlap.edgeId }}
-              className="demo-banner__chip"
-              title={overlap.label}
-              data-testid="tour-chip-overlap"
-            >
-              Explore 13F Overlap Graph
-            </Link>
-          )}
-          {campaign && (
-            <Link
-              to="/campaigns"
-              search={{ campaign: campaign.campaignKey }}
-              className="demo-banner__chip"
-              title={campaign.label}
-              data-testid="tour-chip-campaign"
-            >
-              Inspect 13D Thesis Diff
-            </Link>
-          )}
-          {cluster && (
-            <Link
-              to="/clusters"
-              search={{ window: cluster.window, cluster: cluster.clusterId }}
-              className="demo-banner__chip"
-              title={cluster.label}
-              data-testid="tour-chip-cluster"
-            >
-              Audit Form 4 Cluster
-            </Link>
-          )}
-        </div>
-      )}
+      <div className="demo-banner__meta">
+        <strong>Read-only demo</strong>
+        {demoMode.sourceMode === 'sample_fixtures' && <small>Simulated filings</small>}
+        <span>{demoMode.sourceMode === 'sample_fixtures' ? 'Includes simulated filings and thesis summaries' : 'Interactive Demo'}</span>
+      </div>
+      <Disclosure summary={<><Icon name="tour" size={16} /> Guided tour</>}>
+        {/* Only the target search fields: stale filters from other views can't hide the drawer. */}
+        {(overlap || campaign || cluster) && (
+          <div className="demo-banner__chips" role="group" aria-label="Guided demo tour">
+            {overlap && (
+              <Link
+                to="/overlap"
+                search={{ quarter: overlap.quarter, edge: overlap.edgeId }}
+                className="demo-banner__chip"
+                title={overlap.label}
+                data-testid="tour-chip-overlap"
+              >
+                Explore 13F Overlap Graph
+              </Link>
+            )}
+            {campaign && (
+              <Link
+                to="/campaigns"
+                search={{ campaign: campaign.campaignKey }}
+                className="demo-banner__chip"
+                title={campaign.label}
+                data-testid="tour-chip-campaign"
+              >
+                Inspect 13D Thesis Diff
+              </Link>
+            )}
+            {cluster && (
+              <Link
+                to="/clusters"
+                search={{ window: cluster.window, cluster: cluster.clusterId }}
+                className="demo-banner__chip"
+                title={cluster.label}
+                data-testid="tour-chip-cluster"
+              >
+                Audit Form 4 Cluster
+              </Link>
+            )}
+          </div>
+        )}
+        <a className="local-link" href={LOCAL_DEV_URL} target="_blank" rel="noopener noreferrer">
+          Run locally for live EDGAR ingest
+        </a>
+      </Disclosure>
     </section>
   );
 }
@@ -166,36 +205,47 @@ function Layout(): ReactElement {
   const demoMode = useContext(DemoModeContext);
   const { releaseId } = rootRoute.useSearch();
   const [capturedReleaseId, setCapturedReleaseId] = useState<string | null>(null);
-  const pinned = useMemo(() => ({ capturedReleaseId, setCapturedReleaseId }), [capturedReleaseId]);
+  const status = useSnapshotStatus(releaseId ?? capturedReleaseId ?? undefined);
+  const pinned = useMemo(() => ({
+    capturedReleaseId, setCapturedReleaseId, filingCoverage: status.filingCoverage ?? null,
+  }), [capturedReleaseId, status.filingCoverage]);
   return (
     <PinnedReleaseContext.Provider value={pinned}>
-      <div className="shell">
+      <SnapshotSourceContext.Provider value={status.label}>
+        <a className="skip-link" href="#main" onClick={(event) => {
+          // Fragment navigation would replace the demo's hash route.
+          event.preventDefault();
+          document.getElementById('main')?.focus();
+        }}>Skip to results</a>
         <header className="masthead">
-          <div className="masthead__brand">
-            <span className="brand">ActivistRadar</span>
-            <span className="disclaimer">Educational filing analytics — not investment advice</span>
+          <div className="masthead__inner">
+            <span className="brand"><RadarMark />ActivistRadar</span>
+            <nav className="tabs" aria-label="Workspace sections">
+              {NAV.map((item) => (
+                <Link
+                  key={item.to}
+                  to={item.to}
+                  search={(prev: WorkspaceSearch) => ({ q: prev.q, status: prev.status, releaseId: prev.releaseId })}
+                  aria-label={item.label}
+                  className="tabs__link"
+                  activeProps={{ className: 'tabs__link tabs__link--active', 'aria-current': 'page' }}
+                  activeOptions={{ exact: true, includeSearch: false }}
+                >
+                  <Icon name={item.icon} />
+                  <span className="tabs__full">{item.label}</span>
+                  <span className="tabs__short" aria-hidden="true">{item.short}</span>
+                </Link>
+              ))}
+            </nav>
+            <SnapshotStatusPill status={status} />
           </div>
-          <SnapshotStatusPill releaseId={releaseId ?? capturedReleaseId ?? undefined} />
         </header>
         {demoMode && <DemoBanner demoMode={demoMode} />}
-        <nav className="tabs" aria-label="Workspace sections">
-          {NAV.map((item) => (
-            <Link
-              key={item.to}
-              to={item.to}
-              search={(prev: WorkspaceSearch) => ({ q: prev.q, status: prev.status, releaseId: prev.releaseId })}
-              className="tabs__link"
-              activeProps={{ className: 'tabs__link tabs__link--active', 'aria-current': 'page' }}
-              activeOptions={{ exact: true, includeSearch: false }}
-            >
-              {item.label}
-            </Link>
-          ))}
-        </nav>
-        <main className="main">
+        <main id="main" className="main" tabIndex={-1}>
           <Outlet />
         </main>
-      </div>
+        <footer className="disclaimer">Educational filing analytics only. This is not investment advice.</footer>
+      </SnapshotSourceContext.Provider>
     </PinnedReleaseContext.Provider>
   );
 }

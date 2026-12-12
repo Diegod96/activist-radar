@@ -432,13 +432,13 @@ describe('/campaigns list', () => {
     const { router } = renderCampaigns();
     expect(await screen.findAllByTestId('campaign-row')).toHaveLength(2);
 
-    fireEvent.click(within(screen.getByRole('group', { name: 'Evidence scope' })).getByRole('button', { name: 'Incremental only' }));
+    fireEvent.change(screen.getByRole('combobox', { name: 'Evidence scope' }), { target: { value: 'uncertain_amendment_target' } });
     await waitFor(() => expect(screen.getAllByTestId('campaign-row')).toHaveLength(1));
     expect(screen.getByTestId('campaign-row').textContent).toContain('Globex Holdings');
     expect(api.listCalls().at(-1)!.searchParams.get('uncertaintyState')).toBe('uncertain_amendment_target');
     expect(api.listCalls().at(-1)!.searchParams.get('releaseId')).toBe('rel-a');
 
-    fireEvent.click(within(screen.getByRole('group', { name: 'Exhibit warnings' })).getByRole('button', { name: 'Clean exhibits' }));
+    fireEvent.change(screen.getByRole('combobox', { name: 'Exhibit warnings' }), { target: { value: 'false' } });
     const empty = await screen.findByTestId('empty-no-matches');
     expect(api.listCalls().at(-1)!.searchParams.get('hasExhibitWarning')).toBe('false');
     expect(empty.textContent).toContain('No campaigns match these filters');
@@ -959,7 +959,7 @@ describe('/campaigns extracted thesis', () => {
     const { router } = renderCampaigns();
     expect(await screen.findAllByTestId('campaign-row')).toHaveLength(2);
 
-    fireEvent.click(within(screen.getByRole('group', { name: 'Thesis' })).getByRole('button', { name: 'Verified' }));
+    fireEvent.change(screen.getByRole('combobox', { name: 'Thesis' }), { target: { value: 'citations_valid' } });
     const empty = await screen.findByTestId('empty-no-matches');
     expect(api.listCalls().at(-1)!.searchParams.get('extractionStatus')).toBe('citations_valid');
     expect(router.state.location.search).toMatchObject({ thesis: 'citations_valid' });

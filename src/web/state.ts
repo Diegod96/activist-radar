@@ -7,6 +7,7 @@ import {
   type CampaignExtractionStatus,
   type CampaignUncertaintyState,
   type ClusterWindow,
+  type FilingCoverage,
   type Pillar,
 } from '../shared/contracts.ts';
 
@@ -128,6 +129,7 @@ export function validateWorkspaceSearch(raw: Record<string, unknown>): Workspace
 // ---------------------------------------------------------------------------
 
 export interface PinnedRelease {
+  filingCoverage: FilingCoverage | null;
   capturedReleaseId: string | null;
   setCapturedReleaseId: (releaseId: string | null) => void;
 }
@@ -149,3 +151,6 @@ export function usePinnedRelease(): PinnedRelease {
   if (!value) throw new Error('usePinnedRelease must be used inside the workspace layout');
   return value;
 }
+
+/** Source for the release that actually supplied the visible rows. */
+export const SnapshotSourceContext = createContext('Checking snapshot…');

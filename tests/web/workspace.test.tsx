@@ -146,6 +146,11 @@ describe('analyst workspace edge states', () => {
     expect(status.querySelector('time[datetime="2026-11-30"]')).not.toBeNull();
     expect(status.querySelector(`time[datetime="${BUILT_AT}"]`)).not.toBeNull();
     expect(within(status).queryByText('SEC EDGAR snapshot')).toBeNull();
+    const summary = await screen.findByRole('region', { name: 'Snapshot summary' });
+    const latest = summary.querySelector('time[datetime="2026-11-30"]');
+    expect(latest).not.toBeNull();
+    expect(latest?.closest('details')).toBeNull();
+    expect(summary.querySelectorAll('time')).toHaveLength(1);
   });
 
   it('clears sample rows and their drawer while Return to latest waits for EDGAR data', async () => {
@@ -162,7 +167,8 @@ describe('analyst workspace edge states', () => {
     expect((await screen.findByTestId('evidence-row')).textContent).toContain('Acme Corp');
     expect((await screen.findByTestId('evidence-drawer')).textContent).toContain('Acme Corp');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Return to latest' }));
+    const dialog = screen.getByRole('dialog', { name: 'Filing detail' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Return to latest' }));
     await screen.findByText('Loading filings…');
     expect(api.overviewCalls().at(-1)!.searchParams.get('releaseId')).toBeNull();
     expect(screen.queryByTestId('evidence-row')).toBeNull();
@@ -173,6 +179,23 @@ describe('analyst workspace edge states', () => {
     await within(status).findByText('SEC EDGAR snapshot');
     expect((await screen.findByTestId('evidence-row')).textContent).toContain('Globex Holdings');
     expect(screen.queryByText('Acme Corp')).toBeNull();
+  });
+
+  it('updates a pinned filing in the open detail and keeps the selection and filters', async () => {
+    const updated = { ...ACME, headline: 'Latest filing evidence' };
+    stubApi({
+      overview: (url) => url.searchParams.has('releaseId') ? json(overview('old', [ACME])) : json(overview('new', [updated])),
+      current: () => json({ releaseId: 'new', builtAt: BUILT_AT, manifest: manifest('new') }),
+      retained: () => json({ releaseId: 'old', builtAt: BUILT_AT, manifest: manifest('old') }),
+    });
+    const { router } = renderWorkspace(`/?releaseId=old&selected=${ACME.id}&status=verified&q=Acme`);
+    const dialog = await screen.findByRole('dialog', { name: 'Filing detail' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Return to latest' }));
+    await screen.findByText(updated.headline, { selector: 'dialog p' });
+    const refreshed = screen.getByRole('dialog', { name: 'Filing detail' });
+    expect(refreshed.textContent).not.toContain(ACME.headline);
+    expect(within(refreshed).queryByRole('button', { name: 'Return to latest' })).toBeNull();
+    expect(router.state.location.search).toEqual({ selected: ACME.id, status: 'verified', q: 'Acme' });
   });
 
   it('shows onboarding when no release has been published (503)', async () => {
@@ -242,6 +265,27 @@ describe('analyst workspace edge states', () => {
     expect(within(drawer).getByRole('link', { name: 'View on SEC EDGAR ↗' }).getAttribute('href')).toBe(GLOBEX.edgarUrl);
 
     expect(document.body.textContent).not.toContain('0*');
+  });
+
+  it('closes filing detail with Escape while keeping filters, selection context, and row focus', async () => {
+    stubApi({
+      overview: () => json(overview('rel-a', [ACME, GLOBEX])),
+      current: () => json({ releaseId: 'rel-a', builtAt: BUILT_AT, manifest: manifest('rel-a') }),
+    });
+    const { router } = renderWorkspace('/?q=acme');
+    const row = (await screen.findAllByTestId('evidence-row')).find((item) => item.textContent?.includes('Acme Corp'))!;
+    row.focus();
+    fireEvent.keyDown(row, { key: 'Enter' });
+
+    const drawer = await screen.findByTestId('evidence-drawer');
+    expect(document.activeElement).toBe(within(drawer).getByRole('button', { name: 'Close filing detail' }));
+    expect(router.state.location.search).toMatchObject({ q: 'acme', selected: ACME.id });
+    fireEvent.keyDown(drawer, { key: 'Escape' });
+
+    await waitFor(() => expect(screen.queryByTestId('evidence-drawer')).toBeNull());
+    expect(router.state.location.search).toMatchObject({ q: 'acme' });
+    expect(router.state.location.search.selected).toBeUndefined();
+    expect(document.activeElement).toBe(row);
   });
 
   it('shows a refresh banner on 409 that keeps search and selection, then loads the latest snapshot', async () => {
