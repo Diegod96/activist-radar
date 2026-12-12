@@ -19,6 +19,7 @@ import {
   type Form13fFilingRawInput,
   type Form13fForm4PriceAnchorInput,
   type Form13fReferencePriceSource,
+  type Form13fSplitEventInput,
   type Form13fUnitStatus,
 } from '../../shared/contracts.ts';
 import type { CompanyTickerEntry } from './bulk-tsv-parser.ts';
@@ -26,6 +27,10 @@ import type { IssuerEvidenceInputs } from './issuer-evidence.ts';
 import { scope13fFilings } from './coverage-chain.ts';
 import { holdingPositionKey, type EvaluatedHoldingRow, type EvaluatedManagerQuarter } from './portfolio.ts';
 import { periodToQuarterLabel, SecurityResolver, type ResolvedSecurity } from './security-resolver.ts';
+import { harvestForm4PriceAnchors, type Form4PriceTrade } from './form4-price-anchors.ts';
+import { PriceAnchorObservations, SecurityReferenceIndex } from './reference-inputs.ts';
+
+export { daysBetween, PRIMARY_MAX_DAYS } from './pricing-window.ts';
 
 // ---------------------------------------------------------------------------
 // Quantiles
@@ -98,7 +103,6 @@ export interface ReferencePrice {
 export type ReferencePriceMap = Map<string, ReferencePrice>;
 
 export const PRIMARY_MIN_TRADES = 3;
-export const PRIMARY_MAX_DAYS = 30;
 export const PRIMARY_MAX_DISPERSION = 0.35;
 export const PEER_MIN_FILINGS = 5;
 export const PEER_MAX_DISPERSION = 0.15;
@@ -107,10 +111,6 @@ export function referencePriceKey(securityId: string, quarterLabel: string): str
   return `${securityId}|${quarterLabel}`;
 }
 
-/** Whole days between two ISO dates (signed, `b - a`). */
-export function daysBetween(a: string, b: string): number {
-  return Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86_400_000);
-}
 
 function consensusPrice(
   securityId: string,
@@ -136,14 +136,10 @@ function consensusPrice(
 export function computePrimaryReferencePrices(
   anchors: ReadonlyArray<Form13fForm4PriceAnchorInput>,
   targets: ReadonlyArray<{ securityId: string; periodOfReport: string }>,
+  references?: SecurityReferenceIndex,
+  nativeAnchors: ReadonlyArray<Form13fForm4PriceAnchorInput> = [],
 ): ReferencePriceMap {
-  const bySecurity = new Map<string, Form13fForm4PriceAnchorInput[]>();
-  for (const anchor of anchors) {
-    if ((anchor.transCode !== 'P' && anchor.transCode !== 'S') || !(anchor.pricePerShare > 0)) continue;
-    const list = bySecurity.get(anchor.securityId) ?? [];
-    list.push(anchor);
-    bySecurity.set(anchor.securityId, list);
-  }
+  const bySecurity = new PriceAnchorObservations(anchors, nativeAnchors);
   const prices: ReferencePriceMap = new Map();
   const sortedTargets = [...targets].sort((a, b) =>
     a.securityId !== b.securityId ? (a.securityId < b.securityId ? -1 : 1) : a.periodOfReport < b.periodOfReport ? -1 : 1,
@@ -152,9 +148,7 @@ export function computePrimaryReferencePrices(
     const quarterLabel = periodToQuarterLabel(periodOfReport);
     const key = referencePriceKey(securityId, quarterLabel);
     if (prices.has(key)) continue;
-    const observations = (bySecurity.get(securityId) ?? [])
-      .filter((a) => Math.abs(daysBetween(a.transDate, periodOfReport)) <= PRIMARY_MAX_DAYS)
-      .map((a) => a.pricePerShare);
+    const observations = bySecurity.pricesFor(securityId, periodOfReport, references);
     const price = consensusPrice(securityId, quarterLabel, observations, 'form4_primary', PRIMARY_MIN_TRADES, PRIMARY_MAX_DISPERSION);
     if (price) prices.set(key, price);
   }
@@ -308,10 +302,12 @@ export interface Form13fBundleEvaluation {
   managerQuarters: EvaluatedManagerQuarter[];
   excludedPre2023: { count: number; accessions: string[] };
   referencePrices: ReferencePrice[];
+  splitEvents: Form13fSplitEventInput[];
 }
 
 export interface Evaluate13fBundleOptions extends IssuerEvidenceInputs {
   companyTickers?: ReadonlyArray<CompanyTickerEntry>;
+  form4PriceTrades?: ReadonlyArray<Form4PriceTrade>;
 }
 
 function normalizedMicros(value: number, multiplier: number): bigint {
@@ -341,10 +337,19 @@ export function evaluate13fBundle(
   });
 
   const targets = new Map<string, { securityId: string; periodOfReport: string }>();
+  const references = new SecurityReferenceIndex();
   for (const { filing, resolved } of entries) {
-    for (const r of resolved) targets.set(`${r.securityId}|${filing.periodOfReport}`, { securityId: r.securityId, periodOfReport: filing.periodOfReport });
+    const period = filing.periodOfReport;
+    resolved.forEach((r, i) => {
+      targets.set(`${r.securityId}|${period}`, { securityId: r.securityId, periodOfReport: period });
+      const holding = filing.holdings[i]!;
+      if (contributingAccessions.has(filing.accessionNumber) && holding.putCall === null && holding.sshPrnamtType === 'SH') {
+        references.add(period, r);
+      }
+    });
   }
-  const primary = computePrimaryReferencePrices(parsed.form4PriceAnchors ?? [], [...targets.values()]);
+  const nativeAnchors = harvestForm4PriceAnchors(contributing, options.form4PriceTrades ?? [], resolver, parsed.securityMappings);
+  const primary = computePrimaryReferencePrices(parsed.form4PriceAnchors ?? [], [...targets.values()], references, nativeAnchors);
 
   // Audit every filing, but use only contributing rows for peer observations.
   const pass1 = entries.map((e) => evaluateUnitScaleGate(e.filing, e.resolved, primary, e.denominatorStatus));
@@ -435,5 +440,6 @@ export function evaluate13fBundle(
     managerQuarters,
     excludedPre2023: { count: excluded.length, accessions: excluded.map((f) => f.accessionNumber).sort() },
     referencePrices: [...merged.keys()].sort().map((key) => merged.get(key)!),
+    splitEvents: references.splitEvents(parsed.splitEvents ?? []),
   };
 }

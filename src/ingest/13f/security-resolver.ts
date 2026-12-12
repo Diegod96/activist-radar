@@ -34,6 +34,8 @@ export interface ResolvedSecurity {
   issuerName: string;
   securityType: Form13fSecurityType;
   source: Form13fSecurityMappingSource;
+  /** A FIGI that can refer to this same position in a dated input. */
+  referenceFigi?: string;
 }
 
 /** Upper-case alphanumerics only, trimmed. */
@@ -112,6 +114,20 @@ function hasConflictingIssuers(candidates: Form13fSecurityMappingInput[], effect
 
 function normalizedFigi(holding: Form13fHoldingRawInput): string | null {
   return holding.figi?.trim().toUpperCase() || null;
+}
+
+function withFigiReference(
+  security: ResolvedSecurity,
+  identity: { figi: string | null; ambiguous: boolean },
+  explicitFigi?: string | null,
+): ResolvedSecurity {
+  const declared = explicitFigi?.trim().toUpperCase() || null;
+  const figi = identity.figi ?? declared;
+  if (!identity.ambiguous && figi !== null &&
+      (declared === null || declared === figi) && security.securityId !== `figi:${figi}`) {
+    security.referenceFigi = `figi:${figi}`;
+  }
+  return security;
 }
 
 function recordFirstSeen(observations: Map<string, string>, value: string, date: string) {
@@ -266,18 +282,18 @@ export class SecurityResolver {
         const latest = latestEffective(allCandidates);
         if (latest && hasConflictingIssuers(allCandidates, latest.effectiveDate)) break;
         if (latestXml && (mapping === null || (latest === latestXml && latestXml.issuerCik !== mapping.issuerCik))) {
-          return this.fromMapping(latestXml, periodOfReport, true);
+          return withFigiReference(this.fromMapping(latestXml, periodOfReport, true), identity);
         }
       }
       if (mapping) {
         if (hasConflictingIssuers(candidates, mapping.effectiveDate)) break;
-        return this.fromMapping(mapping, periodOfReport);
+        return withFigiReference(this.fromMapping(mapping, periodOfReport), identity, mapping.figi);
       }
       if (tier === 'company_tickers' && canInfer && securityType === 'common_stock') {
         const names = this.identities.namesAsOf(observedHash, holding.nameOfIssuer, periodOfReport);
         const listing = this.evidence.byExactNames(names, periodOfReport);
         if (listing) {
-          return this.fromMapping({
+          return withFigiReference(this.fromMapping({
             cusipHash: observedHash,
             securityId: observedId,
             issuerCik: listing.cik,
@@ -285,11 +301,11 @@ export class SecurityResolver {
             securityType,
             source: tier,
             effectiveDate: listing.observedOn!,
-          }, periodOfReport, true);
+          }, periodOfReport, true), identity);
         }
       }
       if (tier === 'infotable_figi' && identity.figi && !identity.ambiguous && identity.securityId) {
-        return {
+        return withFigiReference({
           securityId: identity.securityId,
           mapped: true,
           issuerCik: null,
@@ -297,7 +313,7 @@ export class SecurityResolver {
           issuerName: holding.nameOfIssuer,
           securityType: holding.securityType ?? 'other',
           source: 'infotable_figi',
-        };
+        }, identity);
       }
     }
     return {

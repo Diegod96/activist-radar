@@ -18,12 +18,12 @@ export interface Form13fPipelineResult {
   cohort: Computed13fCohort;
 }
 
-/** Runs `evaluate13fBundle` then `compute13fCohortAnalytics` over the bundle's split events. */
+/** Runs valuations and applies split events using the same period-specific security identities. */
 export function run13fPipeline(
   bundle: Form13fBundleInput | z.input<typeof Form13fBundleInputSchema>,
   options: Evaluate13fBundleOptions = {},
 ): Form13fPipelineResult {
   const evaluated = evaluate13fBundle(bundle, options);
-  const cohort = compute13fCohortAnalytics(evaluated.managerQuarters, bundle.splitEvents ?? []);
+  const cohort = compute13fCohortAnalytics(evaluated.managerQuarters, evaluated.splitEvents);
   return { evaluated, cohort };
 }

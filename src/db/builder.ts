@@ -52,9 +52,9 @@ import { reconstructCampaignAndCacheKey, type ReconstructCampaignInput } from '.
 import { CLUSTER_WINDOWS, buildForm4Clusters, type Form4ClusterBuild } from '../ingest/form4/clusters.ts';
 import { tryParsePinnedAiProfile } from '../shared/ai-profile.ts';
 import { parseForm13fBundle } from '../ingest/13f/bundle-codec.ts';
-import { managerQuarterKey, run13fPipeline, scope13fFilings, SecurityResolver, type Computed13fCohort, type Evaluate13fBundleOptions } from '../ingest/13f/index.ts';
+import { managerQuarterKey, run13fPipeline, type Computed13fCohort, type Evaluate13fBundleOptions } from '../ingest/13f/index.ts';
 import { parseCompanyTickersJson, type CompanyTickerEntry } from '../ingest/13f/bulk-tsv-parser.ts';
-import { form4PriceTrades, harvestForm4PriceAnchors, type Form4PriceTrade } from '../ingest/13f/form4-price-anchors.ts';
+import { form4PriceTrades } from '../ingest/13f/form4-price-anchors.ts';
 import { acquireBuildLock, acquireInputCommitLock, BuildLockHeldError } from './lock.ts';
 import { assertNoSampleInputs, assertNotSampleForm4Filing, filingDateRange, SAMPLE_INPUTS_DIR } from './snapshot-provenance.ts';
 
@@ -213,6 +213,7 @@ function deriveFilingAnalytics(selection: InputSelection, sourceMode: SnapshotSo
   const mappingInputs: Evaluate13fBundleOptions = {
     companyTickers: mergeCompanyTickers(selection.inputs, selection.contents),
     form4Issuers: form4Filings,
+    form4PriceTrades: form4PriceTrades(form4Filings),
     issuerCusips: campaignInputs.flatMap((campaign) => campaign.filings.flatMap((filing) =>
       filing.issuerCusipHash === undefined ? [] : [{
         cusipHash: filing.issuerCusipHash,
@@ -222,7 +223,7 @@ function deriveFilingAnalytics(selection: InputSelection, sourceMode: SnapshotSo
       }],
     )),
   };
-  const form13fInput = mergeForm13fBundles(selection.inputs, selection.contents, form4PriceTrades(form4Filings), mappingInputs);
+  const form13fInput = mergeForm13fBundles(selection.inputs, selection.contents);
   const form13f = run13fPipeline(form13fInput, mappingInputs).cohort;
   return { campaigns, form4, form13f, form4Filings, form13fInput };
 }
@@ -765,14 +766,12 @@ function mergeCompanyTickers(
  * filings by `accessionNumber` (later bundle wins), security mappings by
  * `(cusip|cusipHash, securityId, source, effectiveDate)`, split events by
  * `(securityId, fromQuarter, toQuarter)` and price anchors preserving distinct same-day/same-price
- * observations within a bundle while deduplicating identical bundle copies. Reconciled `P`/`S`
- * prices from this release's Form 4 filings are added when they match one instrument as of the period.
+ * observations within a bundle while deduplicating identical bundle copies. The valuation
+ * pipeline compares this source with the reconciled Form 4 prices under period-specific IDs.
  */
 export function mergeForm13fBundles(
   inputs: ReadonlyArray<ManifestInput>,
   contents: ReadonlyMap<string, Buffer>,
-  priceTrades: ReadonlyArray<Form4PriceTrade> = [],
-  mappingInputs: Evaluate13fBundleOptions = {},
 ): Form13fBundleInput {
   const filings = new Map<string, Form13fFilingRawInput>();
   const mappings = new Map<string, Form13fSecurityMappingInput>();
@@ -794,17 +793,6 @@ export function mergeForm13fBundles(
       const count = seenInBundle.get(base) ?? 0;
       seenInBundle.set(base, count + 1);
       anchors.set(`${base}#${count}`, a);
-    }
-  }
-
-  if (filings.size > 0 && priceTrades.length > 0) {
-    const explicitMappings = [...mappings.values()];
-    const { contributing: holdingsFilings } = scope13fFilings([...filings.values()]);
-    const resolver = new SecurityResolver(explicitMappings, mappingInputs.companyTickers, mappingInputs, holdingsFilings);
-    for (const { tradeId, anchor } of harvestForm4PriceAnchors(holdingsFilings, priceTrades, resolver, explicitMappings)) {
-      const key = anchorKey(anchor);
-      // A bundle anchor with identical content already represents this trade.
-      if (!anchors.has(`${key}#0`)) anchors.set(`form4:${tradeId}`, anchor);
     }
   }
 

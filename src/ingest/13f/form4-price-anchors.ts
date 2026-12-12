@@ -5,7 +5,7 @@ import type {
   Form4FilingInput,
 } from '../../shared/contracts.ts';
 import { reconcileForm4Amendments } from '../form4/reconciler.ts';
-import { daysBetween, PRIMARY_MAX_DAYS } from './gates.ts';
+import { daysBetween, PRIMARY_MAX_DAYS } from './pricing-window.ts';
 import type { ResolvedSecurity, SecurityResolver } from './security-resolver.ts';
 
 export interface Form4PriceTrade {
@@ -47,38 +47,41 @@ interface EquityClass {
   voting: string | null;
 }
 
+const CURRENCY = '(?:(?:US|CA|HK|AU)\\$|[$£€]|(?:USD|CAD|AUD|EUR|GBP|HKD)\\s+)';
+const NOMINAL_AMOUNT = `(?:${CURRENCY}\\s*)?(?:\\d+(?:\\.\\d+)?|\\.\\d+)(?:\\s+(?:USD|CAD|AUD|EUR|GBP|HKD))?`;
+const NOMINAL_KIND = '(?:PAR|NOMINAL) VALUE';
+const NOMINAL_VALUE = new RegExp(
+  `(?:^|[\\s,(])(?:NO PAR VALUE|WITHOUT PAR VALUE|${NOMINAL_KIND}\\s+(?:OF\\s+)?${NOMINAL_AMOUNT}|` +
+  `${NOMINAL_AMOUNT}\\s+${NOMINAL_KIND})(?:\\s+PER SHARE)?(?=$|[\\s,)])`,
+  'g',
+);
+
+/** Accepts only recognized equity, class, voting and nominal-value terms. */
 function equityClass(title: string): EquityClass | null {
-  const source = title.normalize('NFKC').toUpperCase().replace(/[\u2010-\u2015]/g, '-').trim();
-  const words = source.replace(/[^A-Z0-9]+/g, ' ');
-  if (/\b(?:PFD|PREF\w*|ADR|ADS|DEPOSITARY|ETF|FUND|TRUST|UNITS?|WARRANTS?|RIGHTS?|OPTIONS?|NOTES?|BONDS?|CONVERTIBLE|SUBCLASS|SUBSERIES|TRANCHE)\b/.test(words)) {
-    return null;
-  }
-  const common = /\b(?:COMMON|COM)\b/.test(words);
-  const ordinary = /\b(?:ORDINARY|ORD)\b/.test(words);
-  if (common && ordinary) return null;
-  // Read the class from the original punctuation before normalizing the descriptive words.
-  const classMarkers = source.match(/\b(?:CLASS|CL|SERIES|SER)\b/g) ?? [];
-  const classes = [...source.matchAll(/\b(CLASS|CL|SERIES|SER)\s+([A-Z0-9]+(?:\s*-\s*[A-Z0-9]+)*)\b/g)];
-  if (classMarkers.length !== classes.length || (classes.length > 0 && /\b(?:AND|OR)\b/.test(words))) return null;
-  const designations = new Set<string>();
-  for (const match of classes) {
-    const label = match[2]!.replace(/\s/g, '');
-    const after = source.slice(match.index + match[0].length).replace(/^[\s,)]*/, '');
-    if (!label.split('-').every((part) => /^(?:[A-Z][A-Z0-9]{0,2}|\d+)$/.test(part)) ||
-        (after && !/^(?:COM|COMMON|ORD|ORDINARY|STOCK|SHARES?|SHS|PAR|(?:(?:NON|SUBORDINATE|MULTIPLE|SUPER|LIMITED|RESTRICTED)[ -]?)?VOTING)\b/.test(after))) {
-      return null;
-    }
-    const kind = match[1] === 'CLASS' || match[1] === 'CL' ? 'class' : 'series';
-    designations.add(`${kind} ${label}`);
-  }
-  if (designations.size > 1 || (!common && !ordinary && classes[0]?.[0] !== source)) return null;
-  const voting = words.match(/\b(?:(?:NON|SUBORDINATE|MULTIPLE|SUPER|LIMITED|RESTRICTED) ?)?VOTING\b/g) ?? [];
-  if (voting.length > 1) return null;
-  return {
-    kind: common ? 'common' : ordinary ? 'ordinary' : null,
-    designation: designations.values().next().value ?? null,
-    voting: voting[0]?.replace(/ /g, '') ?? null,
-  };
+  let remainder = title.normalize('NFKC').toUpperCase().replace(/[\u2010-\u2015]/g, '-')
+    .replace(/\s+/g, ' ').replace(NOMINAL_VALUE, ' ').replace(/[(),]/g, ' ');
+  let designation: string | null = null;
+  let voting: string | null = null;
+  let kind: EquityClass['kind'] = null;
+
+  remainder = remainder.replace(/\b(CLASS|CL|SERIES|SER)\s+([A-Z0-9]+(?:\s*-\s*[A-Z0-9]+)*)\b/g, (phrase, marker: string, rawLabel: string) => {
+    const label = rawLabel.replace(/\s/g, '');
+    if (designation !== null || !/^(?:[A-Z][A-Z0-9]{0,2}|\d+)(?:-\d+)?$/.test(label)) return phrase;
+    designation = `${marker === 'CLASS' || marker === 'CL' ? 'class' : 'series'} ${label}`;
+    return ' ';
+  });
+  remainder = remainder.replace(/\b(?:(?:NON|SUBORDINATE|MULTIPLE|SUPER|LIMITED|RESTRICTED)[ -]?)?VOTING\b/g, (phrase) => {
+    if (voting !== null) return phrase;
+    voting = phrase.replace(/[ -]/g, '');
+    return ' ';
+  });
+  remainder = remainder.replace(/\b(COMMON|COM|ORDINARY|ORD)(?:\s+(?:STOCK|SHARES?|SHS))?\b/g, (phrase, token: string) => {
+    if (kind !== null) return phrase;
+    kind = token.startsWith('COM') ? 'common' : 'ordinary';
+    return ' ';
+  });
+  if (remainder.trim() || (kind === null && designation === null)) return null;
+  return { kind, designation, voting };
 }
 
 type ClassesBySecurity = Map<string, Map<string, EquityClass | null>>;
@@ -123,7 +126,7 @@ export function harvestForm4PriceAnchors(
   trades: ReadonlyArray<Form4PriceTrade>,
   resolver: SecurityResolver,
   explicitMappings: ReadonlyArray<Form13fSecurityMappingInput> = [],
-): Array<{ tradeId: string; anchor: Form13fForm4PriceAnchorInput }> {
+): Form13fForm4PriceAnchorInput[] {
   if (trades.length === 0) return [];
   const tradedIssuers = new Set(trades.map((t) => t.issuerCik));
   const byPeriod = new Map<string, CommonClassesByIssuer>();
@@ -157,7 +160,7 @@ export function harvestForm4PriceAnchors(
     }
   }
 
-  const results: Array<{ tradeId: string; anchor: Form13fForm4PriceAnchorInput }> = [];
+  const results = new Map<string, Form13fForm4PriceAnchorInput>();
   for (const trade of trades) {
     const instrument = equityClass(trade.securityTitle);
     if (!instrument?.kind) continue;
@@ -174,17 +177,14 @@ export function harvestForm4PriceAnchors(
       securityId = id;
     }
     if (securityId !== null) {
-      results.push({
-        tradeId: trade.tradeId,
-        anchor: {
-          securityId,
-          issuerCik: trade.issuerCik,
-          transDate: trade.transDate,
-          transCode: trade.transCode,
-          pricePerShare: trade.pricePerShare,
-        },
+      results.set(trade.tradeId, {
+        securityId,
+        issuerCik: trade.issuerCik,
+        transDate: trade.transDate,
+        transCode: trade.transCode,
+        pricePerShare: trade.pricePerShare,
       });
     }
   }
-  return results;
+  return [...results.values()];
 }
