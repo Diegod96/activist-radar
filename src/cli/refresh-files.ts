@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { CURRENT_POINTER_FILE, isValidReleaseId, MANIFEST_FILE, releaseReservationFingerprint, releasesDirFor } from '../db/builder.ts';
-import { acquireBuildLock } from '../db/lock.ts';
+import { acquireBuildLock, commitLiveInput } from '../db/lock.ts';
 import { CurrentReleasePointerSchema, ReleaseManifestSchema } from '../shared/contracts.ts';
 import { canonicalJson, sha256File } from '../shared/hash.ts';
 
@@ -167,12 +167,16 @@ export async function cleanAttempt(stageDir: string, dataDir: string): Promise<v
     const releasesDir = releasesDirFor(dataDir);
     const lock = await acquireBuildLock(releasesDir);
     try {
-      for (const path of await removablePaths(releasesDir, journal)) {
-        const dest = join(dataDir, path);
-        const destStat = await optional(lstat(dest, { bigint: true }));
-        const stagedStat = await optional(lstat(join(stageDir, path), { bigint: true }));
-        if (destStat?.isFile() && stagedStat && destStat.dev === stagedStat.dev && destStat.ino === stagedStat.ino) await rm(dest);
-      }
+      const paths = await removablePaths(releasesDir, journal);
+      // An ingest rename must not replace a link between the inode check and unlink.
+      if (paths.length) await commitLiveInput(releasesDir, async () => {
+        for (const path of paths) {
+          const dest = join(dataDir, path);
+          const destStat = await optional(lstat(dest, { bigint: true }));
+          const stagedStat = await optional(lstat(join(stageDir, path), { bigint: true }));
+          if (destStat?.isFile() && stagedStat && destStat.dev === stagedStat.dev && destStat.ino === stagedStat.ino) await rm(dest);
+        }
+      });
     } finally {
       await lock.release();
     }

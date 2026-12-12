@@ -25,6 +25,8 @@ Refresh records publication intent in the staging journal before replacing `curr
 
 Recovery clears the staging directory and keeps live links when publication intent exists or the journal predates this protocol. It also keeps them when a missing or damaged manifest leaves publication uncertain. This can leave extra files on the volume. The active manifest and newly staged input paths still govern refresh selection, and saved manifests can replay the retained files.
 
+When a manual ingest finds an identical snapshot still hard-linked to refresh staging, it replaces the live link with an independent copy at the same path. Recovery checks file identity under the input commit lock so the manual import survives cleanup.
+
 Run manual ingest, build or extraction separately from refresh against the same volume. Refresh reads only inputs recorded in the active manifest and those it stages itself. To include manual inputs, build a new base snapshot explicitly, then supply both starting bounds the next time refresh runs. With AR-4 provenance support, a fresh refresh selection can attest EDGAR origin. A verified refresh carries EDGAR provenance from an attested manual build or manifest replay, including one without a checkpoint. An unknown base stays unknown.
 
 ## Schedule on the persistent volume

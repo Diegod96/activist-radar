@@ -1,11 +1,13 @@
 import { execFile } from 'node:child_process';
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { REFRESH_STATUS_FILE, runRefresh } from '../../src/cli/refresh.ts';
 import { buildSampleDemoRelease } from '../../src/cli/export-demo.ts';
+import { ingestForm4Filings } from '../../src/cli/ingest.ts';
+import { SecFetcher } from '../../src/sec/fetcher.ts';
 import { cleanAttempt, linkFiles, markPublicationIntent, promoteAttempt } from '../../src/cli/refresh-files.ts';
 import { scheduleInterval } from '../../src/cli/refresh-schedule.ts';
 import { archiveWindow, readCheckpoint } from '../../src/cli/refresh-state.ts';
@@ -665,6 +667,31 @@ describe('incremental refresh', () => {
     f.routes.set(INDEX_Q4, '<html>unexpected sensitive response</html>');
     expect(await f.run()).toMatchObject({ status: 'failed', stage: '13d', releaseId: null, error: 'SEC returned an incomplete or invalid master index.' });
     expect(await readCurrentPointer(f.releases)).toBeNull();
+  });
+
+  it('preserves an identical manual Form 4 import after interrupted promotion and an SEC outage', async () => {
+    const f = await fixture();
+    const stage = join(f.releases, '.refresh', 'attempt');
+    const fetcher = SecFetcher.fromEnv(f.runtime.env, f.runtime.sec);
+    const ingest = (dataDir: string) => ingestForm4Filings({ dataDir, fetcher, indexUrls: [INDEX_Q4] });
+    const staged = await ingest(stage);
+    const path = relative(stage, staged.bundle!.path);
+    const contents = await readFile(staged.bundle!.path, 'utf8');
+    const lock = await acquireBuildLock(f.releases);
+    try {
+      await promoteAttempt(stage, f.dir, INTERRUPTED_ID, [path]);
+    } finally {
+      await lock.release();
+    }
+    expect(await ingest(f.dir)).toMatchObject({
+      ingested: 1, failures: [], bundle: { path: join(f.dir, path), filingCount: 1 },
+    });
+    f.statuses.set(INDEX_Q4, 503);
+    expect(await f.run()).toMatchObject({ status: 'failed', stage: '13d', error: 'SEC returned HTTP 503.' });
+    await expect(readdir(stage)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await readFile(join(f.dir, path), 'utf8')).toBe(contents);
+    const manual = await buildRelease({ dataDir: f.dir, releaseId: 'manual-import' });
+    expect(manual.inputs).toContainEqual(expect.objectContaining({ path, sha256: sha256String(contents) }));
   });
 
   it('cleans only its new links when recovering an unpublished attempt', async () => {
