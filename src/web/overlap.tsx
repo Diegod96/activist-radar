@@ -1,4 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { DetailPanel } from './detail-panel.tsx';
+import { ResultsMeta, SearchField } from './filters.tsx';
 import { getRouteApi, useNavigate } from '@tanstack/react-router';
 import {
   createColumnHelper,
@@ -232,13 +234,12 @@ export function OverlapView(): ReactElement {
   const selectManager = (managerCik: string) => setSearch({ manager: managerCik, edge: undefined });
 
   return (
-    <div className={`workspace overlap${drawerOpen ? ' workspace--with-drawer overlap--with-drawer' : ''}`}>
+    <div className="workspace overlap">
       <div className="workspace__primary">
         <section className="page-heading">
           <h1>13F Manager Overlap</h1>
           <p>
-            How much of each tracked manager’s reported portfolio is shared with another, quarter by quarter. Weights
-            use each manager’s reported share positions excluding options, as filed on Form 13F.
+            Compare shared holdings by quarter. Weights use reported share positions and exclude options.
           </p>
         </section>
 
@@ -271,29 +272,30 @@ export function OverlapView(): ReactElement {
           </div>
         )}
 
+        {envelope && <OverlapKpis summary={envelope.data.summary} />}
+
         <div className="toolbar" role="search">
-          <label className="search-field">
-            <span className="visually-hidden">Search overlap</span>
-            <input
-              type="search"
-              placeholder="Search manager, CIK, ticker, or holding..."
-              value={draft}
-              onChange={(event) => setDraft(event.target.value)}
-            />
-          </label>
+          <SearchField
+            label="Search overlap"
+            placeholder="Manager, CIK, ticker, or holding"
+            value={draft}
+            onChange={setDraft}
+          />
           {data && data.availableQuarters.length > 0 && (
-            <select
-              className="filter-select"
-              aria-label="Quarter"
-              value={data.quarter ?? ''}
-              onChange={(event) => setSearch({ quarter: event.target.value, edge: undefined, manager: undefined })}
-            >
-              {data.availableQuarters.map((quarter) => (
-                <option key={quarter} value={quarter}>
-                  {formatQuarterLabel(quarter)}
-                </option>
-              ))}
-            </select>
+            <label className="filter-field">
+              <span className="field-label">Quarter</span>
+              <select
+                className="filter-select"
+                value={data.quarter ?? ''}
+                onChange={(event) => setSearch({ quarter: event.target.value, edge: undefined, manager: undefined })}
+              >
+                {data.availableQuarters.map((quarter) => (
+                  <option key={quarter} value={quarter}>
+                    {formatQuarterLabel(quarter)}
+                  </option>
+                ))}
+              </select>
+            </label>
           )}
           <button
             type="button"
@@ -334,16 +336,13 @@ export function OverlapView(): ReactElement {
 
         {envelope && data ? (
           <>
-            <OverlapKpis summary={data.summary} />
-            <div className="results-meta">
-              <span>
-                {plural(rows.length, 'manager pair', 'manager pairs')} shown · {formatQuarterLabel(data.quarter)}
-              </span>
-              <span className="results-meta__snapshot">
-                Snapshot built {formatDateTime(envelope.builtAt)}
-                {overlap.isFetching && <span className="updating"> · Updating…</span>}
-              </span>
-            </div>
+            <ResultsMeta
+              builtAt={envelope.builtAt}
+              updating={overlap.isFetching}
+              onReset={hasFilters && rows.length > 0 ? resetFilters : undefined}
+            >
+              {plural(rows.length, 'manager pair', 'manager pairs')} shown · {formatQuarterLabel(data.quarter)}
+            </ResultsMeta>
             {rows.length > 0 ? (
               <>
                 <OverlapTable
@@ -415,7 +414,7 @@ export function OverlapView(): ReactElement {
             </button>
           </div>
         ) : overlap.isPending ? (
-          <div className="empty-card empty-card--loading" aria-busy="true">
+          <div className="empty-card empty-card--loading" role="status" aria-busy="true">
             Loading overlap…
           </div>
         ) : null}
@@ -701,13 +700,19 @@ function OverlapTable({
                 data-testid="overlap-row"
                 data-edge-id={edge.edgeId}
                 tabIndex={0}
+                aria-haspopup="dialog"
                 aria-selected={selected}
                 className={selected ? 'is-selected' : undefined}
                 onClick={() => onSelect(edge.edgeId)}
                 onKeyDown={(event) => onKeyDown(event, edge.edgeId)}
               >
                 {row.getAllCells().map((cell) => (
-                  <td key={cell.id} className={NUMERIC_COLUMNS.has(cell.column.id) ? 'num' : undefined}>
+                  <td
+                    data-label={typeof cell.column.columnDef.header === 'string' && cell.column.id !== 'pair'
+                      ? cell.column.columnDef.header : undefined}
+                    key={cell.id}
+                    className={NUMERIC_COLUMNS.has(cell.column.id) ? 'num' : undefined}
+                  >
                     <table.FlexRender cell={cell} />
                   </td>
                 ))}
@@ -894,13 +899,13 @@ function DrawerShell<T>({
     body = render(result.envelope.data);
   } else if (result?.kind === 'not_found') {
     body = (
-      <DrawerMessage title={`This ${noun} is not in the current snapshot`} closeLabel={closeLabel} onClose={onClose}>
+      <DrawerMessage title={`This ${noun} is not in the current snapshot`}>
         <p>It may have changed in a newer snapshot or quarter. Choose another from the list.</p>
       </DrawerMessage>
     );
   } else if (result?.kind === 'evicted') {
     body = (
-      <DrawerMessage title="Snapshot no longer available" closeLabel={closeLabel} onClose={onClose}>
+      <DrawerMessage title="Snapshot no longer available">
         <p>The snapshot this {noun} was read from has been replaced. Load the latest snapshot to continue.</p>
         <button type="button" className="button button--primary" disabled={isRefreshingLatest} onClick={onLoadLatest}>
           {isRefreshingLatest ? 'Loading latest…' : 'Load latest snapshot'}
@@ -909,13 +914,13 @@ function DrawerShell<T>({
     );
   } else if (result?.kind === 'no_release') {
     body = (
-      <DrawerMessage title="No snapshot published" closeLabel={closeLabel} onClose={onClose}>
+      <DrawerMessage title="No snapshot published">
         <p>{result.message}</p>
       </DrawerMessage>
     );
   } else if (query.isError) {
     body = (
-      <DrawerMessage title={`This ${noun} could not be loaded`} closeLabel={closeLabel} onClose={onClose}>
+      <DrawerMessage title={`This ${noun} could not be loaded`}>
         <p>{query.error?.message}</p>
         <button type="button" className="button" onClick={() => void query.refetch()}>
           Try again
@@ -924,36 +929,23 @@ function DrawerShell<T>({
     );
   } else {
     body = (
-      <div className="empty-card empty-card--loading" aria-busy="true">
+      <div className="empty-card empty-card--loading" role="status" aria-busy="true">
         Loading {noun}…
       </div>
     );
   }
   return (
-    <aside className="cluster-drawer overlap-drawer" aria-label={label} data-testid={testId}>
+    <DetailPanel label={label} closeLabel={closeLabel} testId={testId} contentClassName="cluster-drawer overlap-drawer" onClose={onClose} wide>
       {body}
-    </aside>
+    </DetailPanel>
   );
 }
 
-function DrawerMessage({
-  title,
-  closeLabel,
-  onClose,
-  children,
-}: {
-  title: string;
-  closeLabel: string;
-  onClose: () => void;
-  children: ReactNode;
-}) {
+function DrawerMessage({ title, children }: { title: string; children: ReactNode }) {
   return (
     <div className="cluster-drawer__message" role="status">
       <div className="cluster-drawer__message-head">
         <h2>{title}</h2>
-        <button type="button" className="icon-button" onClick={onClose} aria-label={closeLabel}>
-          ×
-        </button>
       </div>
       {children}
     </div>
@@ -989,7 +981,7 @@ function EdgeAuditDrawer({
       isRefreshingLatest={isRefreshingLatest}
       onLoadLatest={onLoadLatest}
       onClose={onClose}
-      render={(data) => <EdgeDetailBody detail={data} commonStockOnly={commonStockOnly} onClose={onClose} />}
+      render={(data) => <EdgeDetailBody detail={data} commonStockOnly={commonStockOnly} />}
     />
   );
 }
@@ -1026,7 +1018,7 @@ function ManagerHoldingsDrawer({
       isRefreshingLatest={isRefreshingLatest}
       onLoadLatest={onLoadLatest}
       onClose={onClose}
-      render={(data) => <ManagerHoldingsBody detail={data} onClose={onClose} />}
+      render={(data) => <ManagerHoldingsBody detail={data} />}
     />
   );
 }
@@ -1035,15 +1027,7 @@ function comparisonLabel(prior: string | null, current: string): string {
   return prior ? `${formatQuarterLabel(prior)} → ${formatQuarterLabel(current)}` : 'No prior quarter';
 }
 
-function EdgeDetailBody({
-  detail,
-  commonStockOnly,
-  onClose,
-}: {
-  detail: OverlapEdgeDetail;
-  commonStockOnly: boolean;
-  onClose: () => void;
-}) {
+function EdgeDetailBody({ detail, commonStockOnly }: { detail: OverlapEdgeDetail; commonStockOnly: boolean }) {
   const { edge, managerA, managerB } = detail;
   const comparison = comparisonLabel(detail.comparisonPriorQuarter, edge.quarterLabel);
   const aShort = shortManagerName(edge.managerAName);
@@ -1057,9 +1041,6 @@ function EdgeDetailBody({
             {edge.managerAName} ↔ {edge.managerBName}
           </h2>
         </div>
-        <button type="button" className="icon-button" onClick={onClose} aria-label="Close overlap audit">
-          ×
-        </button>
       </header>
 
       <dl className="facts facts--three">
@@ -1093,7 +1074,7 @@ function EdgeDetailBody({
           Each holding counts toward the overlap by the smaller of the two weights. Share Δ is the change in shares held;
           Weight Δ is the change in portfolio weight ({comparison}).
         </p>
-        <div className="table-frame">
+        <div className="table-frame" tabIndex={0}>
           <table className="evidence-table audit-trades-table overlap-holdings-table" aria-label="Shared holdings">
             <thead>
               <tr>
@@ -1274,7 +1255,7 @@ function HoldingSide({
   );
 }
 
-function ManagerHoldingsBody({ detail, onClose }: { detail: ManagerHoldingsDetail; onClose: () => void }) {
+function ManagerHoldingsBody({ detail }: { detail: ManagerHoldingsDetail }) {
   const { manager, positions } = detail;
   const verified = manager.status === 'verified';
   const comparison = comparisonLabel(
@@ -1304,9 +1285,6 @@ function ManagerHoldingsBody({ detail, onClose }: { detail: ManagerHoldingsDetai
           <h2>{manager.managerName}</h2>
           <div className="subtle mono">CIK {manager.managerCik}</div>
         </div>
-        <button type="button" className="icon-button" onClick={onClose} aria-label="Close manager holdings">
-          ×
-        </button>
       </header>
 
       <div className="cluster-drawer__meta">
@@ -1341,7 +1319,7 @@ function ManagerHoldingsBody({ detail, onClose }: { detail: ManagerHoldingsDetai
         <h3 id="manager-positions-title">Holdings ({formatCount(positions.length)})</h3>
         <p>Share Δ is split-adjusted; Weight Δ is the change in portfolio weight ({comparison}).</p>
         {positions.length > 0 ? (
-          <div className="table-frame">
+          <div className="table-frame" tabIndex={0}>
             <table className="evidence-table audit-trades-table overlap-holdings-table" aria-label="Manager holdings">
               <thead>
                 <tr>
@@ -1411,7 +1389,7 @@ function FilingAuditTable({ title, filings }: { title: string; filings: Form13fF
         {title} ({formatCount(filings.length)})
       </h3>
       {filings.length > 0 ? (
-        <div className="table-frame">
+        <div className="table-frame" tabIndex={0}>
           <table className="evidence-table audit-trades-table" aria-label={title}>
             <thead>
               <tr>

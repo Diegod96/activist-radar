@@ -1,16 +1,19 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { getRouteApi, useNavigate } from '@tanstack/react-router';
+import { getRouteApi, Link, useNavigate } from '@tanstack/react-router';
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactElement } from 'react';
 import type { ApiEnvelope, OverviewData, OverviewItem, OverviewQueryOptions, Pillar } from '../shared/contracts.ts';
 import { fetchOverview, type OverviewResult } from './api/client.ts';
+import { DetailPanel } from './detail-panel.tsx';
+import { FilterGroup, ResultsMeta, SearchField } from './filters.tsx';
 import {
   formatCount,
-  formatDateTime,
   formatFiledDate,
   PILLAR_LABEL,
   shortReleaseId,
   STATUS_LABEL,
 } from './format.ts';
+import { Icon } from './icons.tsx';
+import { pivotSearch } from './pivot-bar.tsx';
 import { keepSnapshotData, usePinnedRelease, type StatusFilter, type WorkspaceSearch } from './state.ts';
 
 const rootApi = getRouteApi('__root__');
@@ -154,14 +157,14 @@ export function Workspace({ scope }: { scope: Pillar | null }): ReactElement {
   const selectedItem = search.selected ? items.find((item) => item.id === search.selected) : undefined;
 
   return (
-    <div className={`workspace${selectedItem ? ' workspace--with-drawer' : ''}`}>
+    <div className="workspace overview">
       <div className="workspace__primary">
         <section className="page-heading">
           <h1>{copy ? copy.title : 'Filing overview'}</h1>
           <p>
             {copy
               ? copy.lede
-              : 'Every filing in the current snapshot across 13D campaigns, Form 4 purchases and 13F holdings.'}
+              : 'Track activist campaigns, officer purchases and shared holdings.'}
           </p>
         </section>
 
@@ -184,16 +187,15 @@ export function Workspace({ scope }: { scope: Pillar | null }): ReactElement {
           </div>
         )}
 
+        {envelope && <KpiStrip summary={envelope.data.summary} />}
+
         <div className="toolbar" role="search">
-          <label className="search-field">
-            <span className="visually-hidden">Search filings</span>
-            <input
-              type="search"
-              placeholder="Search issuer, ticker, CIK or headline"
-              value={draft}
-              onChange={(event) => setDraft(event.target.value)}
-            />
-          </label>
+          <SearchField
+            label="Search filings"
+            placeholder="Issuer, ticker, CIK or headline"
+            value={draft}
+            onChange={setDraft}
+          />
           {scope === null && (
             <FilterGroup
               label="Filing type"
@@ -220,16 +222,13 @@ export function Workspace({ scope }: { scope: Pillar | null }): ReactElement {
 
         {envelope ? (
           <>
-            <KpiStrip summary={envelope.data.summary} />
-            <div className="results-meta">
-              <span>
-                {formatCount(items.length)} {items.length === 1 ? 'filing' : 'filings'} shown
-              </span>
-              <span className="results-meta__snapshot">
-                Snapshot built {formatDateTime(envelope.builtAt)}
-                {overview.isFetching && <span className="updating"> · Updating…</span>}
-              </span>
-            </div>
+            <ResultsMeta
+              builtAt={envelope.builtAt}
+              updating={overview.isFetching}
+              onReset={hasFilters && items.length > 0 ? resetFilters : undefined}
+            >
+              {formatCount(items.length)} {items.length === 1 ? 'filing' : 'filings'} shown
+            </ResultsMeta>
             {items.length > 0 ? (
               <EvidenceTable items={items} selectedId={search.selected} onSelect={(id) => setSearch({ selected: id })} />
             ) : hasFilters ? (
@@ -266,7 +265,7 @@ export function Workspace({ scope }: { scope: Pillar | null }): ReactElement {
             </button>
           </div>
         ) : overview.isPending ? (
-          <div className="empty-card empty-card--loading" aria-busy="true">
+          <div className="empty-card empty-card--loading" role="status" aria-busy="true">
             Loading filings…
           </div>
         ) : null}
@@ -277,52 +276,31 @@ export function Workspace({ scope }: { scope: Pillar | null }): ReactElement {
   );
 }
 
-function FilterGroup<T extends string>({
-  label,
-  options,
-  value,
-  onChange,
-}: {
-  label: string;
-  options: { value: T | undefined; label: string }[];
-  value: T | undefined;
-  onChange: (value: T | undefined) => void;
-}) {
-  return (
-    <div className="filter-group" role="group" aria-label={label}>
-      {options.map((option) => (
-        <button
-          key={option.label}
-          type="button"
-          className="filter-pill"
-          aria-pressed={option.value === value}
-          onClick={() => onChange(option.value)}
-        >
-          {option.label}
-        </button>
-      ))}
-    </div>
-  );
-}
-
 function KpiStrip({ summary }: { summary: OverviewData['summary'] }) {
-  const cells = [
-    { label: 'Total filings', value: summary.totalItems },
-    { label: 'Verified evidence', value: summary.verifiedCount },
-    { label: 'Withheld', value: summary.withheldCount },
-    { label: '13D', value: summary.pillars.d13 },
-    { label: 'Form 4', value: summary.pillars.form4 },
-    { label: '13F', value: summary.pillars.f13 },
-  ];
+  const { releaseId } = rootApi.useSearch();
+  const pillars = [
+    { label: '13D Campaigns', icon: 'campaign', value: summary.pillars.d13, to: '/campaigns' },
+    { label: 'Form 4 Clusters', icon: 'cluster', value: summary.pillars.form4, to: '/clusters' },
+    { label: '13F Overlap', icon: 'overlap', value: summary.pillars.f13, to: '/overlap' },
+  ] as const;
   return (
-    <dl className="kpis" aria-label="Snapshot summary">
-      {cells.map((cell) => (
-        <div key={cell.label} className="kpi">
-          <dt>{cell.label}</dt>
-          <dd className="tabular">{formatCount(cell.value)}</dd>
+    <section className="snapshot-summary tabular" aria-label="Snapshot summary">
+      <div className="summary-total">
+        <div><strong>{formatCount(summary.totalItems)}</strong> Total filings</div>
+        <div className="summary-status">
+          <span className="verified">{formatCount(summary.verifiedCount)} verified</span>
+          <span className="withheld">{formatCount(summary.withheldCount)} withheld</span>
         </div>
+      </div>
+      {pillars.map(({ label, icon, value, to }) => (
+        <Link key={to} to={to} search={{ releaseId }} className={`summary-link type--${icon}`}>
+          <span className="summary-icon"><Icon name={icon} size={22} /></span>
+          <span className="summary-link__label">{label}</span>
+          <strong>{formatCount(value)}</strong>
+          <Icon name="arrow" />
+        </Link>
       ))}
-    </dl>
+    </section>
   );
 }
 
@@ -332,6 +310,7 @@ function StatusBadge({ status }: { status: OverviewItem['status'] }) {
       className={`badge badge--${status}`}
       data-testid={status === 'withheld' ? 'badge-withheld' : undefined}
     >
+      {status !== 'pending_extraction' && <Icon name={status === 'verified' ? 'check' : 'pause'} size={14} />}
       {STATUS_LABEL[status]}
     </span>
   );
@@ -351,6 +330,8 @@ function EdgarLink({ url, compact = false }: { url: string; compact?: boolean })
   );
 }
 
+const PILLAR_ICON = { '13d': 'campaign', form4: 'cluster', '13f': 'overlap' } as const;
+
 function EvidenceTable({
   items,
   selectedId,
@@ -369,7 +350,7 @@ function EvidenceTable({
   };
   return (
     <div className="table-frame">
-      <table className="evidence-table">
+      <table className="evidence-table overview-table" aria-label="Filings">
         <thead>
           <tr>
             <th scope="col">Filed</th>
@@ -385,6 +366,7 @@ function EvidenceTable({
               key={item.id}
               data-testid="evidence-row"
               tabIndex={0}
+              aria-haspopup="dialog"
               aria-selected={item.id === selectedId}
               className={item.id === selectedId ? 'is-selected' : undefined}
               onClick={() => onSelect(item.id)}
@@ -395,7 +377,11 @@ function EvidenceTable({
                 <div className="issuer">{item.issuerName}</div>
                 <div className="subtle mono">{item.ticker ?? `CIK ${item.issuerCik}`}</div>
               </td>
-              <td className="nowrap">{PILLAR_LABEL[item.pillar]}</td>
+              <td>
+                <span className={`filing-type type--${PILLAR_ICON[item.pillar]}`}>
+                  <Icon name={PILLAR_ICON[item.pillar]} size={15} /> {PILLAR_LABEL[item.pillar]}
+                </span>
+              </td>
               <td>
                 <div>{item.headline}</div>
                 {item.status === 'withheld' && (
@@ -412,6 +398,7 @@ function EvidenceTable({
               </td>
               <td>
                 <StatusBadge status={item.status} />
+                <Icon name="right" size={16} />
               </td>
             </tr>
           ))}
@@ -423,15 +410,18 @@ function EvidenceTable({
 
 function EvidenceDrawer({ item, onClose }: { item: OverviewItem; onClose: () => void }) {
   return (
-    <aside className="drawer" aria-label="Filing detail" data-testid="evidence-drawer">
+    <DetailPanel
+      label="Filing detail"
+      closeLabel="Close filing detail"
+      testId="evidence-drawer"
+      contentClassName="drawer"
+      onClose={onClose}
+    >
       <div className="drawer__header">
         <div>
           <div className="drawer__eyebrow">{PILLAR_LABEL[item.pillar]} filing</div>
           <h2>{item.issuerName}</h2>
         </div>
-        <button type="button" className="icon-button" onClick={onClose} aria-label="Close filing detail">
-          ×
-        </button>
       </div>
       <dl className="facts">
         <div>
@@ -467,12 +457,32 @@ function EvidenceDrawer({ item, onClose }: { item: OverviewItem; onClose: () => 
           <p>{item.withheldReason ?? 'This figure was withheld because it could not be verified against the filing.'}</p>
         </section>
       )}
+      <IssuerLink item={item} />
       {item.edgarUrl ? (
         <EdgarLink url={item.edgarUrl} />
       ) : (
         <p className="subtle">No SEC EDGAR link is available for this filing.</p>
       )}
-    </aside>
+    </DetailPanel>
+  );
+}
+
+function IssuerLink({ item }: { item: OverviewItem }) {
+  const search = rootApi.useSearch();
+  const { capturedReleaseId } = usePinnedRelease();
+  const to = { '13d': '/campaigns', form4: '/clusters', '13f': '/overlap' } as const;
+  // Withheld 13F managers and unmapped shared holdings use a manager CIK as a fallback.
+  if (item.pillar === '13f' && (item.id.startsWith('13f:manager:') || item.id.split(':').includes(item.issuerCik))) {
+    return null;
+  }
+  return (
+    <Link
+      to={to[item.pillar]}
+      search={pivotSearch('/', search, item.issuerCik, search.releaseId ?? capturedReleaseId ?? undefined)}
+      className="issuer-link"
+    >
+      Explore {item.ticker ?? item.issuerName} across filings <Icon name="arrow" />
+    </Link>
   );
 }
 

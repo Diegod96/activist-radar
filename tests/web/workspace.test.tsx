@@ -244,6 +244,27 @@ describe('analyst workspace edge states', () => {
     expect(document.body.textContent).not.toContain('0*');
   });
 
+  it('closes filing detail with Escape while keeping filters, selection context, and row focus', async () => {
+    stubApi({
+      overview: () => json(overview('rel-a', [ACME, GLOBEX])),
+      current: () => json({ releaseId: 'rel-a', builtAt: BUILT_AT, manifest: manifest('rel-a') }),
+    });
+    const { router } = renderWorkspace('/?q=acme');
+    const row = (await screen.findAllByTestId('evidence-row')).find((item) => item.textContent?.includes('Acme Corp'))!;
+    row.focus();
+    fireEvent.keyDown(row, { key: 'Enter' });
+
+    const drawer = await screen.findByTestId('evidence-drawer');
+    expect(document.activeElement).toBe(within(drawer).getByRole('button', { name: 'Close filing detail' }));
+    expect(router.state.location.search).toMatchObject({ q: 'acme', selected: ACME.id });
+    fireEvent.keyDown(drawer, { key: 'Escape' });
+
+    await waitFor(() => expect(screen.queryByTestId('evidence-drawer')).toBeNull());
+    expect(router.state.location.search).toMatchObject({ q: 'acme' });
+    expect(router.state.location.search.selected).toBeUndefined();
+    expect(document.activeElement).toBe(row);
+  });
+
   it('shows a refresh banner on 409 that keeps search and selection, then loads the latest snapshot', async () => {
     const conflict: ReleaseConflictResponse = {
       error: 'release_evicted',

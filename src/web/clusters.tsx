@@ -36,6 +36,8 @@ import type {
   Form4WithheldReason,
 } from '../shared/contracts.ts';
 import { fetchClusterDetail, fetchClusters, type ClustersResult } from './api/client.ts';
+import { DetailPanel } from './detail-panel.tsx';
+import { FilterGroup, ResultsMeta, SearchField } from './filters.tsx';
 import {
   CLUSTER_WINDOW_LABEL,
   FORM4_PLAN_STATUS_LABEL,
@@ -251,7 +253,7 @@ export function ClustersWorkspace(): ReactElement {
   const drawerOpen = Boolean(search.cluster && envelope);
 
   return (
-    <div className={`workspace clusters${drawerOpen ? ' workspace--with-drawer clusters--with-drawer' : ''}`}>
+    <div className="workspace clusters">
       <div className="workspace__primary">
         <section className="page-heading">
           <h1>Form 4 Officer Purchase Clusters</h1>
@@ -290,16 +292,15 @@ export function ClustersWorkspace(): ReactElement {
           </div>
         )}
 
+        {envelope && <ClusterKpis summary={envelope.data.summary} />}
+
         <div className="toolbar" role="search">
-          <label className="search-field">
-            <span className="visually-hidden">Search clusters</span>
-            <input
-              type="search"
-              placeholder="Search issuer, ticker, CIK or officer title"
-              value={draft}
-              onChange={(event) => setDraft(event.target.value)}
-            />
-          </label>
+          <SearchField
+            label="Search clusters"
+            placeholder="Issuer, ticker, CIK or officer title"
+            value={draft}
+            onChange={setDraft}
+          />
           <FilterGroup
             label="Purchase window"
             options={WINDOW_OPTIONS}
@@ -315,19 +316,21 @@ export function ClustersWorkspace(): ReactElement {
             onChange={(value) => setSearch({ status: value })}
           />
           {titleOptions.length > 0 && (
-            <select
-              className="filter-select"
-              aria-label="Officer title"
-              value={search.title ?? ''}
-              onChange={(event) => setSearch({ title: event.target.value === '' ? undefined : event.target.value })}
-            >
-              <option value="">All officer titles</option>
-              {titleOptions.map((title) => (
-                <option key={title} value={title}>
-                  {title}
-                </option>
-              ))}
-            </select>
+            <label className="filter-field">
+              <span className="field-label">Officer title</span>
+              <select
+                className="filter-select"
+                value={search.title ?? ''}
+                onChange={(event) => setSearch({ title: event.target.value === '' ? undefined : event.target.value })}
+              >
+                <option value="">All officer titles</option>
+                {titleOptions.map((title) => (
+                  <option key={title} value={title}>
+                    {title}
+                  </option>
+                ))}
+              </select>
+            </label>
           )}
           {urlReleaseId && (
             <div className="pinned" data-testid="pinned-release">
@@ -341,16 +344,13 @@ export function ClustersWorkspace(): ReactElement {
 
         {envelope ? (
           <>
-            <ClusterKpis summary={envelope.data.summary} />
-            <div className="results-meta">
-              <span>
-                {plural(rows.length, 'cluster', 'clusters')} shown · {CLUSTER_WINDOW_LABEL[envelope.data.window]} window
-              </span>
-              <span className="results-meta__snapshot">
-                Snapshot built {formatDateTime(envelope.builtAt)}
-                {clusters.isFetching && <span className="updating"> · Updating…</span>}
-              </span>
-            </div>
+            <ResultsMeta
+              builtAt={envelope.builtAt}
+              updating={clusters.isFetching}
+              onReset={hasFilters && rows.length > 0 ? resetFilters : undefined}
+            >
+              {plural(rows.length, 'cluster', 'clusters')} shown · {CLUSTER_WINDOW_LABEL[envelope.data.window]} window
+            </ResultsMeta>
             {rows.length > 0 ? (
               <ClusterTable
                 clusters={rows}
@@ -400,7 +400,7 @@ export function ClustersWorkspace(): ReactElement {
             </button>
           </div>
         ) : clusters.isPending ? (
-          <div className="empty-card empty-card--loading" aria-busy="true">
+          <div className="empty-card empty-card--loading" role="status" aria-busy="true">
             Loading clusters…
           </div>
         ) : null}
@@ -423,34 +423,6 @@ export function ClustersWorkspace(): ReactElement {
 // ---------------------------------------------------------------------------
 // Shared bits
 // ---------------------------------------------------------------------------
-
-function FilterGroup<T extends string>({
-  label,
-  options,
-  value,
-  onChange,
-}: {
-  label: string;
-  options: { value: T | undefined; label: string }[];
-  value: T | undefined;
-  onChange: (value: T | undefined) => void;
-}) {
-  return (
-    <div className="filter-group" role="group" aria-label={label}>
-      {options.map((option) => (
-        <button
-          key={option.label}
-          type="button"
-          className="filter-pill"
-          aria-pressed={option.value === value}
-          onClick={() => onChange(option.value)}
-        >
-          {option.label}
-        </button>
-      ))}
-    </div>
-  );
-}
 
 function EdgarLink({ url, label = 'View on SEC EDGAR ↗' }: { url: string; label?: string }) {
   return (
@@ -671,6 +643,7 @@ function ClusterTable({
                 data-cluster-id={cluster.clusterId}
                 data-status={cluster.status}
                 tabIndex={0}
+                aria-haspopup="dialog"
                 aria-selected={selected}
                 className={selected ? 'is-selected' : undefined}
                 onClick={() => onSelect(cluster.clusterId)}
@@ -678,6 +651,8 @@ function ClusterTable({
               >
                 {row.getAllCells().map((cell) => (
                   <td
+                    data-label={typeof cell.column.columnDef.header === 'string' && cell.column.id !== 'issuerName'
+                      ? cell.column.columnDef.header : undefined}
                     key={cell.id}
                     className={NUMERIC_COLUMNS.has(cell.column.id) ? 'num' : cell.column.id === 'source' ? 'nowrap' : undefined}
                   >
@@ -761,16 +736,16 @@ function ClusterAuditDrawer({
 
   let body: ReactElement;
   if (result?.kind === 'ok') {
-    body = <ClusterDetailBody detail={result.envelope.data} onClose={onClose} />;
+    body = <ClusterDetailBody detail={result.envelope.data} />;
   } else if (result?.kind === 'not_found') {
     body = (
-      <DrawerMessage title="This cluster is not in the current snapshot" onClose={onClose}>
+      <DrawerMessage title="This cluster is not in the current snapshot">
         <p>It may have changed or dropped out of the window in a newer snapshot. Choose another cluster from the list.</p>
       </DrawerMessage>
     );
   } else if (result?.kind === 'evicted') {
     body = (
-      <DrawerMessage title="Snapshot no longer available" onClose={onClose}>
+      <DrawerMessage title="Snapshot no longer available">
         <p>The snapshot this cluster was read from has been replaced. Load the latest snapshot to continue.</p>
         <button type="button" className="button button--primary" disabled={isRefreshingLatest} onClick={onLoadLatest}>
           {isRefreshingLatest ? 'Loading latest…' : 'Load latest snapshot'}
@@ -779,13 +754,13 @@ function ClusterAuditDrawer({
     );
   } else if (result?.kind === 'no_release') {
     body = (
-      <DrawerMessage title="No snapshot published" onClose={onClose}>
+      <DrawerMessage title="No snapshot published">
         <p>{result.message}</p>
       </DrawerMessage>
     );
   } else if (detail.isError) {
     body = (
-      <DrawerMessage title="This cluster could not be loaded" onClose={onClose}>
+      <DrawerMessage title="This cluster could not be loaded">
         <p>{detail.error.message}</p>
         <button type="button" className="button" onClick={() => void detail.refetch()}>
           Try again
@@ -794,34 +769,38 @@ function ClusterAuditDrawer({
     );
   } else {
     body = (
-      <div className="empty-card empty-card--loading" aria-busy="true">
+      <div className="empty-card empty-card--loading" role="status" aria-busy="true">
         Loading cluster…
       </div>
     );
   }
 
   return (
-    <aside className="cluster-drawer" aria-label="Cluster audit" data-testid="cluster-audit-drawer">
+    <DetailPanel
+      label="Cluster audit"
+      closeLabel="Close cluster audit"
+      testId="cluster-audit-drawer"
+      contentClassName="cluster-drawer"
+      onClose={onClose}
+      wide
+    >
       {body}
-    </aside>
+    </DetailPanel>
   );
 }
 
-function DrawerMessage({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+function DrawerMessage({ title, children }: { title: string; children: ReactNode }) {
   return (
     <div className="cluster-drawer__message" role="status">
       <div className="cluster-drawer__message-head">
         <h2>{title}</h2>
-        <button type="button" className="icon-button" onClick={onClose} aria-label="Close cluster audit">
-          ×
-        </button>
       </div>
       {children}
     </div>
   );
 }
 
-function ClusterDetailBody({ detail, onClose }: { detail: Form4ClusterDetail; onClose: () => void }) {
+function ClusterDetailBody({ detail }: { detail: Form4ClusterDetail }) {
   const { cluster } = detail;
   const withheld = cluster.status === 'withheld';
   const facts = [
@@ -847,9 +826,6 @@ function ClusterDetailBody({ detail, onClose }: { detail: Form4ClusterDetail; on
             {cluster.ticker ? `${cluster.ticker} · ` : ''}CIK {cluster.issuerCik}
           </div>
         </div>
-        <button type="button" className="icon-button" onClick={onClose} aria-label="Close cluster audit">
-          ×
-        </button>
       </header>
 
       <div className="cluster-drawer__meta">
@@ -976,7 +952,7 @@ function TradesTable({ trades }: { trades: Form4AttributedTrade[] }) {
     <section className="cluster-drawer__section" aria-labelledby="cluster-trades-title">
       <h3 id="cluster-trades-title">Underlying trades ({formatCount(trades.length)})</h3>
       {trades.length > 0 ? (
-        <div className="table-frame">
+        <div className="table-frame" tabIndex={0}>
           <table className="evidence-table audit-trades-table" aria-label="Underlying trades">
             <thead>
               <tr>

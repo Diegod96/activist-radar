@@ -117,7 +117,11 @@ describe('demo banner & guided tour', () => {
     renderApp(demoMode);
 
     const banner = await screen.findByTestId('demo-banner');
-    expect(banner.textContent).toContain('Interactive Demo');
+    expect(banner.textContent).toContain('Includes simulated filings and thesis summaries');
+    const tour = within(banner).getByText('Guided tour');
+    expect(tour.closest('details')!.open).toBe(false);
+    fireEvent.click(tour);
+    expect(tour.closest('details')!.open).toBe(true);
     expect(banner.textContent).toContain('Read-only demo');
     expect(within(banner).getByRole('link', { name: 'Run locally for live EDGAR ingest' }).getAttribute('target')).toBe(
       '_blank',
@@ -128,14 +132,20 @@ describe('demo banner & guided tour', () => {
     // The snapshot pill is served by the in-browser app too.
     const status = await screen.findByText('Sample data');
     const panel = status.closest('[role="status"]')!;
+    fireEvent.click(status);
+    expect(status.closest('details')!.open).toBe(true);
     expect(panel.textContent).toContain('Includes simulated filings and thesis summaries');
     expect(panel.textContent).toContain('Latest filings');
     expect(panel.querySelector(`time[datetime="${payload.builtAt}"]`)).not.toBeNull();
     expect(panel.querySelector('time[datetime="2026-11-23"]')).not.toBeNull();
+    fireEvent.keyDown(status, { key: 'Escape' });
+    expect(status.closest('details')!.open).toBe(false);
+    expect(document.activeElement).toBe(status.closest('summary'));
   });
 
   it('opens the 13F overlap edge audit drawer', async () => {
     const { router } = renderApp(await bootDemo());
+    fireEvent.click(await screen.findByText('Guided tour'));
     fireEvent.click(await screen.findByTestId('tour-chip-overlap'));
 
     await waitFor(() => expect(router.state.location.pathname).toBe('/overlap'));
@@ -150,6 +160,7 @@ describe('demo banner & guided tour', () => {
 
   it('opens the KVUE / Starboard 13D campaign with its verified thesis', async () => {
     const { router } = renderApp(await bootDemo());
+    fireEvent.click(await screen.findByText('Guided tour'));
     fireEvent.click(await screen.findByTestId('tour-chip-campaign'));
 
     await waitFor(() => expect(router.state.location.pathname).toBe('/campaigns'));
@@ -165,6 +176,7 @@ describe('demo banner & guided tour', () => {
 
   it('opens the KVUE Form 4 officer cluster audit drawer', async () => {
     const { router } = renderApp(await bootDemo());
+    fireEvent.click(await screen.findByText('Guided tour'));
     fireEvent.click(await screen.findByTestId('tour-chip-cluster'));
 
     await waitFor(() => expect(router.state.location.pathname).toBe('/clusters'));
@@ -173,6 +185,42 @@ describe('demo banner & guided tour', () => {
     await waitFor(() => expect(drawer.textContent).toContain('HARTWELL'));
     expect(drawer.textContent).toContain('KVUE');
     expect(drawer.textContent).toContain('OKONKWO');
+  });
+
+  it('returns from an issuer to the filtered filing on the same release, then resets nonempty results', async () => {
+    const { router } = renderApp(await bootDemo());
+    const filing = payload.overview.items.find((item) => item.ticker === 'KVUE' && item.pillar === 'form4')!;
+    const search = { q: 'KVUE', pillar: 'form4', status: 'verified' } as const;
+    await router.navigate({ to: '/', search });
+    await waitFor(() => expect(screen.getAllByTestId('evidence-row')).toHaveLength(1));
+    fireEvent.click(screen.getByTestId('evidence-row'));
+    const dialog = await screen.findByRole('dialog', { name: 'Filing detail' });
+    fireEvent.click(within(dialog).getByRole('link', { name: 'Explore KVUE across filings' }));
+
+    const pivot = await screen.findByTestId('ticker-pivot-bar');
+    expect(router.state.location.pathname).toBe('/clusters');
+    expect(router.state.location.search).toMatchObject({ issuer: filing.issuerCik, releaseId: payload.releaseId });
+    fireEvent.click(within(pivot).getByTestId('pivot-link-13d'));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/campaigns'));
+    fireEvent.click(await screen.findByRole('link', { name: /Return to Overview/ }));
+
+    const restored = await screen.findByRole('dialog', { name: 'Filing detail' });
+    expect(restored.textContent).toContain(filing.headline);
+    expect(router.state.location.search).toMatchObject({ ...search, selected: filing.id, releaseId: payload.releaseId });
+    fireEvent.click(within(restored).getByRole('button', { name: 'Close filing detail' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Reset filters' }));
+    await waitFor(() => expect(screen.getAllByTestId('evidence-row')).toHaveLength(payload.overview.items.length));
+    expect(router.state.location.search).toEqual({ releaseId: payload.releaseId });
+  });
+
+  it('keeps a pinned release when navigating from a snapshot total and excludes unrelated filters', async () => {
+    const { router } = renderApp(await bootDemo());
+    await router.navigate({ to: '/', search: { q: 'JointCo', status: 'withheld', releaseId: payload.releaseId } });
+    const summary = await screen.findByRole('region', { name: 'Snapshot summary' });
+    fireEvent.click(within(summary).getByRole('link', { name: /13D Campaigns/ }));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/campaigns'));
+    expect(router.state.location.search).toEqual({ releaseId: payload.releaseId });
+    expect(await screen.findAllByTestId('campaign-row')).toHaveLength(payload.campaigns.campaigns.length);
   });
 
   it('renders no banner outside demo mode', async () => {
