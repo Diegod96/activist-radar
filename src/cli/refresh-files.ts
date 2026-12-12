@@ -2,7 +2,9 @@ import { link, lstat, mkdir, open, readFile, readdir, rename, rm, stat } from 'n
 import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import type { CurrentReleasePointer } from '../shared/contracts.ts';
+import { MANIFEST_FILE, releasesDirFor } from '../db/builder.ts';
+import { ReleaseManifestSchema, type CurrentReleasePointer } from '../shared/contracts.ts';
+import { sha256File } from '../shared/hash.ts';
 
 export const REFRESH_STATUS_FILE = 'refresh-status.json';
 const JOURNAL_FILE = '.promotion.json';
@@ -42,6 +44,15 @@ export async function linkFiles(source: string, dest: string, paths: string[]): 
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
     }
+  }
+}
+
+/** Parse-cache keys identify parser inputs, but a published artifact also freezes volatile metadata. */
+export async function freezeParsedExhibits(stageDir: string): Promise<void> {
+  for (const path of await collectFiles(stageDir, 'cache/parsed-exhibits')) {
+    const artifact = join(stageDir, path);
+    const sha256 = await sha256File(artifact);
+    await rename(artifact, `${artifact.slice(0, -'.json'.length)}-${sha256}.json`);
   }
 }
 
@@ -93,7 +104,17 @@ export async function cleanAttempt(stageDir: string, dataDir: string, pointer: C
   if (raw !== null) {
     const { releaseId, paths } = PromotionSchema.parse(JSON.parse(raw));
     if (releaseId !== pointer?.releaseId && releaseId !== pointer?.previousReleaseId) {
+      const manifestPath = join(releasesDirFor(dataDir), releaseId, MANIFEST_FILE);
+      const manifestText = await optional(readFile(manifestPath, 'utf8'));
+      const protectedPaths = new Set<string>();
+      if (manifestText !== null) {
+        // Rollback can remove a published release from both pointer slots. Preserve its replay inputs.
+        const manifest = ReleaseManifestSchema.parse(JSON.parse(manifestText));
+        if (manifest.releaseId !== releaseId) throw new Error('The promotion journal release does not match its manifest');
+        for (const input of manifest.inputs) protectedPaths.add(input.path);
+      }
       for (const path of paths) {
+        if (protectedPaths.has(path)) continue;
         const dest = join(dataDir, path);
         const destStat = await optional(lstat(dest, { bigint: true }));
         const stagedStat = await optional(stat(join(stageDir, path), { bigint: true }));

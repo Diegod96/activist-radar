@@ -1,22 +1,12 @@
 import { lstat, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { z } from 'zod';
-import { MANIFEST_FILE, type BuildReleaseOptions } from '../db/builder.ts';
-import { ReleaseManifestSchema } from '../shared/contracts.ts';
+import { MANIFEST_FILE } from '../db/builder.ts';
+import { ReleaseManifestSchema, type ReleaseManifest } from '../shared/contracts.ts';
 import { sha256File } from '../shared/hash.ts';
 import { quarterParts, type Checkpoint } from './refresh-state.ts';
 
-export type RefreshBuildOptions = BuildReleaseOptions & { sourceMode?: 'edgar_release' };
-
-// Accept the provenance field when the AR-4 builder is present and replay older manifests too.
-const RefreshManifestSchema = ReleaseManifestSchema.extend({
-  sourceMode: z.enum(['edgar_release', 'sample_fixtures', 'unknown']).optional(),
-});
-
-type RefreshManifest = z.infer<typeof RefreshManifestSchema>;
-
-export async function verifyRetainedManifest(dataDir: string, releasesDir: string, releaseId: string): Promise<RefreshManifest> {
-  const manifest = RefreshManifestSchema.parse(JSON.parse(await readFile(join(releasesDir, releaseId, MANIFEST_FILE), 'utf8')));
+export async function verifyRetainedManifest(dataDir: string, releasesDir: string, releaseId: string): Promise<ReleaseManifest> {
+  const manifest = ReleaseManifestSchema.parse(JSON.parse(await readFile(join(releasesDir, releaseId, MANIFEST_FILE), 'utf8')));
   if (manifest.releaseId !== releaseId || manifest.sourceMode === 'sample_fixtures') throw new Error('Invalid active release');
   const paths = new Set<string>();
   for (const input of manifest.inputs) {
@@ -39,7 +29,7 @@ export function archiveBundlePrefix(year: number, quarter: number): string {
   return `raw/13f/form13f-refresh-${year}q${quarter}-`;
 }
 
-export function checkArchiveCoverage(checkpoint: Checkpoint, manifest: RefreshManifest): void {
+export function checkArchiveCoverage(checkpoint: Checkpoint, manifest: ReleaseManifest): void {
   const paths = new Set(manifest.inputs.map((input) => input.path));
   for (const [id, archive] of Object.entries(checkpoint.archives)) {
     const number = Number(id.slice(0, 4)) * 4 + Number(id[6]) - 1;
@@ -51,7 +41,7 @@ export function checkArchiveCoverage(checkpoint: Checkpoint, manifest: RefreshMa
 }
 
 export async function selectRefreshInputs(
-  stageDir: string, staged: string[], manifest: RefreshManifest | null, checkpoint: Checkpoint,
+  stageDir: string, staged: string[], manifest: ReleaseManifest | null, checkpoint: Checkpoint,
 ): Promise<ReadonlyMap<string, string>> {
   const archives = new Map(Object.entries(checkpoint.archives).map(([id, archive]) => [
     id.toLowerCase().replace('-', ''), archive.bundlePath,

@@ -5,7 +5,7 @@ import { basename, join, relative, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { buildRelease, CURRENT_POINTER_FILE, isCampaign13dInput, isValidReleaseId, readCurrentPointer, releasesDirFor } from '../db/builder.ts';
+import { buildRelease, CURRENT_POINTER_FILE, isCampaign13dInput, isValidReleaseId, readCurrentPointer, releasesDirFor, type BuildReleaseOptions } from '../db/builder.ts';
 import { acquireBuildLock, BuildLockHeldError } from '../db/lock.ts';
 import { buildForm13fBulkZipUrl, buildQuarterlyMasterIdxUrl, buildSeedActivistMap, FORM4_FORMS, FORM13F_FORMS, FORM13F_POST_2023_CUTOFF, parseMasterIdx, SCHEDULE_13D_FORMS, type MasterIdxEntry } from '../sec/edgar-index.ts';
 import { SecHttpError, type SecFetcherOptions } from '../sec/fetcher.ts';
@@ -13,12 +13,12 @@ import { SeedActivistsConfigSchema, type CurrentReleasePointer, type SeedActivis
 import { canonicalJson, sha256Buffer, sha256String } from '../shared/hash.ts';
 import { disableLangSmithUnlessEnabled } from './env.ts';
 import { extractCampaigns, type ExtractCampaignsOptions } from './extract.ts';
-import { DEFAULT_SEED_FILE, ingest13dFilings, ingest13fFilings, ingestForm4Filings } from './ingest.ts';
+import { DEFAULT_SEED_FILE, ingest13dFilings, ingest13fFilings, ingestForm4Filings, type Ingest13dOptions } from './ingest.ts';
 import { archiveWindow, dateWindow, isoDay, quarterNumber, quarterParts, readCheckpoint, writeCheckpoint, type Checkpoint, type DailySource } from './refresh-state.ts';
 import { runRefreshSchedule } from './refresh-schedule.ts';
-import { checkStatusPath, cleanAttempt, collectFiles, linkFiles, optional, promoteAttempt, writeStatus } from './refresh-files.ts';
+import { checkStatusPath, cleanAttempt, collectFiles, freezeParsedExhibits, linkFiles, optional, promoteAttempt, writeStatus } from './refresh-files.ts';
 import { IncompleteSecResponseError, RefreshFetcher } from './refresh-index.ts';
-import { archiveBundlePrefix, checkArchiveCoverage, selectRefreshInputs, verifyRetainedManifest, type RefreshBuildOptions } from './refresh-inputs.ts';
+import { archiveBundlePrefix, checkArchiveCoverage, selectRefreshInputs, verifyRetainedManifest } from './refresh-inputs.ts';
 
 export { REFRESH_STATUS_FILE } from './refresh-files.ts';
 type Stage = 'config' | 'lock' | '13d' | 'form4' | '13f' | 'extract' | 'build' | 'status' | 'complete';
@@ -60,7 +60,9 @@ const CLI_OPTIONS = {
 } as const;
 
 function readArguments(args: string[]) {
-  return parseArgs({ args, options: CLI_OPTIONS, allowPositionals: false }).values;
+  const values = parseArgs({ args, options: CLI_OPTIONS, allowPositionals: false }).values;
+  if (values['data-dir'] === '') throw new Error('Data directory is empty');
+  return values;
 }
 
 function integer(value: string | undefined, fallback: number, min: number, max: number): number {
@@ -75,6 +77,7 @@ interface RefreshRuntime {
   now?: () => Date;
   sec?: Omit<SecFetcherOptions, 'userAgent'>;
   modelInvoker?: ExtractCampaignsOptions['modelInvoker'];
+  liteParse?: Ingest13dOptions['liteParse'];
 }
 
 function selectDailyRows(entries: MasterIdxEntry[], seen: Set<string>, limit: number): MasterIdxEntry[] {
@@ -138,10 +141,10 @@ async function importArchive(
 ): Promise<void> {
   const { id, year, quarter } = quarterParts(q);
   const indexUrl = buildQuarterlyMasterIdxUrl(year, quarter);
-  const index = await fetcher.index(indexUrl);
+  const index = await fetcher.index(year, quarter);
   const expected = new Set(parseMasterIdx(index, {
     forms: FORM13F_FORMS, allowedCiks: seedCiks, minDateFiled: FORM13F_POST_2023_CUTOFF,
-  }).map(({ accession }) => accession));
+  }).filter(({ dateFiled }) => quarterNumber(new Date(dateFiled)) === q).map(({ accession }) => accession));
   const url = buildForm13fBulkZipUrl(year, quarter);
   const data = await fetcher.fetchBuffer(url);
   const sha256 = sha256Buffer(data);
@@ -170,7 +173,7 @@ export async function runRefresh(args: string[], runtime: RefreshRuntime = {}): 
   const env = runtime.env ?? process.env;
   const now = runtime.now ?? (() => new Date());
   const values = (() => { try { return readArguments(args); } catch { return null; } })();
-  if (!values || values['data-dir'] === '') {
+  if (!values) {
     return { status: 'failed', stage: 'config', completedAt: now().toISOString(), releaseId: null, error: 'Invalid refresh command arguments.' };
   }
   const dataDir = resolve(values['data-dir'] || env.ACTIVIST_DATA_DIR || 'data');
@@ -252,9 +255,9 @@ export async function runRefresh(args: string[], runtime: RefreshRuntime = {}): 
     const lastIndex = quarterNumber(new Date(days.end));
     for (let q = firstIndex; q <= lastIndex; q++) {
       const { year, quarter } = quarterParts(q);
-      const index = await fetcher.index(buildQuarterlyMasterIdxUrl(year, quarter));
+      const index = await fetcher.index(year, quarter);
       indexEntries.push(...parseMasterIdx(index, { minDateFiled: days.start, forms: new Set([...SCHEDULE_13D_FORMS, ...FORM4_FORMS]) })
-        .filter((entry) => entry.dateFiled <= days.end));
+        .filter(({ dateFiled }) => dateFiled <= days.end && quarterNumber(new Date(dateFiled)) === q));
     }
     const recent = (source: DailySource) => new Set(Object.values(checkpoint.seen).flatMap((seen) => seen[source]));
     const schedule13d = selectDailyRows(indexEntries.filter((e) => SCHEDULE_13D_FORMS.has(e.formType) && seedCiks.has(e.cik)), recent('13d'), limit);
@@ -262,7 +265,7 @@ export async function runRefresh(args: string[], runtime: RefreshRuntime = {}): 
     const ownership = selectDailyRows(indexEntries.filter((e) => FORM4_FORMS.has(e.formType)), recent('form4'), limit);
     stage = '13d';
     checkDailyResult(await ingest13dFilings({ fetcher, dataDir: stageDir, seedConfig,
-      indexUrls: fetcher.select(schedule13d), limit: schedule13d.length, cloudClient: null }), schedule13d.length);
+      indexUrls: fetcher.select(schedule13d), limit: schedule13d.length, cloudClient: null, liteParse: runtime.liteParse }), schedule13d.length);
     stage = 'form4';
     checkDailyResult(await ingestForm4Filings({ fetcher, dataDir: stageDir,
       indexUrls: fetcher.select(ownership), limit: ownership.length }), ownership.length);
@@ -294,13 +297,14 @@ export async function runRefresh(args: string[], runtime: RefreshRuntime = {}): 
     checkpoint.activeAiProfile = activeAiProfile;
 
     stage = 'build';
+    await freezeParsedExhibits(stageDir);
     const inputs = [...await collectFiles(stageDir, 'raw'), ...await collectFiles(stageDir, 'cache')];
     const changed = schedule13d.length > 0 || ownership.length > 0 || canonicalJson(checkpoint) !== canonicalJson(previous);
     if (changed || newExtractions) {
       const nextId = `refresh-${randomUUID()}`;
       const inputHashes = await selectRefreshInputs(stageDir, inputs, activeManifest, checkpoint);
-      const sourceMode = (!activeManifest || (previous && activeManifest.sourceMode === 'edgar_release')) ? 'edgar_release' : undefined;
-      const options: RefreshBuildOptions = { dataDir, activeAiProfile, releaseId: nextId, inputHashes, sourceMode,
+      const sourceMode = activeManifest && activeManifest.sourceMode !== 'edgar_release' ? 'unknown' : 'edgar_release';
+      const options: BuildReleaseOptions = { dataDir, activeAiProfile, releaseId: nextId, inputHashes, sourceMode,
         onLockAcquired: async () => {
           if ((await readPointer(releasesDir))?.releaseId !== pointer?.releaseId) {
             throw new RefreshFailure('The current release changed during refresh. Retry the attempt.');

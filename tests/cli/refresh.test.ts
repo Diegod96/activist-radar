@@ -5,13 +5,15 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { REFRESH_STATUS_FILE, runRefresh } from '../../src/cli/refresh.ts';
-import { cleanAttempt, promoteAttempt } from '../../src/cli/refresh-files.ts';
+import { buildSampleDemoRelease } from '../../src/cli/export-demo.ts';
+import { cleanAttempt, linkFiles, promoteAttempt } from '../../src/cli/refresh-files.ts';
 import { scheduleInterval } from '../../src/cli/refresh-schedule.ts';
 import { archiveWindow, readCheckpoint } from '../../src/cli/refresh-state.ts';
 import { buildRelease, CURRENT_POINTER_FILE, isCompanyTickersInput, isForm13fInput, MANIFEST_FILE, mergeForm13fBundles, readCurrentPointer, releasesDirFor } from '../../src/db/builder.ts';
 import { sha256String } from '../../src/shared/hash.ts';
 import { ReleaseManifestSchema } from '../../src/shared/contracts.ts';
 import { acquireBuildLock } from '../../src/db/lock.ts';
+import { rollbackSnapshot } from '../../src/db/refresh-operations.ts';
 import { SnapshotManager } from '../../src/db/snapshot-manager.ts';
 import {
   buildCompanyTickersUrl, buildFilingDocumentUrl, buildFilingIndexUrl, buildForm13fBulkZipUrl,
@@ -252,6 +254,66 @@ describe('incremental refresh', () => {
     expect(replay.inputs.filter(isForm13fInput)).toEqual(refreshedManifest.inputs.filter(isForm13fInput));
   });
 
+  it('preserves a committed journal across rollback and publishes a new edition of the same PDF', async () => {
+    const f = await fixture();
+    const first = await f.run();
+    expect(first.status).toBe('success');
+    const accession = '0001517137-26-000005';
+    const pdfUrl = buildFilingDocumentUrl(SEED, accession, 'letter.pdf');
+    const filing = `1517137|Seed|SCHEDULE 13D|2026-11-16|edgar/data/1517137/${accession}.txt`;
+    f.routes.set(INDEX_Q4, index(initial13dRow, form4Row(FORM4_A), filing));
+    f.routes.set(buildFilingIndexUrl(SEED, accession), `
+      Accepted</div><div class="info">2026-11-16 16:30:00</div>
+      <table class="tableFile" summary="Document Format Files">
+      <tr><td>2</td><td>Letter</td><td><a href="${new URL(pdfUrl).pathname}">letter.pdf</a></td><td>EX-99.1</td><td>100</td></tr>
+      </table>`);
+    f.routes.set(buildFilingDocumentUrl(SEED, accession, 'primary_doc.xml'), schedule13dXml.replace('320193', '320194'));
+    f.routes.set(pdfUrl, Buffer.from('%PDF-1.4 fixture parsed by the injected local adapter'));
+    const parse = vi.fn(async () => ({ totalPages: 1, pages: [{ pageNum: 1, text: 'The board received a letter.' }] }));
+    const runtime = { ...f.runtime, liteParse: { parse } };
+    f.setToday('2026-11-17');
+    vi.setSystemTime(new Date('2026-11-17T12:00:00Z'));
+    try {
+      const published = await runRefresh(f.args, runtime);
+      expect(published.status).toBe('success');
+      const manifestText = await readFile(join(f.releases, published.releaseId!, MANIFEST_FILE), 'utf8');
+      const publishedManifest = ReleaseManifestSchema.parse(JSON.parse(manifestText));
+      const original = publishedManifest.inputs.find(({ kind }) => kind === 'parsed_exhibit')!;
+      const saved = join(f.dir, 'displaced-manifest.json');
+      await writeFile(saved, manifestText);
+      const originalBytes = await readFile(join(f.dir, original.path), 'utf8');
+      expect(JSON.parse(originalBytes).createdAt).toBe('2026-11-17T12:00:00.000Z');
+
+      // Restore the stage links and journal left by a crash immediately after publication.
+      const initial = ReleaseManifestSchema.parse(JSON.parse(await readFile(join(f.releases, first.releaseId!, MANIFEST_FILE), 'utf8')));
+      const initialPaths = new Set(initial.inputs.map(({ path }) => path));
+      const paths = publishedManifest.inputs.map(({ path }) => path).filter((path) => !initialPaths.has(path));
+      const stageDir = join(f.releases, '.refresh', 'attempt');
+      await linkFiles(f.dir, stageDir, paths);
+      await writeFile(join(stageDir, '.promotion.json'), JSON.stringify({ releaseId: published.releaseId, paths }));
+      expect(await rollbackSnapshot({ dataDir: f.dir, expectedCurrent: published.releaseId!, targetReleaseId: first.releaseId! }))
+        .toMatchObject({ status: 'rolled_back', releaseId: first.releaseId });
+      expect(await readCurrentPointer(f.releases)).toMatchObject({ releaseId: first.releaseId, previousReleaseId: null });
+
+      f.setToday('2026-11-18');
+      vi.setSystemTime(new Date('2026-11-18T12:00:00Z'));
+      const refreshed = await runRefresh(f.args, runtime);
+      expect(refreshed.status).toBe('success');
+      expect(parse).toHaveBeenCalledTimes(2);
+      const refreshedManifest = ReleaseManifestSchema.parse(JSON.parse(await readFile(join(f.releases, refreshed.releaseId!, MANIFEST_FILE), 'utf8')));
+      const replacement = refreshedManifest.inputs.filter(({ kind }) => kind === 'parsed_exhibit');
+      expect(replacement).toHaveLength(1);
+      expect(replacement[0]!.path).not.toBe(original.path);
+      expect(JSON.parse(await readFile(join(f.dir, replacement[0]!.path), 'utf8')).createdAt).toBe('2026-11-18T12:00:00.000Z');
+      expect(await readFile(join(f.dir, original.path), 'utf8')).toBe(originalBytes);
+      await expect(readdir(stageDir)).rejects.toMatchObject({ code: 'ENOENT' });
+      const replay = await buildRelease({ dataDir: f.dir, fromManifestPath: saved, releaseId: 'replay-displaced-pdf' });
+      expect(replay.inputs).toEqual(publishedManifest.inputs);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['missing', 'changed'] as const)('fails before contacting the SEC when a retained input is %s', async (problem) => {
     const f = await fixture();
     const first = await f.run();
@@ -292,12 +354,36 @@ describe('incremental refresh', () => {
     expect(await f.run()).toMatchObject({ status: 'failed', stage: '13f', releaseId: first.releaseId, error: expect.stringContaining('missing seed accessions') });
   });
 
+  it('rejects empty or wrong-quarter indexes and accepts in-quarter rows with no matching forms', async () => {
+    const f = await fixture();
+    const setIndex = (url: string, body: string) => {
+      f.routes.set(url, body);
+      f.headers.set(url, { 'content-length': String(Buffer.byteLength(body)) });
+    };
+    for (const body of [index(), index(initial13fRow)]) {
+      setIndex(INDEX_Q4, body);
+      expect(await f.run()).toMatchObject({ status: 'failed', stage: '13d', releaseId: null, error: expect.stringContaining('requested quarter') });
+    }
+    setIndex(INDEX_Q4, index(initial13dRow.replace('SCHEDULE 13D', '10-K')));
+    for (const body of [index(), index(initial13dRow)]) {
+      f.requested.length = 0;
+      setIndex(INDEX_Q3, body);
+      expect(await f.run()).toMatchObject({ status: 'failed', stage: '13f', releaseId: null, error: expect.stringContaining('requested quarter') });
+      expect(f.requested.map(({ url }) => url)).toEqual([INDEX_Q4, INDEX_Q3]);
+      expect(await readCurrentPointer(f.releases)).toBeNull();
+    }
+    setIndex(INDEX_Q3, index(initial13fRow.replace('13F-HR', '10-K')));
+    const attempt = await f.run();
+    expect(attempt.status).toBe('success');
+    expect(await f.checkpoint(attempt.releaseId!)).toMatchObject({ throughDate: '2026-11-15', seen: {}, throughQuarter: '2026-Q3' });
+  });
+
   it('only attests a clean selection and keeps a pre-existing unknown release unknown', async () => {
     const clean = await fixture();
     const cleanResult = await clean.run();
     expect(cleanResult.status).toBe('success');
     const cleanManifest = JSON.parse(await readFile(join(clean.releases, cleanResult.releaseId!, MANIFEST_FILE), 'utf8'));
-    if ('sourceMode' in cleanManifest) expect(cleanManifest.sourceMode).toBe('edgar_release');
+    expect(cleanManifest.sourceMode).toBe('edgar_release');
 
     const manual = await fixture();
     await mkdir(join(manual.dir, 'raw/form4'), { recursive: true });
@@ -310,11 +396,40 @@ describe('incremental refresh', () => {
     expect(blendedManifest.inputs).toContainEqual(expect.objectContaining({ path: 'raw/form4/manual.json' }));
   });
 
+  it.each(['manual build', 'manifest replay'] as const)('carries verified EDGAR provenance from a %s with no checkpoint', async (base) => {
+    const f = await fixture();
+    await mkdir(join(f.dir, 'raw/form4'), { recursive: true });
+    await writeFile(join(f.dir, 'raw/form4/manual.json'), '[]');
+    let prior = await buildRelease({ dataDir: f.dir, releaseId: 'attested-base', sourceMode: 'edgar_release' });
+    if (base === 'manifest replay') {
+      prior = await buildRelease({ dataDir: f.dir, releaseId: 'replayed-base', fromManifestPath: join(f.releases, prior.releaseId, MANIFEST_FILE) });
+    }
+    expect(await f.checkpoint(prior.releaseId)).toBeNull();
+    expect(prior.sourceMode).toBe('edgar_release');
+    const result = await f.run();
+    expect(result.status).toBe('success');
+    const manifest = ReleaseManifestSchema.parse(JSON.parse(await readFile(join(f.releases, result.releaseId!, MANIFEST_FILE), 'utf8')));
+    expect(manifest.sourceMode).toBe('edgar_release');
+    expect(manifest.inputs).toContainEqual(prior.inputs[0]);
+  });
+
+  it('rejects the isolated sample release before ingest', async () => {
+    const f = await fixture();
+    await buildSampleDemoRelease(f.dir);
+    const sample = await readCurrentPointer(f.releases);
+    expect(sample?.releaseId).toBeTruthy();
+    expect(await f.run()).toMatchObject({ status: 'failed', stage: 'config', releaseId: sample?.releaseId });
+    expect(f.requested).toEqual([]);
+    expect(await readCurrentPointer(f.releases)).toEqual(sample);
+  });
+
   it('verifies the selected bytes under the builder lock and rejects missing paths', async () => {
     const f = await fixture();
     const path = 'raw/form4/expected.json';
     const inputHashes = new Map([[path, sha256String('[]')]]);
     await mkdir(join(f.dir, 'raw/form4'), { recursive: true });
+    await expect(buildRelease({ dataDir: f.dir, inputHashes, fromManifestPath: 'unused.json' })).rejects
+      .toThrow('Cannot combine manifest replay and input hashes');
     await expect(buildRelease({ dataDir: f.dir, inputHashes })).rejects.toThrow('A selected build input is missing');
     await writeFile(join(f.dir, path), '[]');
     await expect(buildRelease({ dataDir: f.dir, inputHashes,
@@ -440,6 +555,20 @@ describe('incremental refresh', () => {
     const result = JSON.parse(lines[0]!);
     expect(result).toMatchObject({ status: 'failed', stage: 'config', releaseId: null, error: expect.stringContaining('SEC_USER_AGENT') });
     expect(JSON.parse(await readFile(f.statusPath, 'utf8'))).toEqual(result);
+  }, 15_000);
+
+  it('rejects an empty scheduled data directory before spawning either child', async () => {
+    const f = await fixture();
+    expect(await runRefresh(['--data-dir='], { ...f.runtime, env: { ...f.runtime.env, ACTIVIST_DATA_DIR: f.dir } }))
+      .toMatchObject({ status: 'failed', stage: 'config', releaseId: null });
+    const invocation = promisify(execFile)(process.execPath, ['--import', 'tsx', 'src/cli/refresh.ts', '--schedule', '--data-dir='], {
+      env: { ...process.env, ACTIVIST_DATA_DIR: f.dir, ACTIVIST_REFRESH_INTERVAL_MINUTES: '1',
+        ACTIVIST_BOOTSTRAP_SAMPLE: 'false', PORT: 'invalid-port', SEC_USER_AGENT: '' },
+      timeout: 14_000,
+    });
+    const failure = await invocation.catch((error: { code: number; stdout: string; stderr: string }) => error);
+    expect(failure).toMatchObject({ code: 1, stdout: '', stderr: '[refresh schedule] Invalid scheduling arguments.\n' });
+    expect(await readdir(f.dir)).toEqual([]);
   }, 15_000);
 
   it('leaves the schedule disabled by default and accepts only bounded intervals', () => {

@@ -1,7 +1,8 @@
 import { z } from 'zod';
-import { FORM4_FORMS, FORM13F_FORMS, SCHEDULE_13D_FORMS } from '../sec/edgar-index.ts';
+import { buildQuarterlyMasterIdxUrl, FORM4_FORMS, FORM13F_FORMS, SCHEDULE_13D_FORMS } from '../sec/edgar-index.ts';
 import { SecFetcher } from '../sec/fetcher.ts';
 import type { MasterIdxEntry } from '../sec/edgar-index.ts';
+import { quarterNumber } from './refresh-state.ts';
 
 const INDEX_HEADER = 'CIK|Company Name|Form Type|Date Filed|Filename';
 const RELEVANT_FORMS = new Set([...SCHEDULE_13D_FORMS, ...FORM4_FORMS, ...FORM13F_FORMS]);
@@ -10,7 +11,7 @@ const FILTERED_INDEX = 'refresh:master.idx';
 
 export class IncompleteSecResponseError extends Error {}
 
-function validateIndex(text: string, expectedLength: string | null): void {
+function validateIndex(text: string, expectedLength: string | null, requestedQuarter: number): void {
   const lines = text.split(/\r?\n/);
   const header = lines.findIndex((line) => line.trim() === INDEX_HEADER);
   const divider = lines.findIndex((line, index) => index > header && /^-{5,}\s*$/.test(line));
@@ -18,6 +19,7 @@ function validateIndex(text: string, expectedLength: string | null): void {
     || (expectedLength !== null && Buffer.byteLength(text) !== Number(expectedLength))) {
     throw new IncompleteSecResponseError('SEC returned an incomplete or invalid master index.');
   }
+  let hasQuarterRows = false;
   for (const row of lines.slice(divider + 1)) {
     if (!row.trim()) continue;
     const fields = row.split('|').map((field) => field.trim());
@@ -25,13 +27,17 @@ function validateIndex(text: string, expectedLength: string | null): void {
     if (fields.length !== 5 || fields.some((field) => !field)) {
       throw new IncompleteSecResponseError('SEC returned a truncated master index row.');
     }
-    if (!RELEVANT_FORMS.has(form!)) continue;
+    const relevant = RELEVANT_FORMS.has(form!);
+    if (hasQuarterRows && !relevant) continue;
     const isoDate = date!.replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3');
-    if (!/^\d{1,10}$/.test(cik!) || Number(cik) === 0 || !INDEX_DATE.safeParse(isoDate).success
-      || !/^edgar\/data\/\d{1,10}\/\d{10}-\d{2}-\d{6}\.txt$/i.test(path!)) {
+    const validRow = /^\d{1,10}$/.test(cik!) && Number(cik) > 0 && INDEX_DATE.safeParse(isoDate).success
+      && /^edgar\/data\/\d{1,10}\/\d{10}-\d{2}-\d{6}\.txt$/i.test(path!);
+    if (relevant && !validRow) {
       throw new IncompleteSecResponseError('SEC returned a malformed relevant master index row.');
     }
+    if (validRow && quarterNumber(new Date(isoDate)) === requestedQuarter) hasQuarterRows = true;
   }
+  if (!hasQuarterRows) throw new IncompleteSecResponseError('SEC master index contains no filing rows for the requested quarter.');
 }
 
 function contentLength(response: Response): string | null {
@@ -45,7 +51,8 @@ export class RefreshFetcher extends SecFetcher {
   private selectedIndex = INDEX_HEADER;
   archive: { url: string; data: Buffer } | undefined;
 
-  async index(url: string): Promise<string> {
+  async index(year: number, quarter: 1 | 2 | 3 | 4): Promise<string> {
+    const url = buildQuarterlyMasterIdxUrl(year, quarter);
     const cached = this.indexCache.get(url);
     if (cached !== undefined) return cached;
     const response = await super.fetch(url);
@@ -54,7 +61,7 @@ export class RefreshFetcher extends SecFetcher {
       throw new IncompleteSecResponseError('SEC returned a partial master index response.');
     }
     const text = await response.text();
-    validateIndex(text, contentLength(response));
+    validateIndex(text, contentLength(response), year * 4 + quarter - 1);
     this.indexCache.set(url, text);
     return text;
   }
