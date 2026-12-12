@@ -207,7 +207,11 @@ describe('demo banner & guided tour', () => {
     const restored = await screen.findByRole('dialog', { name: 'Filing detail' });
     expect(restored.textContent).toContain(filing.headline);
     expect(router.state.location.search).toMatchObject({ ...search, selected: filing.id, releaseId: payload.releaseId });
+    const row = screen.getByTestId('evidence-row');
+    const focus = vi.spyOn(row, 'focus');
     fireEvent.click(within(restored).getByRole('button', { name: 'Close filing detail' }));
+    await waitFor(() => expect(document.activeElement).toBe(row));
+    expect(focus.mock.calls.at(-1)?.[0]?.preventScroll).not.toBe(true);
     fireEvent.click(await screen.findByRole('button', { name: 'Reset filters' }));
     await waitFor(() => expect(screen.getAllByTestId('evidence-row')).toHaveLength(payload.overview.items.length));
     expect(router.state.location.search).toEqual({ releaseId: payload.releaseId });

@@ -56,7 +56,7 @@ import {
   shortReleaseId,
 } from './format.ts';
 import { DetailPanel } from './detail-panel.tsx';
-import { ResultsMeta, SearchField } from './filters.tsx';
+import { PinnedSnapshot, ResultsMeta, SearchField } from './filters.tsx';
 import { PivotIssuerButton, TickerPivotBar, useIssuerPivot } from './pivot-bar.tsx';
 import { keepSnapshotData, usePinnedRelease, type WorkspaceSearch } from './state.ts';
 
@@ -319,14 +319,7 @@ export function OverlapView(): ReactElement {
               {showGraph ? 'Hide Overlap Graph' : 'Show Overlap Graph'}
             </button>
           )}
-          {urlReleaseId && (
-            <div className="pinned" data-testid="pinned-release">
-              Viewing snapshot <span className="mono">{shortReleaseId(urlReleaseId)}</span>
-              <button type="button" className="link-button" onClick={refreshToLatest}>
-                Return to latest
-              </button>
-            </div>
-          )}
+          <PinnedSnapshot onReturn={refreshToLatest} />
         </div>
         {commonStockOnly && (
           <p className="toolbar-caption" data-testid="common-stock-caption">
@@ -943,6 +936,7 @@ function DrawerShell<T>({
       onClose={onClose}
       wide
     >
+      <PinnedSnapshot onReturn={onLoadLatest} />
       {body}
     </DetailPanel>
   );

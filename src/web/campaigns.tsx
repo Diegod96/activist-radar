@@ -17,7 +17,7 @@ import type {
 } from '../shared/contracts.ts';
 import { fetchCampaignDetail, fetchCampaigns, type CampaignsResult } from './api/client.ts';
 import { DetailPanel } from './detail-panel.tsx';
-import { FilterSelect, ResultsMeta, SearchField } from './filters.tsx';
+import { FilterSelect, PinnedSnapshot, ResultsMeta, SearchField } from './filters.tsx';
 import { Item4DiffView } from './diff-view.tsx';
 import {
   ACTION_STANCE_LABEL,
@@ -252,14 +252,7 @@ export function CampaignsWorkspace(): ReactElement {
             value={search.thesis}
             onChange={(value) => setSearch({ thesis: value })}
           />
-          {urlReleaseId && (
-            <div className="pinned" data-testid="pinned-release">
-              Viewing snapshot <span className="mono">{shortReleaseId(urlReleaseId)}</span>
-              <button type="button" className="link-button" onClick={refreshToLatest}>
-                Return to latest
-              </button>
-            </div>
-          )}
+          <PinnedSnapshot onReturn={refreshToLatest} />
         </div>
 
         {envelope ? (
@@ -660,6 +653,7 @@ function CampaignDetailPanel({
       onClose={onClose}
       wide
     >
+      <PinnedSnapshot onReturn={onLoadLatest} />
       {body}
     </DetailPanel>
   );

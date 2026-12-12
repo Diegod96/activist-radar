@@ -1,6 +1,23 @@
+import { getRouteApi } from '@tanstack/react-router';
 import type { ReactNode } from 'react';
-import { formatDateTime } from './format.ts';
+import { formatDateTime, shortReleaseId } from './format.ts';
 import { Icon } from './icons.tsx';
+
+const rootApi = getRouteApi('__root__');
+
+/** A modal makes the toolbar inert, so render the same snapshot action inside it. */
+export function PinnedSnapshot({ onReturn }: { onReturn: () => void }) {
+  const { releaseId } = rootApi.useSearch();
+  if (!releaseId) return null;
+  return (
+    <div className="pinned" data-testid="pinned-release">
+      Viewing snapshot <span className="mono">{shortReleaseId(releaseId)}</span>
+      <button type="button" className="link-button" onClick={onReturn}>
+        Return to latest
+      </button>
+    </div>
+  );
+}
 
 interface FilterProps<T extends string> {
   label: string;

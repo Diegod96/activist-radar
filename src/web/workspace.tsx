@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type KeyboardEvent, type ReactElement } fr
 import type { ApiEnvelope, OverviewData, OverviewItem, OverviewQueryOptions, Pillar } from '../shared/contracts.ts';
 import { fetchOverview, type OverviewResult } from './api/client.ts';
 import { DetailPanel } from './detail-panel.tsx';
-import { FilterGroup, ResultsMeta, SearchField } from './filters.tsx';
+import { FilterGroup, PinnedSnapshot, ResultsMeta, SearchField } from './filters.tsx';
 import {
   formatCount,
   formatFiledDate,
@@ -210,14 +210,7 @@ export function Workspace({ scope }: { scope: Pillar | null }): ReactElement {
             value={search.status}
             onChange={(value) => setSearch({ status: value })}
           />
-          {urlReleaseId && (
-            <div className="pinned" data-testid="pinned-release">
-              Viewing snapshot <span className="mono">{shortReleaseId(urlReleaseId)}</span>
-              <button type="button" className="link-button" onClick={returnToLatest}>
-                Return to latest
-              </button>
-            </div>
-          )}
+          <PinnedSnapshot onReturn={returnToLatest} />
         </div>
 
         {envelope ? (
@@ -271,7 +264,7 @@ export function Workspace({ scope }: { scope: Pillar | null }): ReactElement {
         ) : null}
       </div>
 
-      {selectedItem && <EvidenceDrawer item={selectedItem} onClose={() => setSearch({ selected: undefined })} />}
+      {selectedItem && <EvidenceDrawer item={selectedItem} onLoadLatest={returnToLatest} onClose={() => setSearch({ selected: undefined })} />}
     </div>
   );
 }
@@ -408,7 +401,7 @@ function EvidenceTable({
   );
 }
 
-function EvidenceDrawer({ item, onClose }: { item: OverviewItem; onClose: () => void }) {
+function EvidenceDrawer({ item, onClose, onLoadLatest }: { item: OverviewItem; onClose: () => void; onLoadLatest: () => void }) {
   return (
     <DetailPanel
       label="Filing detail"
@@ -417,6 +410,7 @@ function EvidenceDrawer({ item, onClose }: { item: OverviewItem; onClose: () => 
       contentClassName="drawer"
       onClose={onClose}
     >
+      <PinnedSnapshot onReturn={onLoadLatest} />
       <div className="drawer__header">
         <div>
           <div className="drawer__eyebrow">{PILLAR_LABEL[item.pillar]} filing</div>

@@ -37,7 +37,7 @@ import type {
 } from '../shared/contracts.ts';
 import { fetchClusterDetail, fetchClusters, type ClustersResult } from './api/client.ts';
 import { DetailPanel } from './detail-panel.tsx';
-import { FilterGroup, ResultsMeta, SearchField } from './filters.tsx';
+import { FilterGroup, PinnedSnapshot, ResultsMeta, SearchField } from './filters.tsx';
 import {
   CLUSTER_WINDOW_LABEL,
   FORM4_PLAN_STATUS_LABEL,
@@ -332,14 +332,7 @@ export function ClustersWorkspace(): ReactElement {
               </select>
             </label>
           )}
-          {urlReleaseId && (
-            <div className="pinned" data-testid="pinned-release">
-              Viewing snapshot <span className="mono">{shortReleaseId(urlReleaseId)}</span>
-              <button type="button" className="link-button" onClick={refreshToLatest}>
-                Return to latest
-              </button>
-            </div>
-          )}
+          <PinnedSnapshot onReturn={refreshToLatest} />
         </div>
 
         {envelope ? (
@@ -784,6 +777,7 @@ function ClusterAuditDrawer({
       onClose={onClose}
       wide
     >
+      <PinnedSnapshot onReturn={onLoadLatest} />
       {body}
     </DetailPanel>
   );

@@ -42,8 +42,12 @@ export function DetailPanel({ label, closeLabel, testId, contentClassName, onClo
       if (window.scrollX !== priorScrollX || window.scrollY !== priorScrollY) {
         window.scrollTo(priorScrollX, priorScrollY);
       }
-      const restore = priorFocus?.isConnected && priorFocus !== document.body ? priorFocus : selected;
-      if (restore?.isConnected) restore.focus({ preventScroll: true });
+      if (priorFocus?.isConnected && priorFocus !== document.body) {
+        priorFocus.focus({ preventScroll: true });
+      } else if (selected?.isConnected) {
+        // A deep link or pivot return has no live opener. Reveal the row we're focusing.
+        selected.focus();
+      }
     };
   }, []);
 
