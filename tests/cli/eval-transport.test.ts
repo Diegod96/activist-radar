@@ -15,6 +15,7 @@ import { makeTempDir } from '../ai/fixtures.ts';
 
 const PROFILES = [...DEFAULT_EVAL_PROFILES, 'google:gemini-2.5-pro-002'];
 const RESPONSES_PROFILE = 'openai:gpt-5.2-pro-2026-08-01';
+const COMPLETION_PROFILES = [...PROFILES, RESPONSES_PROFILE];
 const PROVIDER_KEYS = {
   ANTHROPIC_API_KEY: 'fake-anthropic-key',
   OPENAI_API_KEY: 'fake-openai-key',
@@ -207,14 +208,88 @@ describe('eval transport boundary', () => {
     ['anthropic', '/v1/messages', { content: [], stop_reason: 'refusal' }],
     ['openai', '/v1/chat/completions', { choices: [{ message: { role: 'assistant' }, finish_reason: 'content_filter' }] }],
     ['openai', '/v1/responses', {
-      status: 'incomplete', incomplete_details: { reason: 'content_filter' }, output: [{ type: 'message', role: 'assistant', content: [] }],
+      status: 'incomplete', incomplete_details: { reason: 'content_filter' },
+      output: [{ type: 'message', role: 'assistant', status: 'incomplete', content: [] }],
     }],
     ['openai', '/v1/responses', {
-      status: 'completed', output: [{ type: 'message', role: 'assistant', content: [{ type: 'refusal', refusal: 'test refusal' }] }],
+      status: 'completed',
+      output: [{ type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'refusal', refusal: 'test refusal' }] }],
     }],
     ['google', '/v1beta/models/test:generateContent', { candidates: [{ finishReason: 'SAFETY' }] }],
   ] as const)('accepts an explicit refusal or safety block in a valid %s envelope', async (provider, path, payload) => {
-    await expect(verifyProviderEnvelope(provider, Response.json(payload), path)).resolves.toBeUndefined();
+    await expect(verifyProviderEnvelope(provider, Response.json(payload), path)).resolves.toBe('model_failure');
+  });
+
+  it('rejects missing, unknown and suspended Anthropic stop reasons even with parseable content', async () => {
+    const content = [{ type: 'text', text: '{"catalysts":[]}' }];
+    for (const stop_reason of [undefined, null, 'unknown-reason', 'pause_turn', 'tool_use']) {
+      await expect(verifyProviderEnvelope('anthropic', Response.json({ content, stop_reason })))
+        .rejects.toHaveProperty('name', 'InvalidProviderEnvelopeError');
+    }
+    for (const stop_reason of ['end_turn', 'stop_sequence']) {
+      await expect(verifyProviderEnvelope('anthropic', Response.json({ content, stop_reason }))).resolves.toBe('complete');
+    }
+    for (const stop_reason of ['max_tokens', 'model_context_window_exceeded', 'refusal']) {
+      await expect(verifyProviderEnvelope('anthropic', Response.json({ content: [], stop_reason }))).resolves.toBe('model_failure');
+    }
+  });
+
+  it('checks OpenAI Chat completion reasons and requires the declared tool call', async () => {
+    const message = { role: 'assistant', content: '{"catalysts":[]}' };
+    const response = (finish_reason?: string | null) => Response.json({ choices: [{ message, finish_reason }] });
+    for (const reason of [undefined, null, 'unknown-reason', 'tool_calls', 'function_call']) {
+      await expect(verifyProviderEnvelope('openai', response(reason), '/v1/chat/completions'))
+        .rejects.toHaveProperty('name', 'InvalidProviderEnvelopeError');
+    }
+    for (const reason of ['length', 'content_filter']) {
+      await expect(verifyProviderEnvelope('openai', response(reason), '/v1/chat/completions')).resolves.toBe('model_failure');
+    }
+    await expect(verifyProviderEnvelope('openai', response('stop'), '/v1/chat/completions')).resolves.toBe('complete');
+  });
+
+  it('checks both OpenAI Responses status levels and permits optional tool and reasoning item statuses', async () => {
+    const message = {
+      type: 'message', role: 'assistant', status: 'completed',
+      content: [{ type: 'output_text', text: '{"catalysts":[]}', annotations: [] }],
+    };
+    const check = (value: unknown) => verifyProviderEnvelope('openai', Response.json(value), '/v1/responses');
+    for (const status of [undefined, null, 'queued', 'in_progress', 'failed', 'cancelled', 'unknown']) {
+      await expect(check({ status, output: [message] })).rejects.toHaveProperty('name', 'InvalidProviderEnvelopeError');
+    }
+    for (const status of [undefined, null, 'in_progress', 'incomplete', 'unknown']) {
+      await expect(check({ status: 'completed', output: [{ ...message, status }] })).rejects.toHaveProperty('name', 'InvalidProviderEnvelopeError');
+    }
+    const tool = { type: 'function_call', name: 'extract_13d_catalysts', arguments: '{"catalysts":[]}', call_id: 'test' };
+    const reasoning = { type: 'reasoning', summary: [] };
+    for (const item of [tool, reasoning]) {
+      await expect(check({ status: 'completed', output: [{ ...item, status: 'in_progress' }, message] }))
+        .rejects.toHaveProperty('name', 'InvalidProviderEnvelopeError');
+    }
+    await expect(check({ status: 'completed', output: [reasoning, tool] })).resolves.toBe('complete');
+    await expect(check({ status: 'completed', output: [message], incomplete_details: { reason: 'max_output_tokens' } }))
+      .rejects.toHaveProperty('name', 'InvalidProviderEnvelopeError');
+    await expect(check({ status: 'incomplete', output: [message], incomplete_details: { reason: 'max_output_tokens' } }))
+      .resolves.toBe('model_failure');
+  });
+
+  it('distinguishes known Gemini terminal no-output reasons from an unspecified or unknown finish', async () => {
+    const content = { parts: [{ text: '{"catalysts":[]}' }] };
+    const check = (value: unknown) => verifyProviderEnvelope('google', Response.json(value));
+    for (const finishReason of [undefined, null, 'FINISH_REASON_UNSPECIFIED', 'unknown-reason']) {
+      await expect(check({ candidates: [{ content, finishReason }] })).rejects.toHaveProperty('name', 'InvalidProviderEnvelopeError');
+    }
+    for (const finishReason of [
+      'MAX_TOKENS', 'max-token', 'SAFETY', 'RECITATION', 'LANGUAGE', 'OTHER', 'BLOCKLIST', 'PROHIBITED_CONTENT', 'SPII',
+      'MODEL_ARMOR', 'MALFORMED_FUNCTION_CALL', 'IMAGE_SAFETY', 'IMAGE_PROHIBITED_CONTENT', 'IMAGE_OTHER', 'NO_IMAGE',
+      'IMAGE_RECITATION', 'UNEXPECTED_TOOL_CALL', 'TOO_MANY_TOOL_CALLS', 'MISSING_THOUGHT_SIGNATURE', 'MALFORMED_RESPONSE',
+    ]) {
+      await expect(check({ candidates: [{ finishReason }] })).resolves.toBe('model_failure');
+    }
+    for (const blockReason of ['SAFETY', 'OTHER', 'BLOCKLIST', 'PROHIBITED_CONTENT', 'IMAGE_SAFETY']) {
+      await expect(check({ promptFeedback: { blockReason }, candidates: [] })).resolves.toBe('model_failure');
+    }
+    await expect(check({ promptFeedback: { blockReason: 'BLOCK_REASON_UNSPECIFIED' } })).rejects.toHaveProperty('name', 'InvalidProviderEnvelopeError');
+    await expect(check({ candidates: [{ finishReason: 'STOP', content }] })).resolves.toBe('complete');
   });
 
   it('blocks a base URL override activated after preflight and rejects redirect following', async () => {
@@ -283,7 +358,7 @@ describe('standalone eval CLI with mocked HTTP', () => {
     const { dir, cleanup } = await makeTempDir();
     const outputPath = join(dir, 'report.json');
     try {
-      const profiles = [...PROFILES, RESPONSES_PROFILE];
+      const profiles = COMPLETION_PROFILES;
       const { code, stdout, stderr } = await runStandaloneCli([
         '--live', '--local-only', '--profiles', profiles.join(','), '--output', outputPath, '--concurrency', '4',
         '--cases', [
@@ -317,6 +392,62 @@ describe('standalone eval CLI with mocked HTTP', () => {
         for (const outcome of profile.perCase.filter(({ status }: { status: string }) => status === 'execution_error')) {
           expect(outcome).not.toHaveProperty('grade');
         }
+      }
+    } finally {
+      await cleanup();
+    }
+  }, 40_000);
+
+  it('exits 1 without grading parseable empty outputs lacking final completion states', async () => {
+    const { dir, cleanup } = await makeTempDir();
+    const outputPath = join(dir, 'report.json');
+    try {
+      const { code, stdout, stderr } = await runStandaloneCli([
+        '--live', '--local-only', '--profiles', COMPLETION_PROFILES.join(','), '--output', outputPath, '--cases', BOILERPLATE_CASE,
+      ], { EVAL_TEST_COMPLETION: 'nonterminal', LANGSMITH_DEBUG: 'true', LANGSMITH_ENDPOINT: DEBUG_ENDPOINT });
+      expect(code).toBe(1);
+      expect(stderr).toBe('');
+      expect(stdout).toBe(await readFile(outputPath, 'utf8'));
+      const parsed = JSON.parse(stdout);
+      expect(parsed).toMatchObject({ mode: 'live', status: 'incomplete', upload: 'disabled' });
+      expect(parsed.profiles.map((profile: { aiProfile: string }) => profile.aiProfile)).toEqual(COMPLETION_PROFILES);
+      for (const profile of parsed.profiles) {
+        expect(profile).toMatchObject({
+          rates: null, counts: { pass: 0, model_failure: 0, execution_error: 1 }, providerRequests: 3,
+          perCase: [{ caseId: BOILERPLATE_CASE, status: 'execution_error', error: 'provider_transport', providerRequests: 3 }],
+        });
+        expect(profile.perCase[0]).not.toHaveProperty('grade');
+      }
+    } finally {
+      await cleanup();
+    }
+  }, 40_000);
+
+  it('uses the targeted retry for recognized no-output and limit outcomes, even if truncated content parses', async () => {
+    const { dir, cleanup } = await makeTempDir();
+    const outputPath = join(dir, 'report.json');
+    try {
+      const { code, stdout, stderr } = await runStandaloneCli([
+        '--live', '--local-only', '--profiles', COMPLETION_PROFILES.join(','), '--output', outputPath,
+        '--cases', ['board-demand-slate', 'buyback-proposal', BOILERPLATE_CASE, 'ownership-update-empty'].join(','),
+      ], { EVAL_TEST_COMPLETION: 'terminal' });
+      expect(code).toBe(0);
+      expect(stderr).toBe('');
+      expect(stdout).toBe(await readFile(outputPath, 'utf8'));
+      const parsed = JSON.parse(stdout);
+      expect(parsed).toMatchObject({ mode: 'live', status: 'completed', upload: 'disabled' });
+      expect(parsed.profiles.map((profile: { aiProfile: string }) => profile.aiProfile)).toEqual(COMPLETION_PROFILES);
+      const failure = { status: 'model_failure', extractionStatus: 'withheld_extraction_failed', attempt: 2, providerRequests: 2, grade: { overallExactMatch: 0 } };
+      for (const profile of parsed.profiles) {
+        expect(profile).toMatchObject({
+          counts: { pass: 1, model_failure: 3, execution_error: 0 }, providerRequests: 7,
+          perCase: [
+            { caseId: 'board-demand-slate', ...failure },
+            { caseId: 'buyback-proposal', ...failure },
+            { caseId: BOILERPLATE_CASE, status: 'pass', providerRequests: 1, grade: { overallExactMatch: 1 } },
+            { caseId: 'ownership-update-empty', ...failure },
+          ],
+        });
       }
     } finally {
       await cleanup();

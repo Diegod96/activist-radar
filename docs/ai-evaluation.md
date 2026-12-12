@@ -35,8 +35,8 @@ The JSON includes the report schema version, dataset version and SHA-256 of the 
 | Case status | Meaning |
 | --- | --- |
 | `pass` | The final answer passed every deterministic check. |
-| `model_failure` | The answer differed from the gold labels or failed schema and citation verification after the graph's targeted retry. Refusals and absent structured output count here. |
-| `execution_error` | A provider HTTP, timeout, transport, destination, request-limit or evaluation error interrupted the case. Malformed HTTP response envelopes count as transport errors. The report includes a safe error code and HTTP status when available. |
+| `model_failure` | The answer differed from the gold labels or failed schema and citation verification after the graph's targeted retry. Provider-confirmed refusals, generation limits, and terminal no-output responses count here. |
+| `execution_error` | A provider HTTP, timeout, transport, destination, request-limit or evaluation error interrupted the case. Malformed response envelopes and missing or nonterminal completion states count as transport errors. The report includes a safe error code and HTTP status when available. |
 | `skipped` | The case had no active evidence or exceeded the input size gate. |
 
 Grades check the production schema and whether paragraph IDs are valid, exact multiset equality of catalyst/stance pairs, and coverage of each gold catalyst's required citations by a distinct same-pair prediction. Overall exact match requires all three. A valid empty extraction can pass an empty gold case. Grades do not evaluate free-form summary quality or whether an additional allowed citation supports the summary. Rates divide by graded cases, including model failures. Skipped cases and execution errors have no grade, and rates are `null` when a profile has zero graded cases. Compare counts alongside rates, especially if a profile is incomplete.

@@ -243,6 +243,7 @@ async function evaluateCase(
   let fetchFailed = false;
   let deadline: AbortSignal | undefined;
   let boundaryError: ProviderDestinationError | InvalidProviderEnvelopeError | undefined;
+  let modelCompletionFailed = false;
   const boundedFetch: typeof globalThis.fetch = async (input, init) => {
     if (providerRequests >= MAX_REQUESTS_PER_CASE) {
       requestLimitReached = true;
@@ -258,7 +259,7 @@ async function evaluateCase(
         signal: AbortSignal.any([request.signal, deadline]),
         redirect: 'error',
       });
-      await verifyProviderEnvelope(profile.provider, response, destination.pathname);
+      modelCompletionFailed = await verifyProviderEnvelope(profile.provider, response, destination.pathname) === 'model_failure';
       return response;
     } catch (error) {
       if (error instanceof ProviderDestinationError || error instanceof InvalidProviderEnvelopeError) boundaryError = error;
@@ -274,10 +275,15 @@ async function evaluateCase(
         return { parsedOutput: null, refusalReason: 'Targeted retry exceeded the prompt limit' };
       }
       boundaryError = undefined;
-      // Preserve the boundary error when an SDK wraps it or treats it as model output.
-      const result = await extract(args).catch((error: unknown) => { throw boundaryError ?? error; });
+      modelCompletionFailed = false;
+      const noCompleteExtraction = { parsedOutput: null, refusalReason: 'Provider stopped without a complete extraction' };
+      // The SDK can wrap a malformed envelope or parse plausible text from an interrupted generation.
+      const result = await extract(args).catch((error: unknown) => {
+        if (boundaryError || !modelCompletionFailed) throw boundaryError ?? error;
+        return noCompleteExtraction;
+      });
       if (boundaryError) throw boundaryError;
-      return result;
+      return modelCompletionFailed ? noCompleteExtraction : result;
     };
     const run = await runCampaignExtraction(entry.campaign, {
       profile,

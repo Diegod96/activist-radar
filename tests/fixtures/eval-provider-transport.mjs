@@ -8,11 +8,13 @@ const incompleteEnvelope = campaignKey('strategic-review-demand');
 const refusal = campaignKey('governance-declassify-demand');
 const truncated = campaignKey('passive-boilerplate-empty');
 const explicitError = campaignKey('ownership-update-empty');
+const tooManyToolCalls = campaignKey('buyback-proposal');
 const sentinel = 'PRIVATE_PROVIDER_SENTINEL';
 const hosts = new Set(['https://api.anthropic.com', 'https://api.openai.com', 'https://generativelanguage.googleapis.com']);
 
 function reply(origin, path, model, outcome) {
-  const text = outcome === 'explicit-error' ? '{"catalysts":[]}' : `{"catalysts":"${sentinel}`;
+  const emptyExtraction = outcome === 'explicit-error' || outcome === 'complete';
+  const text = emptyExtraction ? '{"catalysts":[]}' : `{"catalysts":"${sentinel}`;
   if (origin === 'https://api.anthropic.com') {
     const content = outcome === 'refusal' ? [] : outcome === 'incomplete' ? [{ type: 'text' }] : [{ type: 'text', text }];
     return {
@@ -44,11 +46,40 @@ function reply(origin, path, model, outcome) {
   }
 
   if (outcome === 'refusal') return { promptFeedback: { blockReason: 'SAFETY', blockReasonMessage: sentinel } };
-  const parts = [{ functionCall: { name: 'extract_13d_catalysts', args: { catalysts: outcome === 'explicit-error' ? [] : sentinel } } }];
+  const parts = [{ functionCall: { name: 'extract_13d_catalysts', args: { catalysts: emptyExtraction ? [] : sentinel } } }];
   return {
     candidates: [{ content: outcome === 'incomplete' ? {} : { role: 'model', parts }, finishReason: 'STOP', index: 0 }],
     usageMetadata: { promptTokenCount: 25, candidatesTokenCount: 10, totalTokenCount: 35 },
   };
+}
+
+function completionFixture(origin, path, model, prompt) {
+  const body = reply(origin, path, model, 'complete');
+  if (process.env.EVAL_TEST_COMPLETION === 'nonterminal') {
+    if (origin === 'https://api.anthropic.com') body.stop_reason = null;
+    else if (path === '/v1/responses') body.output[0].status = 'in_progress';
+    else if (origin === 'https://api.openai.com') body.choices[0].finish_reason = null;
+    else delete body.candidates[0].finishReason;
+  } else if (!prompt.includes(truncated)) {
+    // The terminal run uses three non-pass cases, including parseable empty outputs at the token limit.
+    const limit = prompt.includes(explicitError);
+    if (origin === 'https://api.anthropic.com') {
+      body.stop_reason = limit ? 'max_tokens' : 'model_context_window_exceeded';
+      if (!limit) body.content = [];
+    } else if (path === '/v1/responses') {
+      body.status = 'incomplete';
+      body.incomplete_details = { reason: limit ? 'max_output_tokens' : 'content_filter' };
+      if (!limit) body.output = [];
+      else body.output[0].status = 'incomplete';
+    } else if (origin === 'https://api.openai.com') {
+      body.choices[0].finish_reason = limit ? 'length' : 'content_filter';
+      if (!limit) body.choices[0].message.content = null;
+    } else {
+      body.candidates[0].finishReason = limit ? 'MAX_TOKENS' : prompt.includes(tooManyToolCalls) ? 'TOO_MANY_TOOL_CALLS' : 'LANGUAGE';
+      if (!limit) delete body.candidates[0].content;
+    }
+  }
+  return Response.json(body);
 }
 
 globalThis.fetch = async (input, init) => {
@@ -60,6 +91,7 @@ globalThis.fetch = async (input, init) => {
   const prompt = await request.text();
   const { model } = JSON.parse(prompt);
   if (model?.includes('gpt-5.2-pro') && pathname !== '/v1/responses') throw new Error('Expected the Responses API');
+  if (process.env.EVAL_TEST_COMPLETION) return completionFixture(origin, pathname, model, prompt);
   if (prompt.includes(rateLimited)) {
     const error = origin === 'https://generativelanguage.googleapis.com'
       ? { error: { code: 429, status: 'RESOURCE_EXHAUSTED', message: sentinel } }
