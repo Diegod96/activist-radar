@@ -330,7 +330,7 @@ async function publishRelease(
       inputs: selection.inputs,
       stats,
     });
-    await writeFileDurable(join(releaseDir, MANIFEST_FILE), `${JSON.stringify(manifest, null, 2)}\n`);
+    await writeFileAtomic(join(releaseDir, MANIFEST_FILE), `${JSON.stringify(manifest, null, 2)}\n`);
 
     await options.onBeforeCommit?.();
 
@@ -1569,11 +1569,7 @@ async function pruneReleases(releasesDir: string, keep: Array<string | undefined
   }
 }
 
-/**
- * Permanently reserves `releaseId` under the writer lock so pruned release IDs can never be
- * reused and silently alias an older cached snapshot in readers.
- */
-async function reserveReleaseId(releasesDir: string, releaseId: string): Promise<void> {
+async function readReservedReleaseIds(releasesDir: string): Promise<Set<string>> {
   const historyPath = join(releasesDir, RELEASE_HISTORY_FILE);
   const reserved = new Set<string>();
   try {
@@ -1589,9 +1585,25 @@ async function reserveReleaseId(releasesDir: string, releaseId: string): Promise
       reserved.add(entry.name);
     }
   }
+  return reserved;
+}
+
+/** A change indicates possible intervening publication. Reservations do not establish a commit. */
+export async function releaseReservationFingerprint(releasesDir: string, attemptId: string): Promise<string> {
+  const reserved = await readReservedReleaseIds(releasesDir);
+  reserved.delete(attemptId);
+  return sha256Buffer(Buffer.from(JSON.stringify([...reserved].sort())));
+}
+
+/**
+ * Permanently reserves `releaseId` under the writer lock so pruned release IDs can never be
+ * reused and silently alias an older cached snapshot in readers.
+ */
+async function reserveReleaseId(releasesDir: string, releaseId: string): Promise<void> {
+  const reserved = await readReservedReleaseIds(releasesDir);
   if (reserved.has(releaseId)) {
     throw new Error(`Release ID ${JSON.stringify(releaseId)} has already been used and cannot be reused`);
   }
   reserved.add(releaseId);
-  await writeFileAtomic(historyPath, `${JSON.stringify([...reserved].sort(), null, 2)}\n`);
+  await writeFileAtomic(join(releasesDir, RELEASE_HISTORY_FILE), `${JSON.stringify([...reserved].sort(), null, 2)}\n`);
 }

@@ -1,18 +1,26 @@
-import { link, lstat, mkdir, open, readFile, readdir, rename, rm, stat } from 'node:fs/promises';
+import { link, lstat, mkdir, open, readFile, readdir, rename, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { MANIFEST_FILE, releasesDirFor } from '../db/builder.ts';
-import { ReleaseManifestSchema, type CurrentReleasePointer } from '../shared/contracts.ts';
-import { sha256File } from '../shared/hash.ts';
+import { CURRENT_POINTER_FILE, isValidReleaseId, MANIFEST_FILE, releaseReservationFingerprint, releasesDirFor } from '../db/builder.ts';
+import { acquireBuildLock } from '../db/lock.ts';
+import { CurrentReleasePointerSchema, ReleaseManifestSchema } from '../shared/contracts.ts';
+import { canonicalJson, sha256File } from '../shared/hash.ts';
 
 export const REFRESH_STATUS_FILE = 'refresh-status.json';
 const JOURNAL_FILE = '.promotion.json';
 const PromotionSchema = z.object({
+  version: z.literal(1),
+  phase: z.enum(['promoting', 'publication_intent']),
   releaseId: z.string().regex(/^refresh-[0-9a-f-]{36}$/),
   paths: z.array(z.string().refine((value) => /^(raw|cache)\//.test(value)
     && value.split('/').every((part) => part && !part.startsWith('.') && !part.includes('\\')))),
+  baseline: z.object({
+    pointer: CurrentReleasePointerSchema.nullable(),
+    reservations: z.string().regex(/^[a-f0-9]{64}$/),
+  }),
 });
+type PromotionJournal = z.infer<typeof PromotionSchema>;
 
 export async function optional<T>(operation: Promise<T>): Promise<T | null> {
   try {
@@ -81,15 +89,40 @@ async function writeAtomic(path: string, data: string): Promise<void> {
   }
 }
 
-/** Records the paths that did not exist before promotion, so an interrupted build can be retried. */
+async function publicationState(releasesDir: string, releaseId: string): Promise<PromotionJournal['baseline']> {
+  const raw = await optional(readFile(join(releasesDir, CURRENT_POINTER_FILE), 'utf8'));
+  const pointer = raw === null ? null : CurrentReleasePointerSchema.parse(JSON.parse(raw));
+  if (pointer && (!isValidReleaseId(pointer.releaseId) || (pointer.previousReleaseId != null && !isValidReleaseId(pointer.previousReleaseId)))) {
+    throw new Error('Invalid release pointer');
+  }
+  return { pointer, reservations: await releaseReservationFingerprint(releasesDir, releaseId) };
+}
+
+async function writeJournal(stageDir: string, journal: PromotionJournal): Promise<void> {
+  await writeAtomic(join(stageDir, JOURNAL_FILE), JSON.stringify(journal));
+  await syncDirectory(stageDir);
+}
+
+async function readJournal(stageDir: string): Promise<PromotionJournal | null> {
+  const raw = await optional(readFile(join(stageDir, JOURNAL_FILE), 'utf8'));
+  if (raw === null) return null;
+  try {
+    return PromotionSchema.parse(JSON.parse(raw));
+  } catch {
+    // A legacy or invalid journal cannot prove that its live input links are disposable.
+    return null;
+  }
+}
+
+/** Called under the publication lock, before any newly promoted paths become visible. */
 export async function promoteAttempt(stageDir: string, dataDir: string, releaseId: string, inputs: string[]): Promise<void> {
   const missing: string[] = [];
   for (const path of inputs) {
     if (await optional(lstat(join(dataDir, path))) === null) missing.push(path);
   }
-  const journal = PromotionSchema.parse({ releaseId, paths: missing });
-  await writeAtomic(join(stageDir, JOURNAL_FILE), JSON.stringify(journal));
-  await syncDirectory(stageDir);
+  const baseline = await publicationState(releasesDirFor(dataDir), releaseId);
+  const journal = PromotionSchema.parse({ version: 1, phase: 'promoting', releaseId, paths: missing, baseline });
+  await writeJournal(stageDir, journal);
   await linkFiles(stageDir, dataDir, journal.paths);
   const dirs = new Set<string>();
   for (const path of journal.paths) {
@@ -99,29 +132,49 @@ export async function promoteAttempt(stageDir: string, dataDir: string, releaseI
   for (const dir of dirs) await syncDirectory(dir);
 }
 
-export async function cleanAttempt(stageDir: string, dataDir: string, pointer: CurrentReleasePointer | null): Promise<void> {
-  const raw = await optional(readFile(join(stageDir, JOURNAL_FILE), 'utf8'));
-  if (raw !== null) {
-    const { releaseId, paths } = PromotionSchema.parse(JSON.parse(raw));
-    if (releaseId !== pointer?.releaseId && releaseId !== pointer?.previousReleaseId) {
-      const manifestPath = join(releasesDirFor(dataDir), releaseId, MANIFEST_FILE);
-      const manifestText = await optional(readFile(manifestPath, 'utf8'));
-      const protectedPaths = new Set<string>();
-      if (manifestText !== null) {
-        // Rollback can remove a published release from both pointer slots. Preserve its replay inputs.
-        const manifest = ReleaseManifestSchema.parse(JSON.parse(manifestText));
-        if (manifest.releaseId !== releaseId) throw new Error('The promotion journal release does not match its manifest');
-        for (const input of manifest.inputs) protectedPaths.add(input.path);
-      }
-      for (const path of paths) {
-        if (protectedPaths.has(path)) continue;
+/** Durable even if the release directory is later pruned after a rollback. */
+export async function markPublicationIntent(stageDir: string, releaseId: string): Promise<void> {
+  const journal = await readJournal(stageDir);
+  if (journal?.releaseId !== releaseId || journal.phase !== 'promoting') throw new Error('Missing promotion journal');
+  await writeJournal(stageDir, { ...journal, phase: 'publication_intent' });
+}
+
+async function removablePaths(releasesDir: string, journal: PromotionJournal): Promise<string[]> {
+  try {
+    // Another publisher may have adopted our inputs and then been rolled back or pruned.
+    const state = await publicationState(releasesDir, journal.releaseId);
+    if (canonicalJson(state) !== canonicalJson(journal.baseline)) return [];
+    if (await optional(lstat(join(releasesDir, journal.releaseId, MANIFEST_FILE)))) return [];
+    const protectedPaths = new Set<string>();
+    for (const releaseId of new Set([state.pointer?.releaseId, state.pointer?.previousReleaseId])) {
+      if (releaseId == null) continue;
+      const raw = await readFile(join(releasesDir, releaseId, MANIFEST_FILE), 'utf8');
+      const manifest = ReleaseManifestSchema.parse(JSON.parse(raw));
+      if (manifest.releaseId !== releaseId) return [];
+      for (const input of manifest.inputs) protectedPaths.add(input.path);
+    }
+    return journal.paths.filter((path) => !protectedPaths.has(path));
+  } catch {
+    // Missing or unreadable publication evidence leaves the live links in place.
+    return [];
+  }
+}
+
+/** The caller holds the outer refresh lock. Only proven unpublished links are removed. */
+export async function cleanAttempt(stageDir: string, dataDir: string): Promise<void> {
+  const journal = await readJournal(stageDir);
+  if (journal?.phase === 'promoting' && journal.paths.length > 0) {
+    const releasesDir = releasesDirFor(dataDir);
+    const lock = await acquireBuildLock(releasesDir);
+    try {
+      for (const path of await removablePaths(releasesDir, journal)) {
         const dest = join(dataDir, path);
         const destStat = await optional(lstat(dest, { bigint: true }));
-        const stagedStat = await optional(stat(join(stageDir, path), { bigint: true }));
-        if (destStat && stagedStat && destStat.dev === stagedStat.dev && destStat.ino === stagedStat.ino) {
-          await rm(dest);
-        }
+        const stagedStat = await optional(lstat(join(stageDir, path), { bigint: true }));
+        if (destStat?.isFile() && stagedStat && destStat.dev === stagedStat.dev && destStat.ino === stagedStat.ino) await rm(dest);
       }
+    } finally {
+      await lock.release();
     }
   }
   await rm(stageDir, { recursive: true, force: true });

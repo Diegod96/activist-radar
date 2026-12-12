@@ -16,7 +16,7 @@ import { extractCampaigns, type ExtractCampaignsOptions } from './extract.ts';
 import { DEFAULT_SEED_FILE, ingest13dFilings, ingest13fFilings, ingestForm4Filings, type Ingest13dOptions } from './ingest.ts';
 import { archiveWindow, dateWindow, isoDay, quarterNumber, quarterParts, readCheckpoint, writeCheckpoint, type Checkpoint, type DailySource } from './refresh-state.ts';
 import { runRefreshSchedule } from './refresh-schedule.ts';
-import { checkStatusPath, cleanAttempt, collectFiles, freezeParsedExhibits, linkFiles, optional, promoteAttempt, writeStatus } from './refresh-files.ts';
+import { checkStatusPath, cleanAttempt, collectFiles, freezeParsedExhibits, linkFiles, markPublicationIntent, optional, promoteAttempt, writeStatus } from './refresh-files.ts';
 import { IncompleteSecResponseError, RefreshFetcher } from './refresh-index.ts';
 import { archiveBundlePrefix, checkArchiveCoverage, selectRefreshInputs, verifyRetainedManifest } from './refresh-inputs.ts';
 
@@ -197,11 +197,11 @@ export async function runRefresh(args: string[], runtime: RefreshRuntime = {}): 
 
   let outcome: RefreshResult;
   try {
+    stage = 'build';
+    await cleanAttempt(stageDir, dataDir);
     stage = 'config';
     const pointer = await readPointer(releasesDir);
     releaseId = pointer?.releaseId ?? null;
-    stage = 'build';
-    await cleanAttempt(stageDir, dataDir, pointer);
     stage = 'status';
     await checkStatusPath(releasesDir);
     stage = 'config';
@@ -311,17 +311,20 @@ export async function runRefresh(args: string[], runtime: RefreshRuntime = {}): 
           }
           await promoteAttempt(stageDir, dataDir, nextId, inputs);
         },
-        onBeforeCommit: () => writeCheckpoint(join(releasesDir, nextId), checkpoint),
+        onBeforeCommit: async () => {
+          await writeCheckpoint(join(releasesDir, nextId), checkpoint);
+          await markPublicationIntent(stageDir, nextId);
+        },
       };
       releaseId = (await buildRelease(options)).releaseId;
     }
-    await readPointer(releasesDir).then((current) => cleanAttempt(stageDir, dataDir, current)).catch(() => undefined);
+    await cleanAttempt(stageDir, dataDir).catch(() => undefined);
     stage = 'complete';
     outcome = result('success', null);
   } catch (error) {
-    await readPointer(releasesDir).then(async (current) => {
+    await cleanAttempt(stageDir, dataDir).catch(() => undefined);
+    await readPointer(releasesDir).then((current) => {
       releaseId = current?.releaseId ?? null;
-      await cleanAttempt(stageDir, dataDir, current);
     }).catch(() => undefined);
     let summary = STAGE_ERRORS[stage];
     if (error instanceof RefreshFailure || error instanceof IncompleteSecResponseError) summary = error.message;
