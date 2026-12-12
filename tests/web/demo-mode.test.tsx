@@ -138,8 +138,33 @@ describe('demo banner & guided tour', () => {
     fireEvent.pointerDown(outside);
     expect(disclosure.open).toBe(false);
     fireEvent.click(summary);
-    fireEvent.blur(summary, { relatedTarget: outside });
+    summary.focus();
+    outside.focus();
     expect(disclosure.open).toBe(false);
+  });
+
+  it('dismisses a disclosure on Escape or focus elsewhere after clicking non-focusable text', async () => {
+    renderApp(await bootDemo());
+    const summary = (await screen.findByText('Sample data')).closest('summary')!;
+    const disclosure = summary.closest('details')!;
+    const tour = screen.getByText('Guided tour');
+    const clickSnapshotText = () => {
+      summary.focus();
+      fireEvent.click(summary);
+      fireEvent.pointerDown(within(disclosure).getByText(payload.releaseId));
+      summary.blur();
+      expect(document.activeElement).toBe(document.body);
+      expect(disclosure.open).toBe(true);
+    };
+    clickSnapshotText();
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(disclosure.open).toBe(false);
+    expect(document.activeElement).toBe(summary);
+    clickSnapshotText();
+    tour.focus();
+    expect(disclosure.open).toBe(false);
+    fireEvent.click(tour);
+    expect(tour.closest('details')!.open).toBe(true);
   });
 
   it('shows the read-only banner with three tour chips', async () => {

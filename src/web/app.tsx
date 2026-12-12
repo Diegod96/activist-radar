@@ -74,32 +74,36 @@ function useSnapshotStatus(releaseId: string | undefined) {
 function Disclosure({ summary, children }: { summary: ReactNode; children: ReactNode }) {
   const ref = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
-    const dismissOutside = (event: PointerEvent) => {
+    // Blur can precede link activation or leave focus on the body during text selection.
+    const dismissOutside = (event: Event) => {
       const details = ref.current;
+      if (event.type === 'focusin' && event.target === document.body) return;
       if (details?.open && event.target instanceof Node && !details.contains(event.target)) details.open = false;
     };
+    const dismissOnEscape = (event: KeyboardEvent) => {
+      const details = ref.current;
+      if (event.key !== 'Escape' || !details?.open || event.defaultPrevented) return;
+      details.open = false;
+      details.querySelector('summary')?.focus();
+    };
     document.addEventListener('pointerdown', dismissOutside, true);
-    return () => document.removeEventListener('pointerdown', dismissOutside, true);
+    document.addEventListener('click', dismissOutside, true);
+    document.addEventListener('focusin', dismissOutside, true);
+    document.addEventListener('keydown', dismissOnEscape);
+    return () => {
+      document.removeEventListener('pointerdown', dismissOutside, true);
+      document.removeEventListener('click', dismissOutside, true);
+      document.removeEventListener('focusin', dismissOutside, true);
+      document.removeEventListener('keydown', dismissOnEscape);
+    };
   }, []);
 
   return (
     <details
       ref={ref}
       className="disclosure"
-      onBlur={(event) => {
-        // Clicking text or a link can blur the summary before the browser dispatches click.
-        if (event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) {
-          event.currentTarget.open = false;
-        }
-      }}
       onClick={(event) => {
         if (event.target instanceof Element && event.target.closest('a[href]')) event.currentTarget.open = false;
-      }}
-      onKeyDown={(event) => {
-        if (event.key === 'Escape') {
-          event.currentTarget.open = false;
-          event.currentTarget.querySelector('summary')?.focus();
-        }
       }}
     >
       <summary>{summary}<Icon name="down" size={15} /></summary>
