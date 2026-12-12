@@ -1,6 +1,4 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { DetailPanel } from './detail-panel.tsx';
-import { ResultsMeta, SearchField } from './filters.tsx';
 import { getRouteApi, useNavigate } from '@tanstack/react-router';
 import {
   createColumnHelper,
@@ -57,6 +55,8 @@ import {
   shortManagerName,
   shortReleaseId,
 } from './format.ts';
+import { DetailPanel } from './detail-panel.tsx';
+import { ResultsMeta, SearchField } from './filters.tsx';
 import { PivotIssuerButton, TickerPivotBar, useIssuerPivot } from './pivot-bar.tsx';
 import { keepSnapshotData, usePinnedRelease, type WorkspaceSearch } from './state.ts';
 
@@ -935,7 +935,14 @@ function DrawerShell<T>({
     );
   }
   return (
-    <DetailPanel label={label} closeLabel={closeLabel} testId={testId} contentClassName="cluster-drawer overlap-drawer" onClose={onClose} wide>
+    <DetailPanel
+      label={label}
+      closeLabel={closeLabel}
+      testId={testId}
+      contentClassName="cluster-drawer overlap-drawer"
+      onClose={onClose}
+      wide
+    >
       {body}
     </DetailPanel>
   );

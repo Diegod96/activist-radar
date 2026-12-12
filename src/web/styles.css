@@ -2538,6 +2538,19 @@ button.holding-chip:hover {
   .overlap-graph__canvas { height: 270px; }
 }
 
+/* Keep intrinsic column widths based on words, even when another column has long warnings. */
+@media (min-width: 961px) {
+  .workspace__primary > .table-frame { overflow-wrap: normal; }
+  .campaign-table .badge:not(.badge--switch), .campaign-table td:nth-child(4) .nowrap { white-space: normal; }
+  .campaign-table td:nth-child(2) { width: 18%; }
+  .campaign-table td:nth-child(3) { width: 14%; }
+  .campaign-table td:nth-child(6) { width: 19%; }
+  .campaign-table td:nth-child(5), .campaign-table td:nth-child(7) { min-width: 134px; }
+  .campaign-table :is(th, td), .cluster-table :is(th, td) { padding-inline: 11px; }
+  .cluster-table td:first-child { min-width: 170px; }
+  .overlap-table td:first-child { min-width: 180px; }
+}
+
 /* Reflow result rows, keeping the same controls, sorting and keyboard order. */
 @media (max-width: 960px) {
   .workspace__primary > .table-frame > table,
