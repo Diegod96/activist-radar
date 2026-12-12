@@ -473,7 +473,7 @@ function CampaignTable({
                 onClick={() => onSelect(campaign.campaignKey)}
                 onKeyDown={(event) => onKeyDown(event, campaign.campaignKey)}
               >
-                <td className="tabular nowrap">{formatFiledDate(campaign.latestFilingDate)}</td>
+                <td data-label="Latest filed" className="tabular nowrap">{formatFiledDate(campaign.latestFilingDate)}</td>
                 <td>
                   <div className="issuer">{campaign.issuerName}</div>
                   <div className="subtle mono">
@@ -486,7 +486,7 @@ function CampaignTable({
                   </div>
                 </td>
                 <td data-label="Lead activist">{campaign.leadActivistName}</td>
-                <td>
+                <td data-label="Filings">
                   <div className="nowrap">
                     <span className="mono">{formatFormLabel(campaign.latestFormType, campaign.latestAmendmentNo)}</span>
                     <span className="subtle">
@@ -1105,7 +1105,7 @@ function OwnershipTable({ filing }: { filing: CampaignFiling }) {
   }
   return (
     <div className="ownership">
-      <div className="table-frame" tabIndex={0}>
+      <div className="table-frame" role="region" aria-label="Reporting persons" tabIndex={0}>
         <table className="evidence-table ownership-table" aria-label={`Reporting persons, ${formatFormLabel(filing.formType, filing.amendmentNo)}`}>
           <thead>
             <tr>
@@ -1172,7 +1172,7 @@ function ExhibitList({ filings }: { filings: CampaignFiling[] }) {
     );
   }
   return (
-    <div className="table-frame" tabIndex={0} data-testid="campaign-exhibits">
+    <div className="table-frame" role="region" aria-label="Campaign exhibits" tabIndex={0} data-testid="campaign-exhibits">
       <table className="evidence-table exhibit-table">
         <thead>
           <tr>

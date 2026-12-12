@@ -8,7 +8,7 @@ import {
   RouterProvider,
   type RouterHistory,
 } from '@tanstack/react-router';
-import { createContext, useContext, useMemo, useState, type ReactElement, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { snapshotMetadata, type FilingCoverage, type SnapshotSourceMode } from '../shared/contracts.ts';
 import { fetchCurrentRelease, fetchRelease } from './api/client.ts';
 import type { DemoModeInfo } from './demo/bootstrap.ts';
@@ -72,11 +72,28 @@ function useSnapshotStatus(releaseId: string | undefined) {
 }
 
 function Disclosure({ summary, children }: { summary: ReactNode; children: ReactNode }) {
+  const ref = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    const dismissOutside = (event: PointerEvent) => {
+      const details = ref.current;
+      if (details?.open && event.target instanceof Node && !details.contains(event.target)) details.open = false;
+    };
+    document.addEventListener('pointerdown', dismissOutside, true);
+    return () => document.removeEventListener('pointerdown', dismissOutside, true);
+  }, []);
+
   return (
     <details
+      ref={ref}
       className="disclosure"
       onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
+        // Clicking text or a link can blur the summary before the browser dispatches click.
+        if (event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) {
+          event.currentTarget.open = false;
+        }
+      }}
+      onClick={(event) => {
+        if (event.target instanceof Element && event.target.closest('a[href]')) event.currentTarget.open = false;
       }}
       onKeyDown={(event) => {
         if (event.key === 'Escape') {
@@ -127,6 +144,7 @@ function DemoBanner({ demoMode }: { demoMode: DemoModeInfo }): ReactElement {
     <section className="demo-banner" aria-label="Interactive demo tour" data-testid="demo-banner">
       <div className="demo-banner__meta">
         <strong>Read-only demo</strong>
+        {demoMode.sourceMode === 'sample_fixtures' && <small>Simulated filings</small>}
         <span>{demoMode.sourceMode === 'sample_fixtures' ? 'Includes simulated filings and thesis summaries' : 'Interactive Demo'}</span>
       </div>
       <Disclosure summary={<><Icon name="tour" size={16} /> Guided tour</>}>
@@ -180,8 +198,10 @@ function Layout(): ReactElement {
   const demoMode = useContext(DemoModeContext);
   const { releaseId } = rootRoute.useSearch();
   const [capturedReleaseId, setCapturedReleaseId] = useState<string | null>(null);
-  const pinned = useMemo(() => ({ capturedReleaseId, setCapturedReleaseId }), [capturedReleaseId]);
   const status = useSnapshotStatus(releaseId ?? capturedReleaseId ?? undefined);
+  const pinned = useMemo(() => ({
+    capturedReleaseId, setCapturedReleaseId, filingCoverage: status.filingCoverage ?? null,
+  }), [capturedReleaseId, status.filingCoverage]);
   return (
     <PinnedReleaseContext.Provider value={pinned}>
       <SnapshotSourceContext.Provider value={status.label}>

@@ -946,7 +946,7 @@ function TradesTable({ trades }: { trades: Form4AttributedTrade[] }) {
     <section className="cluster-drawer__section" aria-labelledby="cluster-trades-title">
       <h3 id="cluster-trades-title">Underlying trades ({formatCount(trades.length)})</h3>
       {trades.length > 0 ? (
-        <div className="table-frame" tabIndex={0}>
+        <div className="table-frame" role="region" aria-labelledby="cluster-trades-title" tabIndex={0}>
           <table className="evidence-table audit-trades-table" aria-label="Underlying trades">
             <thead>
               <tr>

@@ -1075,7 +1075,7 @@ function EdgeDetailBody({ detail, commonStockOnly }: { detail: OverlapEdgeDetail
           Each holding counts toward the overlap by the smaller of the two weights. Share Δ is the change in shares held;
           Weight Δ is the change in portfolio weight ({comparison}).
         </p>
-        <div className="table-frame" tabIndex={0}>
+        <div className="table-frame" role="region" aria-label="Shared holdings" tabIndex={0}>
           <table className="evidence-table audit-trades-table overlap-holdings-table" aria-label="Shared holdings">
             <thead>
               <tr>
@@ -1320,7 +1320,7 @@ function ManagerHoldingsBody({ detail }: { detail: ManagerHoldingsDetail }) {
         <h3 id="manager-positions-title">Holdings ({formatCount(positions.length)})</h3>
         <p>Share Δ is split-adjusted; Weight Δ is the change in portfolio weight ({comparison}).</p>
         {positions.length > 0 ? (
-          <div className="table-frame" tabIndex={0}>
+          <div className="table-frame" role="region" aria-label="Manager holdings" tabIndex={0}>
             <table className="evidence-table audit-trades-table overlap-holdings-table" aria-label="Manager holdings">
               <thead>
                 <tr>
@@ -1390,7 +1390,7 @@ function FilingAuditTable({ title, filings }: { title: string; filings: Form13fF
         {title} ({formatCount(filings.length)})
       </h3>
       {filings.length > 0 ? (
-        <div className="table-frame" tabIndex={0}>
+        <div className="table-frame" role="region" aria-label={title} tabIndex={0}>
           <table className="evidence-table audit-trades-table" aria-label={title}>
             <thead>
               <tr>

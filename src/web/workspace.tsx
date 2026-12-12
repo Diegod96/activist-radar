@@ -271,10 +271,11 @@ export function Workspace({ scope }: { scope: Pillar | null }): ReactElement {
 
 function KpiStrip({ summary }: { summary: OverviewData['summary'] }) {
   const { releaseId } = rootApi.useSearch();
+  const { filingCoverage } = usePinnedRelease();
   const pillars = [
-    { label: '13D Campaigns', icon: 'campaign', value: summary.pillars.d13, to: '/campaigns' },
-    { label: 'Form 4 Clusters', icon: 'cluster', value: summary.pillars.form4, to: '/clusters' },
-    { label: '13F Overlap', icon: 'overlap', value: summary.pillars.f13, to: '/overlap' },
+    { label: '13D Campaigns', icon: 'campaign', value: summary.pillars.d13, to: '/campaigns', latest: filingCoverage?.schedule13d?.latest },
+    { label: 'Form 4 Clusters', icon: 'cluster', value: summary.pillars.form4, to: '/clusters', latest: filingCoverage?.form4?.latest },
+    { label: '13F results', icon: 'overlap', value: summary.pillars.f13, to: '/overlap', latest: filingCoverage?.form13f?.latest },
   ] as const;
   return (
     <section className="snapshot-summary tabular" aria-label="Snapshot summary">
@@ -285,12 +286,17 @@ function KpiStrip({ summary }: { summary: OverviewData['summary'] }) {
           <span className="withheld">{formatCount(summary.withheldCount)} withheld</span>
         </div>
       </div>
-      {pillars.map(({ label, icon, value, to }) => (
+      {pillars.map(({ label, icon, value, to, latest }) => (
         <Link key={to} to={to} search={{ releaseId }} className={`summary-link type--${icon}`}>
           <span className="summary-icon"><Icon name={icon} size={22} /></span>
           <span className="summary-link__label">{label}</span>
           <strong>{formatCount(value)}</strong>
           <Icon name="arrow" />
+          {latest && (
+            <time dateTime={latest} title="Latest filing">
+              <span className="visually-hidden">Latest filing </span>{formatFiledDate(latest)}
+            </time>
+          )}
         </Link>
       ))}
     </section>

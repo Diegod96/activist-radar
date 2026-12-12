@@ -111,6 +111,37 @@ describe('createDemoFetch', () => {
 });
 
 describe('demo banner & guided tour', () => {
+  it('keeps a tour link available across a pointer blur with no focus destination', async () => {
+    const { router } = renderApp(await bootDemo());
+    const tour = await screen.findByText('Guided tour');
+    const disclosure = tour.closest('details')!;
+    fireEvent.click(tour);
+    const link = within(disclosure).getByTestId('tour-chip-overlap');
+    fireEvent.pointerDown(link);
+    fireEvent.blur(tour, { relatedTarget: null });
+    expect(disclosure.open).toBe(true);
+    fireEvent.click(link);
+    await waitFor(() => expect(router.state.location.pathname).toBe('/overlap'));
+    expect(disclosure.open).toBe(false);
+    expect(await screen.findByRole('dialog')).toBeTruthy();
+  });
+
+  it('keeps snapshot text selectable and dismisses on outside pointer or focus', async () => {
+    renderApp(await bootDemo());
+    const summary = (await screen.findByText('Sample data')).closest('summary')!;
+    const disclosure = summary.closest('details')!;
+    const outside = screen.getByRole('searchbox');
+    fireEvent.click(summary);
+    fireEvent.pointerDown(within(disclosure).getByText(payload.releaseId));
+    fireEvent.blur(summary, { relatedTarget: null });
+    expect(disclosure.open).toBe(true);
+    fireEvent.pointerDown(outside);
+    expect(disclosure.open).toBe(false);
+    fireEvent.click(summary);
+    fireEvent.blur(summary, { relatedTarget: outside });
+    expect(disclosure.open).toBe(false);
+  });
+
   it('shows the read-only banner with three tour chips', async () => {
     const demoMode = await bootDemo();
     expect(demoMode).toMatchObject({ sourceMode: 'sample_fixtures', releaseId: payload.releaseId });
@@ -221,6 +252,9 @@ describe('demo banner & guided tour', () => {
     const { router } = renderApp(await bootDemo());
     await router.navigate({ to: '/', search: { q: 'JointCo', status: 'withheld', releaseId: payload.releaseId } });
     const summary = await screen.findByRole('region', { name: 'Snapshot summary' });
+    const results = within(summary).getByRole('link', { name: /13F results/ });
+    expect(results.querySelector('strong')?.textContent).toBe('4');
+    await waitFor(() => expect(summary.querySelectorAll('time')).toHaveLength(3));
     fireEvent.click(within(summary).getByRole('link', { name: /13D Campaigns/ }));
     await waitFor(() => expect(router.state.location.pathname).toBe('/campaigns'));
     expect(router.state.location.search).toEqual({ releaseId: payload.releaseId });

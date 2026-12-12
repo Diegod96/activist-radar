@@ -146,6 +146,11 @@ describe('analyst workspace edge states', () => {
     expect(status.querySelector('time[datetime="2026-11-30"]')).not.toBeNull();
     expect(status.querySelector(`time[datetime="${BUILT_AT}"]`)).not.toBeNull();
     expect(within(status).queryByText('SEC EDGAR snapshot')).toBeNull();
+    const summary = await screen.findByRole('region', { name: 'Snapshot summary' });
+    const latest = summary.querySelector('time[datetime="2026-11-30"]');
+    expect(latest).not.toBeNull();
+    expect(latest?.closest('details')).toBeNull();
+    expect(summary.querySelectorAll('time')).toHaveLength(1);
   });
 
   it('clears sample rows and their drawer while Return to latest waits for EDGAR data', async () => {
