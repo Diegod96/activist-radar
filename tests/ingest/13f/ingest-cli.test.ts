@@ -159,7 +159,7 @@ describe('ingest13fFilings (online through SecFetcher)', () => {
     expect(result).toMatchObject({ discoveredSeedFilings: 1, filingCount: 2, seedFilingCount: 1, failures: [] });
     expect(result.path).toMatch(/raw\/13f\/form13f-2026q4-[0-9a-f]{64}\.json$/);
     expect(result.submissionsSnapshots[0]).toMatch(/raw\/13f\/submissions\/CIK0001791786-[0-9a-f]{64}\.json$/);
-    expect(result.companyTickersSnapshot).toMatch(/raw\/13f\/company_tickers-[0-9a-f]{64}\.json$/);
+    expect(result.companyTickersSnapshot).toMatch(/raw\/13f\/company_tickers-\d{4}-\d{2}-\d{2}-[0-9a-f]{64}\.json$/);
 
     const bundle = Form13fBundleInputSchema.parse(JSON.parse(await readFile(result.path, 'utf8')));
     expect(bundle.filings.map((f) => [f.managerCik, f.edgarAcceptanceTime, f.timestampPrecision])).toEqual([

@@ -38,7 +38,6 @@ import {
   type Form13fOverlapEdgeSummary,
   type Form13fSecurityMappingInput,
   type Form13fSplitEventInput,
-  type Form4AttributedTrade,
   type Form4ClusterDetail,
   type Form4FilingInput,
   type Form4WithheldReason,
@@ -52,9 +51,10 @@ import { canonicalJson, sha256Buffer, sha256File } from '../shared/hash.ts';
 import { reconstructCampaignAndCacheKey, type ReconstructCampaignInput } from '../ingest/13d/state-machine.ts';
 import { CLUSTER_WINDOWS, buildForm4Clusters, type Form4ClusterBuild } from '../ingest/form4/clusters.ts';
 import { tryParsePinnedAiProfile } from '../shared/ai-profile.ts';
-import { managerQuarterKey, run13fPipeline, type Computed13fCohort } from '../ingest/13f/index.ts';
 import { parseForm13fBundle } from '../ingest/13f/bundle-codec.ts';
+import { managerQuarterKey, run13fPipeline, type Computed13fCohort, type Evaluate13fBundleOptions } from '../ingest/13f/index.ts';
 import { parseCompanyTickersJson, type CompanyTickerEntry } from '../ingest/13f/bulk-tsv-parser.ts';
+import { form4PriceTrades } from '../ingest/13f/form4-price-anchors.ts';
 import { acquireBuildLock, acquireInputCommitLock, BuildLockHeldError } from './lock.ts';
 import { assertNoSampleInputs, assertNotSampleForm4Filing, filingDateRange, SAMPLE_INPUTS_DIR } from './snapshot-provenance.ts';
 
@@ -103,6 +103,7 @@ export const RawCampaignFilingSchema = z.object({
   formType: Schedule13dFormTypeSchema,
   amendmentNo: z.number().int().nonnegative(),
   filingDate: IsoDateSchema,
+  issuerCusipHash: z.string().regex(/^[a-f0-9]{16}$/).optional(),
   edgarAcceptanceTime: IsoDateTimeSchema,
   previouslyFiledFlag: z.boolean(),
   item4Text: z.string(),
@@ -207,6 +208,29 @@ export async function buildRelease(options: BuildReleaseOptions): Promise<Releas
   }
 }
 
+function deriveFilingAnalytics(selection: InputSelection, sourceMode: SnapshotSourceMode) {
+  const campaignInputs = mergeCampaignInputs(selection);
+  const campaigns = deriveCampaigns(selection, campaignInputs);
+  const form4Filings = mergeForm4Filings(selection, sourceMode);
+  const form4 = buildForm4Clusters(form4Filings);
+  const mappingInputs: Evaluate13fBundleOptions = {
+    companyTickers: mergeCompanyTickers(selection.inputs, selection.contents),
+    form4Issuers: form4Filings,
+    form4PriceTrades: form4PriceTrades(form4Filings),
+    issuerCusips: campaignInputs.flatMap((campaign) => campaign.filings.flatMap((filing) =>
+      filing.issuerCusipHash === undefined ? [] : [{
+        cusipHash: filing.issuerCusipHash,
+        issuerCik: campaign.issuerCik,
+        issuerName: campaign.issuerName,
+        effectiveDate: filing.filingDate,
+      }],
+    )),
+  };
+  const form13fInput = mergeForm13fBundles(selection.inputs, selection.contents);
+  const form13f = run13fPipeline(form13fInput, mappingInputs).cohort;
+  return { campaigns, form4, form13f, form4Filings, form13fInput };
+}
+
 class BootstrapSupersededError extends Error {}
 
 /** Publishes only to an empty target, with separately stored, replayable fixture inputs. */
@@ -289,12 +313,7 @@ async function publishRelease(
   commitPointer: (publish: () => Promise<void>) => Promise<void> = (publish) => publish(),
 ): Promise<ReleaseManifest> {
   const builtAt = options.builtAt ?? new Date().toISOString();
-  const campaigns = deriveCampaigns(selection);
-  const form4Filings = mergeForm4Filings(selection, sourceMode);
-  const form4 = buildForm4Clusters(form4Filings);
-  const companyTickers = mergeCompanyTickers(selection.inputs, selection.contents);
-  const form13fInput = mergeForm13fBundles(selection.inputs, selection.contents, form4.trades);
-  const form13f = run13fPipeline(form13fInput, { companyTickers }).cohort;
+  const { campaigns, form4, form13f, form4Filings, form13fInput } = deriveFilingAnalytics(selection, sourceMode);
   const items = deriveOverviewItems(selection, campaigns, form4, form13f);
   const filingCoverage = {
     schedule13d: filingDateRange(campaigns.flatMap(({ filings }) => filings)) ?? overviewFilingDateRange(items, '13d'),
@@ -387,13 +406,11 @@ export function isForm4Input(input: Pick<ManifestInput, 'path' | 'kind'>): boole
   );
 }
 
-/** SEC `company_tickers[-<sha256>].json` snapshots parsed (and replay-verified) for 13F resolution. */
+const COMPANY_TICKERS_FILE_RE = /^company_tickers(?:-(\d{4}-\d{2}-\d{2}))?(?:-[0-9a-f]{64})?\.json$/;
+
+/** SEC ticker snapshots parsed and replay-verified for 13F resolution. */
 export function isCompanyTickersInput(input: Pick<ManifestInput, 'path' | 'kind'>): boolean {
-  return (
-    input.kind === 'raw' &&
-    input.path.endsWith('.json') &&
-    /^company_tickers(?:-[0-9a-f]{64})?\.json$/.test(basename(input.path))
-  );
+  return input.kind === 'raw' && COMPANY_TICKERS_FILE_RE.test(basename(input.path));
 }
 
 /**
@@ -681,7 +698,9 @@ function mergeCampaignInputs(selection: InputSelection): ReconstructCampaignInpu
       const filings = entry?.filings ?? new Map();
       for (const filing of campaign.filings) {
         const prev = filings.get(filing.accession);
-        if (!prev || compareFilingHealth(prev, filing) >= 0) filings.set(filing.accession, filing);
+        const chosen = !prev || compareFilingHealth(prev, filing) >= 0 ? filing : prev;
+        const issuerCusipHash = chosen.issuerCusipHash ?? prev?.issuerCusipHash ?? filing.issuerCusipHash;
+        filings.set(filing.accession, issuerCusipHash === undefined ? chosen : { ...chosen, issuerCusipHash });
       }
       const has13gSwitch = (entry?.campaign.has13gSwitch ?? false) || (campaign.has13gSwitch ?? false);
       const ticker = campaign.ticker ?? entry?.campaign.ticker ?? null;
@@ -742,8 +761,10 @@ function mergeCompanyTickers(
     } catch (error) {
       throw new Error(`Invalid JSON in ${input.path}: ${(error as Error).message}`);
     }
-    for (const entry of parseCompanyTickersJson(parsed)) {
-      byKey.set(`${entry.cik}|${entry.ticker}`, entry);
+    const date = COMPANY_TICKERS_FILE_RE.exec(basename(input.path))?.[1];
+    if (date !== undefined && !IsoDateSchema.safeParse(date).success) throw new Error(`Invalid ticker snapshot date in ${input.path}`);
+    for (const entry of parseCompanyTickersJson(parsed, date)) {
+      byKey.set(canonicalJson([entry.cik, entry.ticker, entry.title, entry.observedOn ?? null]), entry);
     }
   }
   return [...byKey.keys()].sort(comparePaths).map((k) => byKey.get(k)!);
@@ -752,16 +773,14 @@ function mergeCompanyTickers(
 /**
  * Unions every raw 13F bundle (path order) into one deterministic `Form13fBundleInput`:
  * filings by `accessionNumber` (later bundle wins), security mappings by
- * `(cusip|cusipHash, securityId, source, effectiveDate)`, split events by
+ * exact declaration, split events by
  * `(securityId, fromQuarter, toQuarter)` and price anchors preserving distinct same-day/same-price
- * observations within a bundle while deduplicating identical bundle copies. Open-market `P`/`S`
- * trades from this release's Form 4 filings (not superseded, positive price) are added as
- * extra anchors when their issuer maps to exactly one common-stock `securityId`.
+ * observations within a bundle while deduplicating identical bundle copies. The valuation
+ * pipeline compares this source with the reconciled Form 4 prices under period-specific IDs.
  */
 export function mergeForm13fBundles(
   inputs: ReadonlyArray<ManifestInput>,
   contents: ReadonlyMap<string, Buffer>,
-  form4AttributedTrades: ReadonlyArray<Form4AttributedTrade> = [],
 ): Form13fBundleInput {
   const filings = new Map<string, Form13fFilingRawInput>();
   const mappings = new Map<string, Form13fSecurityMappingInput>();
@@ -774,7 +793,7 @@ export function mergeForm13fBundles(
     const bundle = parseForm13fBundle(input.path, data);
     for (const filing of bundle.filings) filings.set(filing.accessionNumber, filing);
     for (const m of bundle.securityMappings ?? []) {
-      mappings.set(canonicalJson([m.cusip ?? null, m.cusipHash ?? null, m.securityId, m.source, m.effectiveDate]), m);
+      mappings.set(canonicalJson(m), m);
     }
     for (const e of bundle.splitEvents ?? []) splits.set(`${e.securityId}|${e.fromQuarter}|${e.toQuarter}`, e);
     const seenInBundle = new Map<string, number>();
@@ -783,33 +802,6 @@ export function mergeForm13fBundles(
       const count = seenInBundle.get(base) ?? 0;
       seenInBundle.set(base, count + 1);
       anchors.set(`${base}#${count}`, a);
-    }
-  }
-
-  if (filings.size > 0 && form4AttributedTrades.length > 0) {
-    const commonByIssuer = new Map<string, Set<string>>();
-    for (const m of mappings.values()) {
-      if (!m.issuerCik || m.securityType !== 'common_stock') continue;
-      const set = commonByIssuer.get(m.issuerCik) ?? new Set<string>();
-      set.add(m.securityId);
-      commonByIssuer.set(m.issuerCik, set);
-    }
-    const harvested = [...form4AttributedTrades].sort((a, b) => comparePaths(a.tradeId, b.tradeId));
-    for (const t of harvested) {
-      if ((t.transCode !== 'P' && t.transCode !== 'S') || t.supersededByAccession !== null) continue;
-      if (t.pricePerShare === null || !(t.pricePerShare > 0)) continue;
-      const ids = commonByIssuer.get(t.issuerCik);
-      if (!ids || ids.size !== 1) continue;
-      const anchor: Form13fForm4PriceAnchorInput = {
-        securityId: [...ids][0]!,
-        issuerCik: t.issuerCik,
-        transDate: t.transDate,
-        transCode: t.transCode,
-        pricePerShare: t.pricePerShare,
-      };
-      const key = anchorKey(anchor);
-      // A bundle anchor with identical content already represents this trade.
-      if (!anchors.has(`${key}#0`)) anchors.set(`form4:${t.tradeId}`, anchor);
     }
   }
 
@@ -828,8 +820,8 @@ export function mergeForm13fBundles(
  * network) and joins the active profile's extraction sidecar, if the selection holds one, by
  * the same cache key `pnpm extract` writes it under.
  */
-function deriveCampaigns(selection: InputSelection): CampaignDetail[] {
-  return mergeCampaignInputs(selection)
+function deriveCampaigns(selection: InputSelection, campaignInputs: ReadonlyArray<ReconstructCampaignInput>): CampaignDetail[] {
+  return campaignInputs
     .map((input) => {
       const { detail, extractionCacheKey } = reconstructCampaignAndCacheKey(input, selection.activeAiProfile);
       const extraction = resolveCampaignExtraction(selection, detail, extractionCacheKey);

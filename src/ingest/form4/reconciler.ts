@@ -2,7 +2,7 @@
  * Order-independent, two-phase Form 4/A reconciliation (SEC Form 4 General Instruction 9).
  *
  * An amendment links to its original only by `dateOfOrigSub` within the same
- * `(issuerCik, exact sorted reporting-owner CIK set)` chain. Each Code P line of a 4/A is
+ * `(issuerCik, exact sorted reporting-owner CIK set)` chain. Each included line of a 4/A is
  * classified from explicit line-bound wording alone (`add` / `correct`); no wording, conflicting
  * wording, or an ambiguous target fails closed to `withheld_ambiguous_amendment`. Economic
  * equality (same date, shares, price) is never treated as evidence.
@@ -28,7 +28,7 @@ export interface LineReconciliation {
 }
 
 export interface ReconcileResult {
-  /** Keyed by `lineId`; covers every Code P line of every filing. */
+  /** Keyed by `lineId`; covers the selected trade lines of every filing. */
   lines: Map<string, LineReconciliation>;
   records: Form4ReconciliationRecord[];
 }
@@ -160,8 +160,11 @@ interface ActiveLine {
   origDate: string | null;
 }
 
-/** Reconciles every Form 4/A Code P line against its chain; see the module comment. */
-export function reconcileForm4Amendments(filings: ReadonlyArray<Form4FilingInput>): ReconcileResult {
+/** Reconciles purchase lines by default. Other callers can supply the line codes they consume. */
+export function reconcileForm4Amendments(
+  filings: ReadonlyArray<Form4FilingInput>,
+  includesLine: (line: Form4TransactionInput) => boolean = isPurchaseLine,
+): ReconcileResult {
   const ordered = [...filings].sort(compareFilingChronology);
   const chains = new Map<string, { active: Map<string, ActiveLine>; originals: Form4FilingInput[] }>();
   const lines = new Map<string, LineReconciliation>();
@@ -171,11 +174,11 @@ export function reconcileForm4Amendments(filings: ReadonlyArray<Form4FilingInput
     const key = `${filing.issuerCik}|${ownerSetKey(filing)}`;
     const chain = chains.get(key) ?? { active: new Map<string, ActiveLine>(), originals: [] };
     chains.set(key, chain);
-    const purchases = filing.transactions.filter(isPurchaseLine);
+    const includedLines = filing.transactions.filter(includesLine);
 
     if (filing.formType === '4') {
       chain.originals.push(filing);
-      for (const tx of purchases) {
+      for (const tx of includedLines) {
         chain.active.set(tx.lineId, { tx, origDate: filing.filingDate });
         lines.set(tx.lineId, { action: 'initial', targetLineId: null, note: null, supersededByAccession: null });
       }
@@ -199,7 +202,7 @@ export function reconcileForm4Amendments(filings: ReadonlyArray<Form4FilingInput
     const outcomes: Outcome[] = [];
     const corrections: Outcome[] = [];
 
-    for (const tx of purchases) {
+    for (const tx of includedLines) {
       const evidence = lineEvidenceText(filing, tx);
       const cue = classifyAmendmentWording(evidence);
       if (cue === 'add') {

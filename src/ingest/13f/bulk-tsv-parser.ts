@@ -285,17 +285,21 @@ export interface CompanyTickerEntry {
   cik: string;
   ticker: string;
   title: string;
+  /** Date this SEC directory snapshot was observed. Legacy snapshots may be undated. */
+  observedOn?: string;
 }
 
 /** Parses SEC `company_tickers.json` (`{"0":{"cik_str":320193,"ticker":"AAPL","title":"Apple Inc."},...}`). */
-export function parseCompanyTickersJson(json: unknown): CompanyTickerEntry[] {
+export function parseCompanyTickersJson(json: unknown, observedOn?: string): CompanyTickerEntry[] {
   if (json === null || typeof json !== 'object') return [];
   const rows = Array.isArray(json) ? json : Object.values(json as Record<string, unknown>);
   const out: CompanyTickerEntry[] = [];
   for (const row of rows) {
+    if (row === null || typeof row !== 'object') continue;
     const r = row as { cik_str?: unknown; cik?: unknown; ticker?: unknown; title?: unknown };
     const rawCik = r.cik_str ?? r.cik;
     if ((typeof rawCik !== 'number' && typeof rawCik !== 'string') || typeof r.ticker !== 'string') continue;
+    if (typeof rawCik === 'string' && !/^\d+$/.test(rawCik.trim())) continue;
     let cik: string;
     try {
       cik = normalizeCik(rawCik);
@@ -304,7 +308,7 @@ export function parseCompanyTickersJson(json: unknown): CompanyTickerEntry[] {
     }
     const ticker = r.ticker.trim().toUpperCase();
     if (ticker === '') continue;
-    out.push({ cik, ticker, title: typeof r.title === 'string' ? r.title.trim() : '' });
+    out.push({ cik, ticker, title: typeof r.title === 'string' ? r.title.trim() : '', ...(observedOn && { observedOn }) });
   }
   return out;
 }
