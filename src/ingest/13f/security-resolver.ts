@@ -346,7 +346,8 @@ export class SecurityResolver {
       if (!this.byHash.has(hash)) return true;
       const winners = effectiveWinners(this.hashDeclarations(hash, period), period);
       const mapping = latestEffective(winners);
-      if (!mapping) return true;
+      // A vendor mapping ranks below the reported INFOTABLE pair and cannot retire it.
+      if (!mapping || mapping.source === 'openfigi') return true;
       const conflicting = conflictingMappingReferences(winners);
       if (mappingSecurityId(mapping, conflicting) === `figi:${figi}`) return true;
       const declared = declaredFigis(mapping).filter(Boolean);

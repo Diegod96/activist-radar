@@ -266,6 +266,27 @@ describe('dated aliases for supplied 13F valuation references', () => {
       .resolve(holding, '2026-06-30')).toMatchObject({ securityId: curated.securityId, issuerCik: ISSUER, source: '13d_xml' });
   });
 
+  it.each([false, true])('keeps an active FIGI-only claim ahead of a vendor mapping, reverse=%s', (reverse) => {
+    const january = { ...curated, source: 'infotable_figi' as const, cusip: undefined };
+    const march = { ...filing(OTHER_MANAGER, 2), periodOfReport: '2026-03-31', isSeedCohort: false };
+    const may = {
+      ...curated, source: 'openfigi' as const, securityId: 'sec:vendor', figi: OTHER_FIGI, effectiveDate: '2026-05-01',
+    };
+    const { cohort, evaluated } = run13fPipeline({
+      filings: [march, ...twoQuarters.map((entry) => ({
+        ...entry, holdings: entry.holdings.map((h) => ({ ...h, cusip: undefined })),
+      }))],
+      securityMappings: reverse ? [may, january] : [january, may],
+      form4PriceAnchors: [...prices(LEGACY, 2), ...prices(LEGACY, 3)].map((p) => ({ ...p, issuerCik: ISSUER })),
+      splitEvents: [split],
+    });
+    expect(evaluated.referencePrices.map((p) => p.securityId)).toEqual([january.securityId, january.securityId]);
+    expect(cohort.managers.map((m) => m.status)).toEqual(Array(4).fill('verified'));
+    expect(cohort.positionsByManagerQuarter.get(currentKey)).toMatchObject([{
+      securityId: january.securityId, issuerCik: ISSUER, splitFactorApplied: 2, shareDeltaPct: 0,
+    }]);
+  });
+
   it('does not resurrect a FIGI retired by a newer declaration through an older observed CUSIP pair', () => {
     const earlier = filing(OTHER_MANAGER, 2, OTHER_CUSIP, FIGI);
     const previous = { ...otherOwner, source: 'infotable_figi' as const, securityId: 'sec:updated' };
