@@ -8,10 +8,13 @@ import { hashCusip, managerQuarterKey, run13fPipeline } from '../../src/ingest/1
 import type { Form4PriceTrade } from '../../src/ingest/13f/form4-price-anchors.ts';
 import {
   Form13fFilingRawInputSchema,
+  type Form13fBundleInput,
   type Form13fForm4PriceAnchorInput,
   type Form13fSecurityMappingInput,
   type Form13fSplitEventInput,
+  type Form4FilingInput,
 } from '../../src/shared/contracts.ts';
+import { CEO, makeFiling as makeForm4Filing } from '../ingest/form4/helpers.ts';
 
 const CUSIP = '037833100';
 const FIGI = 'BBG000B9XRY4';
@@ -99,7 +102,177 @@ const otherOwner: Form13fSecurityMappingInput = {
   securityId: LEGACY,
 };
 
+async function publishAndReplay(
+  bundle: Form13fBundleInput, withDirectory: boolean, form4Filings: ReadonlyArray<Form4FilingInput> = [],
+) {
+  const dataDir = await mkdtemp(join(tmpdir(), 'ar-13f-resolution-'));
+  const manager = new SnapshotManager({ releasesDir: releasesDirFor(dataDir), pollIntervalMs: 60_000 });
+  try {
+    const rawDir = join(dataDir, 'raw', '13f');
+    await mkdir(rawDir, { recursive: true });
+    await writeFile(join(rawDir, 'resolution.json'), JSON.stringify(bundle));
+    if (form4Filings.length > 0) {
+      const form4Dir = join(dataDir, 'raw', 'form4');
+      await mkdir(form4Dir, { recursive: true });
+      await writeFile(join(form4Dir, 'foreign-trades.json'), JSON.stringify(form4Filings));
+    }
+    if (withDirectory) {
+      await writeFile(join(rawDir, 'company_tickers-2026-05-01.json'), JSON.stringify(
+        companyTickers.map((entry) => ({ cik_str: entry.cik, ticker: entry.ticker, title: entry.title })),
+      ));
+    }
+    const original = await buildRelease({ dataDir, releaseId: 'resolution' });
+    await manager.start();
+    const snapshot = async () => ({
+      holdings: (await manager.getManagerHoldings(MANAGERS[0]!, { quarter: '2026Q3' }))!.data,
+      edges: (await manager.getOverlap({ quarter: '2026Q3' })).data.edges,
+    });
+    const result = await snapshot();
+    const replay = await buildRelease({
+      dataDir,
+      releaseId: 'resolution-replay',
+      fromManifestPath: join(releasesDirFor(dataDir), original.releaseId, MANIFEST_FILE),
+    });
+    expect(replay.inputs).toEqual(original.inputs);
+    await manager.refresh();
+    expect(await snapshot()).toEqual(result);
+    return result;
+  } finally {
+    await manager.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+}
+
 describe('dated aliases for supplied 13F valuation references', () => {
+  it.each([
+    { scenario: 'active foreign declaration with only FIGI prices', superseded: false, anchorId: LEGACY, verified: false, factor: null },
+    { scenario: 'active foreign declaration with exact CUSIP prices', superseded: false, anchorId: CANONICAL, verified: true, factor: 1 },
+    { scenario: 'superseded foreign declaration', superseded: true, anchorId: LEGACY, verified: true, factor: 2 },
+  ])('keeps a known CUSIP out of the foreign FIGI fallback in release replay: $scenario',
+    async ({ anchorId, superseded, verified, factor }) => {
+      const foreign: Form13fSecurityMappingInput = { ...otherOwner, source: 'infotable_figi' };
+      const { holdings, edges } = await publishAndReplay({
+        filings: twoQuarters,
+        securityMappings: superseded ? [
+          foreign, { ...foreign, figi: OTHER_FIGI, securityId: `figi:${OTHER_FIGI}`, effectiveDate: '2026-05-01' },
+        ] : [foreign],
+        form4PriceAnchors: [...prices(anchorId, 2), ...prices(anchorId, 3)],
+        splitEvents: [split],
+      }, false);
+      expect(holdings.manager.status).toBe(verified ? 'verified' : 'withheld_unit_scale');
+      expect(edges).toHaveLength(verified ? 1 : 0);
+      if (verified) {
+        expect(holdings.positions).toMatchObject([{
+          securityId: CANONICAL, issuerCik: null, splitFactorApplied: factor, shareDeltaPct: superseded ? 0 : 100,
+        }]);
+      }
+    },
+  );
+
+  it('withholds foreign native Form 4 prices after rejecting an incompatible FIGI declaration', async () => {
+    const form4Filings = [2, 3].flatMap((quarter) => [1, 2, 3].map((line) => {
+      const date = quarter === 2 ? '2026-06-29' : '2026-09-29';
+      return makeForm4Filing({
+        accession: `0001991090-26-0000${quarter}${line}`,
+        filingDate: date,
+        issuerCik: otherOwner.issuerCik!,
+        owners: [CEO],
+        lines: [{ date, shares: 500, price: quarter === 2 ? 20 : 10, title: 'Common Stock' }],
+      });
+    }));
+    const { holdings, edges } = await publishAndReplay({
+      filings: twoQuarters,
+      securityMappings: [{ ...otherOwner, source: 'infotable_figi' }],
+      splitEvents: [split],
+    }, false, form4Filings);
+    expect(holdings.manager.status).toBe('withheld_unit_scale');
+    expect(edges).toEqual([]);
+  });
+
+  it.each(['openfigi', 'infotable_figi'] as const)('keeps automatic directory ownership ahead of %s in release replay', async (source) => {
+    const { holdings, edges } = await publishAndReplay({
+      filings: twoQuarters,
+      securityMappings: [{ ...curated, source, issuerCik: otherOwner.issuerCik }],
+      form4PriceAnchors: [...prices(CANONICAL, 2), ...prices(LEGACY, 3)],
+      splitEvents: [split],
+    }, true);
+    expect(holdings.manager.status).toBe('verified');
+    expect(holdings.positions).toMatchObject([{
+      securityId: CANONICAL, issuerCik: ISSUER, splitFactorApplied: 2, shareDeltaPct: 0,
+    }]);
+    expect(edges).toMatchObject([{ overlapPct: 100 }]);
+  });
+
+  it.each(['openfigi', 'infotable_figi', 'company_tickers', '13d_xml'] as const)(
+    'keeps an authoritative dated 13D issuer and native aliases ahead of a superseded %s declaration',
+    (source) => {
+      const { cohort, evaluated } = run13fPipeline({
+        filings: twoQuarters,
+        securityMappings: [{ ...curated, source, issuerCik: otherOwner.issuerCik }],
+        form4PriceAnchors: [...prices(LEGACY, 2), ...prices(LEGACY, 3)],
+        splitEvents: [split],
+      }, {
+        companyTickers: [{ ...companyTickers[0]!, cik: '0001991091' }],
+        issuerCusips: [{
+          cusipHash: hashCusip(CUSIP), effectiveDate: '2026-05-01', issuerCik: ISSUER, issuerName: curated.issuerName,
+        }],
+      });
+      expect(evaluated.referencePrices.map((p) => p.securityId)).toEqual([CANONICAL, CANONICAL]);
+      expect(cohort.positionsByManagerQuarter.get(currentKey)).toMatchObject([
+        { securityId: CANONICAL, issuerCik: ISSUER, splitFactorApplied: 2, shareDeltaPct: 0 },
+      ]);
+    },
+  );
+
+  it.each(['hashless declaration', 'unheld CUSIP declaration', 'superseded CUSIP declaration'] as const)(
+    'honors only genuinely active fallback mappings for FIGI-only holdings: %s',
+    (scenario) => {
+      const foreign: Form13fSecurityMappingInput = {
+        ...otherOwner,
+        source: 'infotable_figi',
+        cusip: scenario === 'hashless declaration' ? undefined : OTHER_CUSIP,
+      };
+      const superseded = scenario === 'superseded CUSIP declaration';
+      const { cohort } = run13fPipeline({
+        filings: twoQuarters.map((entry) => ({
+          ...entry,
+          holdings: entry.holdings.map((holding) => ({ ...holding, cusip: undefined })),
+        })),
+        securityMappings: superseded ? [
+          foreign, { ...foreign, figi: OTHER_FIGI, securityId: `figi:${OTHER_FIGI}`, effectiveDate: '2026-05-01' },
+        ] : [foreign],
+        form4PriceAnchors: [...prices(LEGACY, 2), ...prices(LEGACY, 3)],
+        splitEvents: [split],
+      });
+      expect(cohort.managers.every((manager) => manager.status === 'verified')).toBe(true);
+      expect(cohort.positionsByManagerQuarter.get(currentKey)).toMatchObject([{
+        securityId: LEGACY, issuerCik: superseded ? null : otherOwner.issuerCik, splitFactorApplied: 2, shareDeltaPct: 0,
+      }]);
+    },
+  );
+
+  it('treats a reported CUSIP hash and an effective FIGI-to-CUSIP observation as known identities', () => {
+    const { cohort } = run13fPipeline({
+      filings: [
+        ...twoQuarters.filter((filing) => filing.managerCik === MANAGERS[0]),
+        ...twoQuarters.filter((filing) => filing.managerCik === MANAGERS[1]).map((filing) => ({
+          ...filing,
+          holdings: filing.holdings.map((holding) => ({
+            ...holding,
+            cusip: undefined,
+            ...(filing.periodOfReport === '2026-06-30' ? { cusipHash: hashCusip(CUSIP) } : {}),
+          })),
+        })),
+      ],
+      securityMappings: [{ ...otherOwner, source: 'infotable_figi' }],
+      form4PriceAnchors: [...prices(CANONICAL, 2), ...prices(CANONICAL, 3)],
+      splitEvents: [split],
+    });
+    expect(cohort.positionsByManagerQuarter.get(managerQuarterKey(MANAGERS[1]!, '2026Q3'))).toMatchObject([
+      { securityId: CANONICAL, issuerCik: null, splitFactorApplied: 1, shareDeltaPct: 100 },
+    ]);
+  });
+
   it.each([LEGACY, CANONICAL])('applies the same anchors and split under %s', (key) => {
     const { cohort, evaluated } = run13fPipeline({
       filings: twoQuarters,

@@ -115,6 +115,16 @@ describe('SecurityResolver priority', () => {
     });
   });
 
+  it('keeps the latest eligible declaration for a FIGI with no CUSIP evidence', () => {
+    const figi = 'BBG000B9XRY4';
+    const previous = mapping({ source: 'infotable_figi', cusip: undefined, figi, securityId: 'sec:previous' });
+    const current = { ...previous, effectiveDate: '2026-08-01', issuerCik: '0000320194', securityId: 'sec:current' };
+    const resolver = new SecurityResolver([current, previous]);
+    const figiOnly = holding({ cusip: undefined, figi });
+    expect(resolver.resolve(figiOnly, '2026-06-30')).toMatchObject({ securityId: 'sec:previous', issuerCik: '0000320193' });
+    expect(resolver.resolve(figiOnly, PERIOD)).toMatchObject({ securityId: 'sec:current', issuerCik: '0000320194' });
+  });
+
   it('honors effectiveDate: ignores future mappings and picks the latest effective one', () => {
     const mappings = [
       mapping({ source: '13d_xml', securityId: 'old', effectiveDate: '2025-01-01' }),

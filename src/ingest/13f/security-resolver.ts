@@ -92,6 +92,19 @@ const TIERS: ReadonlyArray<Exclude<Form13fSecurityMappingSource, 'unresolved'>> 
   'openfigi',
 ];
 
+function effectiveWinners(
+  candidates: ReadonlyArray<Form13fSecurityMappingInput>,
+  period: string,
+  source?: Form13fSecurityMappingSource,
+): Form13fSecurityMappingInput[] {
+  for (const tier of source === undefined ? TIERS : [source]) {
+    const effective = candidates.filter((m) => m.source === tier && m.effectiveDate <= period);
+    const latest = latestEffective(effective);
+    if (latest) return effective.filter((m) => m.effectiveDate === latest.effectiveDate);
+  }
+  return [];
+}
+
 function latestEffective(candidates: Form13fSecurityMappingInput[]): Form13fSecurityMappingInput | null {
   let best: Form13fSecurityMappingInput | null = null;
   for (const c of candidates) {
@@ -236,6 +249,28 @@ class HoldingIdentities {
   }
 }
 
+interface ResolutionContext {
+  holding?: Form13fHoldingRawInput;
+  hash: string | null;
+  identity: ReturnType<HoldingIdentities['identify']>;
+}
+
+interface ResolutionDecision {
+  security: ResolvedSecurity;
+  declarations?: Form13fSecurityMappingInput[];
+}
+
+type HeldContexts = {
+  byHash: Map<string, ResolutionContext[]>;
+  byFigi: Map<string, ResolutionContext[]>;
+};
+
+function append<K, V>(index: Map<K, V[]>, key: K, value: V): void {
+  const entries = index.get(key);
+  if (entries) entries.push(value);
+  else index.set(key, [value]);
+}
+
 /**
  * Indexes dated security mappings by CUSIP hash (raw `cusip` or provided `cusipHash`) and FIGI,
  * and resolves holdings in the fixed priority order. Optional `companyTickers` fill a missing
@@ -245,6 +280,9 @@ export class SecurityResolver {
   private readonly byHash = new Map<string, Form13fSecurityMappingInput[]>();
   private readonly byFigi = new Map<string, Form13fSecurityMappingInput[]>();
   private readonly withoutHash = new Map<string, Form13fSecurityMappingInput[]>();
+  private readonly hashesByMapping = new Map<Form13fSecurityMappingInput, ReadonlySet<string>>();
+  private readonly filingsByPeriod = new Map<string, Form13fFilingRawInput[]>();
+  private readonly heldContextsByPeriod = new Map<string, HeldContexts>();
   private readonly evidence: IssuerEvidence;
   private readonly identities: HoldingIdentities;
 
@@ -256,83 +294,163 @@ export class SecurityResolver {
   ) {
     this.evidence = new IssuerEvidence(companyTickers, evidence);
     this.identities = new HoldingIdentities(filings);
+    for (const filing of filings) append(this.filingsByPeriod, filing.periodOfReport, filing);
     for (const mapping of mappings) {
       const hashes = new Set<string>();
       if (mapping.cusip) hashes.add(hashCusip(mapping.cusip));
       if (mapping.cusipHash) hashes.add(mapping.cusipHash);
-      for (const hash of hashes) this.push(this.byHash, hash, mapping);
+      this.hashesByMapping.set(mapping, hashes);
+      for (const hash of hashes) append(this.byHash, hash, mapping);
       const figis = declaredFigis(mapping).filter((figi): figi is string => figi !== null);
       if (mapping.source === 'infotable_figi') {
-        for (const figi of figis) this.push(this.byFigi, figi, mapping);
+        for (const figi of figis) append(this.byFigi, figi, mapping);
       }
-      if (hashes.size === 0) {
-        const identities = mapping.source === 'infotable_figi' && figis.length > 0
-          ? figis.map((figi) => `figi:${figi}`)
-          : [mapping.securityId];
-        for (const id of identities) this.push(this.withoutHash, id, mapping);
-      }
+      if (hashes.size === 0) append(this.withoutHash, mapping.securityId, mapping);
     }
   }
 
-  /** Reserves current explicit identifiers even when the mapped instrument has no holdings. */
+  /** Uses the same decisions that resolve holdings, plus declarations for unheld instruments. */
   explicitOwnershipAsOf(period: string): ExplicitSecurityOwnership {
     const exactIds = new Set<string>();
     const byAlias = new Map<string, Set<string>>();
     const ambiguousAliases = new Set<string>();
-    for (const groups of [this.byHash, this.withoutHash]) {
-      for (const declarations of groups.values()) {
-        const effective = declarations.filter((m) => m.effectiveDate <= period);
-        for (const tier of TIERS) {
-          const candidates = effective.filter((m) => m.source === tier);
-          const latest = latestEffective(candidates);
-          if (!latest) continue;
-          const winners = candidates.filter((m) => m.effectiveDate === latest.effectiveDate);
-          const conflicting = conflictingMappingReferences(winners);
-          for (const mapping of winners) {
-            const id = mappingSecurityId(mapping, conflicting);
-            exactIds.add(id);
-            for (const figi of declaredFigis(mapping)) {
-              if (!figi) continue;
-              const alias = `figi:${figi}`;
-              if (conflicting) ambiguousAliases.add(alias);
-              const owners = byAlias.get(alias) ?? new Set<string>();
-              owners.add(id);
-              byAlias.set(alias, owners);
-            }
-          }
-          break;
+    const reserve = (
+      winners: ReadonlyArray<Form13fSecurityMappingInput>,
+      acceptsAlias: (mapping: Form13fSecurityMappingInput, figi: string) => boolean = () => true,
+    ) => {
+      const conflicting = conflictingMappingReferences(winners);
+      for (const mapping of winners) {
+        const id = mappingSecurityId(mapping, conflicting);
+        const figis = declaredFigis(mapping).filter((figi): figi is string => figi !== null);
+        const active = figis.filter((figi) => acceptsAlias(mapping, figi));
+        if (figis.length === 0 || active.length > 0) exactIds.add(id);
+        for (const figi of active) {
+          const alias = `figi:${figi}`;
+          if (conflicting) ambiguousAliases.add(alias);
+          const owners = byAlias.get(alias) ?? new Set<string>();
+          owners.add(id);
+          byAlias.set(alias, owners);
         }
+      }
+    };
+    for (const hash of this.byHash.keys()) {
+      reserve(this.activeHashDeclarations(hash, period));
+    }
+    for (const declarations of this.withoutHash.values()) {
+      const winners = effectiveWinners(declarations, period);
+      if (winners[0]?.source !== 'infotable_figi') {
+        reserve(winners);
+        continue;
+      }
+      const relevantHoldings = winners.flatMap((mapping) => declaredFigis(mapping).flatMap((figi) =>
+        figi === null ? [] : this.heldContexts(period).byFigi.get(figi) ?? [],
+      ));
+      const acceptsAlias = (mapping: Form13fSecurityMappingInput, figi: string) => this.hashlessFigiClaims(figi, period).includes(mapping);
+      if (relevantHoldings.length === 0) {
+        reserve(winners, acceptsAlias);
+        continue;
+      }
+      for (const context of relevantHoldings) {
+        const selected = this.decide(context, period).declarations ?? [];
+        reserve(selected.filter((mapping) => winners.includes(mapping)), acceptsAlias);
       }
     }
     return { exactIds, byAlias, ambiguousAliases };
   }
 
-  private push(map: Map<string, Form13fSecurityMappingInput[]>, key: string, mapping: Form13fSecurityMappingInput) {
-    const list = map.get(key) ?? [];
-    list.push(mapping);
-    map.set(key, list);
+  private activeHashDeclarations(hash: string, period: string): Form13fSecurityMappingInput[] {
+    const held = this.heldContexts(period).byHash.get(hash);
+    const contexts = held ?? [{
+      hash,
+      identity: { hash, figi: null, securityId: `cusip:${hash}`, ambiguous: false },
+    }];
+    const eligible = this.byHash.get(hash) ?? [];
+    const selected = contexts.flatMap((context) => this.decide(context, period).declarations ?? []);
+    return [...new Set(selected.filter((mapping) => eligible.includes(mapping)))];
+  }
+
+  private heldContexts(period: string): HeldContexts {
+    const cached = this.heldContextsByPeriod.get(period);
+    if (cached) return cached;
+    const contexts: HeldContexts = { byHash: new Map(), byFigi: new Map() };
+    for (const filing of this.filingsByPeriod.get(period) ?? []) {
+      for (const holding of filing.holdings) {
+        if (holding.putCall !== null || holding.sshPrnamtType !== 'SH') continue;
+        const context = this.context(holding, period);
+        if (context.hash !== null && this.byHash.has(context.hash)) append(contexts.byHash, context.hash, context);
+        const figi = context.identity.figi;
+        if (figi && this.byFigi.has(figi)) append(contexts.byFigi, figi, context);
+      }
+    }
+    this.heldContextsByPeriod.set(period, contexts);
+    return contexts;
+  }
+
+  private context(holding: Form13fHoldingRawInput, period: string): ResolutionContext {
+    const identity = this.identities.identify(holding, period);
+    const hash = holding.cusip
+      ? identity.hash ?? hashCusip(holding.cusip)
+      : holding.cusipHash ?? identity.hash;
+    return { holding, hash, identity };
+  }
+
+  private hashlessFigiClaims(figi: string, period: string): Form13fSecurityMappingInput[] {
+    const claims = (this.byFigi.get(figi) ?? []).filter((declaration) =>
+      this.hashesByMapping.get(declaration)!.size === 0 &&
+      effectiveWinners(this.withoutHash.get(declaration.securityId) ?? [], period).includes(declaration),
+    );
+    return effectiveWinners(claims, period, 'infotable_figi');
+  }
+
+  private figiWinners(context: ResolutionContext, period: string): Form13fSecurityMappingInput[] | null {
+    const figi = context.identity.figi;
+    if (!figi || context.identity.ambiguous) return [];
+    const eligible = new Set<Form13fSecurityMappingInput>();
+    const owners = new Set<string>();
+    const claimedHashes = new Set<string>();
+    for (const declaration of this.hashlessFigiClaims(figi, period)) {
+      const winners = effectiveWinners(this.withoutHash.get(declaration.securityId) ?? [], period);
+      for (const winner of winners) eligible.add(winner);
+      owners.add(declaration.securityId);
+    }
+    // Once a CUSIP is known, its declarations were already considered by hash.
+    if (context.hash !== null) return owners.size > 1 ? null : [...eligible];
+
+    for (const declaration of this.byFigi.get(figi) ?? []) {
+      if (declaration.effectiveDate > period) continue;
+      const hashes = this.hashesByMapping.get(declaration)!;
+      if (hashes.size === 0) continue;
+      const winners = [...hashes].flatMap((hash) => this.activeHashDeclarations(hash, period));
+      if (!winners.includes(declaration)) continue;
+      for (const winner of winners) eligible.add(winner);
+      owners.add(declaration.securityId);
+      for (const hash of hashes) claimedHashes.add(hash);
+    }
+    return owners.size > 1 || claimedHashes.size > 1 ? null : [...eligible];
   }
 
   resolve(holding: Form13fHoldingRawInput, periodOfReport: string): ResolvedSecurity {
-    const identity = this.identities.identify(holding, periodOfReport);
+    return this.decide(this.context(holding, periodOfReport), periodOfReport).security;
+  }
+
+  private decide(context: ResolutionContext, period: string): ResolutionDecision {
+    const { holding, hash, identity } = context;
     const { hash: observedHash, securityId: observedId } = identity;
-    const cusipHash = holding.cusip
-      ? observedHash ?? hashCusip(holding.cusip)
-      : holding.cusipHash ?? observedHash ?? holdingCusipHash(holding);
     const canInfer = !identity.ambiguous && observedHash !== null && observedId !== null;
-    const effective = (list: Form13fSecurityMappingInput[] | undefined, source: Form13fSecurityMappingSource) =>
-      (list ?? []).filter((m) => m.source === source && m.effectiveDate <= periodOfReport);
-    const holdingFigi = normalizedFigi(holding);
-    const securityType = holding.securityType ?? inferSecurityType(holding.titleOfClass);
+    const securityType = holding?.securityType ?? inferSecurityType(holding?.titleOfClass);
+    const declarations = hash === null ? [] : this.byHash.get(hash) ?? [];
+    let ambiguousDeclarations: Form13fSecurityMappingInput[] | undefined;
 
     for (const tier of TIERS) {
-      let candidates = effective(this.byHash.get(cusipHash), tier);
-      if (tier === 'infotable_figi' && candidates.length === 0 && holdingFigi) {
-        candidates = effective(this.byFigi.get(holdingFigi), tier);
+      let candidates = effectiveWinners(declarations, period, tier);
+      if (tier === 'infotable_figi' && candidates.length === 0) {
+        const fallback = this.figiWinners(context, period);
+        if (fallback === null) break;
+        candidates = fallback;
       }
       const mapping = latestEffective(candidates);
       if (tier === '13d_xml' && canInfer) {
-        const xmlMappings = this.evidence.cusipObservations(observedHash, periodOfReport)
+        const xmlMappings = this.evidence.cusipObservations(observedHash, period)
           .map((row) => ({
             ...row,
             securityId: observedId,
@@ -342,23 +460,29 @@ export class SecurityResolver {
         const latestXml = latestEffective(xmlMappings);
         const allCandidates = [...candidates, ...xmlMappings];
         const latest = latestEffective(allCandidates);
-        if (latest && hasConflictingIssuers(allCandidates, latest.effectiveDate)) break;
+        if (latest && hasConflictingIssuers(allCandidates, latest.effectiveDate)) {
+          ambiguousDeclarations = candidates.filter((m) => m.effectiveDate === latest.effectiveDate);
+          break;
+        }
         if (latestXml && (mapping === null || (latest === latestXml && latestXml.issuerCik !== mapping.issuerCik))) {
-          return withFigiReference(this.fromMapping(latestXml, periodOfReport, true), identity);
+          return { security: withFigiReference(this.fromMapping(latestXml, period, true), identity) };
         }
       }
       if (mapping) {
-        if (hasConflictingIssuers(candidates, mapping.effectiveDate)) break;
         const winners = candidates.filter((m) => m.effectiveDate === mapping.effectiveDate);
+        if (hasConflictingIssuers(winners, mapping.effectiveDate)) {
+          ambiguousDeclarations = winners;
+          break;
+        }
         const conflicting = conflictingMappingReferences(winners);
-        const security = this.fromMapping(mapping, periodOfReport, false, conflicting);
-        return conflicting ? security : withFigiReference(security, identity, mapping.figi);
+        const security = this.fromMapping(mapping, period, false, conflicting);
+        return { security: conflicting ? security : withFigiReference(security, identity, mapping.figi), declarations: winners };
       }
-      if (tier === 'company_tickers' && canInfer && securityType === 'common_stock') {
-        const names = this.identities.namesAsOf(observedHash, holding.nameOfIssuer, periodOfReport);
-        const listing = this.evidence.byExactNames(names, periodOfReport);
+      if (tier === 'company_tickers' && holding && canInfer && securityType === 'common_stock') {
+        const names = this.identities.namesAsOf(observedHash, holding.nameOfIssuer, period);
+        const listing = this.evidence.byExactNames(names, period);
         if (listing) {
-          return withFigiReference(this.fromMapping({
+          return { security: withFigiReference(this.fromMapping({
             cusipHash: observedHash,
             securityId: observedId,
             issuerCik: listing.cik,
@@ -366,29 +490,32 @@ export class SecurityResolver {
             securityType,
             source: tier,
             effectiveDate: listing.observedOn!,
-          }, periodOfReport, true), identity);
+          }, period, true), identity) };
         }
       }
       if (tier === 'infotable_figi' && identity.figi && !identity.ambiguous && identity.securityId) {
-        return withFigiReference({
+        return { security: withFigiReference({
           securityId: identity.securityId,
           mapped: true,
           issuerCik: null,
           ticker: null,
-          issuerName: holding.nameOfIssuer,
-          securityType: holding.securityType ?? 'other',
+          issuerName: holding?.nameOfIssuer ?? 'Unknown issuer',
+          securityType: holding?.securityType ?? 'other',
           source: 'infotable_figi',
-        }, identity);
+        }, identity) };
       }
     }
     return {
-      securityId: identity.securityId ?? `unresolved:${cusipHash}`,
-      mapped: false,
-      issuerCik: null,
-      ticker: null,
-      issuerName: holding.nameOfIssuer,
-      securityType: holding.securityType ?? 'other',
-      source: 'unresolved',
+      declarations: ambiguousDeclarations,
+      security: {
+        securityId: identity.securityId ?? `unresolved:${holding ? holdingCusipHash(holding) : hash}`,
+        mapped: false,
+        issuerCik: null,
+        ticker: null,
+        issuerName: holding?.nameOfIssuer ?? 'Unknown issuer',
+        securityType: holding?.securityType ?? 'other',
+        source: 'unresolved',
+      },
     };
   }
 
