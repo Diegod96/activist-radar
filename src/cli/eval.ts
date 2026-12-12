@@ -1,540 +1,506 @@
-/**
- * `pnpm eval [--profiles <p1,p2>] [--dataset <path>] [--output <path>] [--local-only] [--concurrency <n>]`
- *
- * Opt-in extraction eval over the hand-labeled 13D dataset (`tests/fixtures/eval-13d.json`) for
- * two or more pinned AI profiles. Every case runs through the production extraction graph
- * (targeted retry and verifier included) against a throwaway cache, then is graded by
- * deterministic exact match only: no LLM-as-a-judge.
- *
- * With `LANGSMITH_API_KEY` set (and no `--local-only`), each profile runs as a LangSmith
- * `evaluate()` experiment with the same deterministic evaluators. Otherwise it runs locally.
- * Both modes write a JSON report (default `data/eval/eval-<timestamp>.json`).
- *
- * Exit codes: 0 report written, 1 usage/profile/dataset error or failed run.
- */
-import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { randomUUID } from 'node:crypto';
+import { mkdir, open } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import pLimit from 'p-limit';
-import { z } from 'zod';
-import { type PinnedAiProfile, parsePinnedAiProfile } from '../ai/config.ts';
-import { createExtractionGraph, runCampaignExtraction } from '../ai/graph.ts';
-import type { ExtractionModelInvoker } from '../ai/providers.ts';
 import {
-  ActionStanceSchema,
-  CatalystTypeSchema,
-  PARAGRAPH_ID_REGEX,
-  type Thesis13D,
-  verifyThesisExtraction,
-} from '../ai/schemas.ts';
-import { RawCampaignInputSchema } from '../db/builder.ts';
+  MAX_EXTRACTION_PROMPT_CHARS,
+  PROVIDER_API_KEY_ENV,
+  RECONSTRUCTION_VERSION,
+  THESIS_13D_PROMPT_VERSION,
+  THESIS_13D_SCHEMA_VERSION,
+  VERIFIER_VERSION,
+  parsePinnedAiProfile,
+  resolveProviderApiKey,
+  type PinnedAiProfile,
+} from '../ai/config.ts';
+import { gradeEvalCase, loadEvalDataset, type EvalCase, type EvalCaseGrade } from '../ai/evaluation.ts';
+import {
+  InvalidProviderEnvelopeError,
+  ProviderDestinationError,
+  incompatibleRoutingKeys,
+  langSmithPublicationDestination,
+  requireDirectProviderDestination,
+  verifyProviderEnvelope,
+} from '../ai/evaluation-transport.ts';
+import { MAX_EXTRACTION_ATTEMPTS, TRANSIENT_RETRY_MAX_ATTEMPTS, runCampaignExtraction } from '../ai/graph.ts';
+import { createLangChainExtractor, extractHttpStatus, isTransientHttpError, type ExtractionModelInvoker } from '../ai/providers.ts';
+import { MAX_PARAGRAPH_IDS_PER_CATALYST, buildExtractionMessages } from '../ai/schemas.ts';
 import { reconstructCampaign } from '../ingest/13d/state-machine.ts';
-import type { CampaignExtractionStatus } from '../shared/contracts.ts';
-import { canonicalJson } from '../shared/hash.ts';
-import { disableLangSmithUnlessEnabled } from './env.ts';
+import { canonicalJson, sha256String } from '../shared/hash.ts';
 
-export const DEFAULT_EVAL_PROFILES: ReadonlyArray<string> = [
-  'anthropic:claude-sonnet-5-5-20260929',
-  'openai:gpt-5.2-2026-08-01',
-];
+export const DEFAULT_EVAL_PROFILES = ['anthropic:claude-sonnet-5-5-20260929', 'openai:gpt-5.2-2026-08-01'];
 export const DEFAULT_EVAL_DATASET = 'tests/fixtures/eval-13d.json';
-export const DEFAULT_EVAL_CONCURRENCY = 2;
-export const EVAL_METRIC_KEYS = [
-  'schema_and_citations_valid',
-  'catalyst_stance_exact_match',
-  'required_citations_covered',
-  'overall_exact_match',
-] as const;
-export type EvalMetricKey = (typeof EVAL_METRIC_KEYS)[number];
+const DEFAULT_CONCURRENCY = 2;
+const MAX_CONCURRENCY = 4;
+const DEFAULT_REQUEST_BUDGET = 240;
+const MAX_REQUEST_BUDGET = 600;
+const REQUEST_TIMEOUT_MS = 60_000;
+const MAX_OUTPUT_TOKENS = 4_096;
+const MAX_REQUESTS_PER_CASE = MAX_EXTRACTION_ATTEMPTS * TRANSIENT_RETRY_MAX_ATTEMPTS;
+const liveComparisons = pLimit(1);
+const TRACE_AND_VERBOSE_FLAGS = [
+  'LANGSMITH_TRACING', 'LANGSMITH_TRACING_V2', 'LANGCHAIN_TRACING', 'LANGCHAIN_TRACING_V2', 'LANGCHAIN_VERBOSE',
+  'LANGSMITH_DEBUG',
+];
 
-// ---------------------------------------------------------------------------
-// Dataset
-// ---------------------------------------------------------------------------
+class EvalInputError extends Error {}
 
-export const EvalExpectedCatalystSchema = z
-  .object({
-    catalystType: CatalystTypeSchema,
-    actionStance: ActionStanceSchema,
-    /** Paragraphs the matching predicted catalyst must cite (it may cite others too). */
-    requiredParagraphIds: z.array(z.string().regex(PARAGRAPH_ID_REGEX)).min(1).optional(),
-  })
-  .strict();
-export type EvalExpectedCatalyst = z.infer<typeof EvalExpectedCatalystSchema>;
-
-export const EvalCaseSchema = z
-  .object({
-    caseId: z.string().regex(/^[a-z0-9][a-z0-9-]*$/),
-    description: z.string().min(1),
-    tags: z.array(z.string().min(1)),
-    campaign: RawCampaignInputSchema,
-    expectedCatalysts: z.array(EvalExpectedCatalystSchema),
-  })
-  .strict();
-export type EvalCase = z.infer<typeof EvalCaseSchema>;
-
-export const EvalDatasetSchema = z
-  .object({
-    datasetVersion: z.string().min(1),
-    description: z.string().min(1),
-    cases: z.array(EvalCaseSchema).min(1),
-  })
-  .strict()
-  .superRefine((dataset, ctx) => {
-    const seen = new Set<string>();
-    dataset.cases.forEach((c, index) => {
-      if (seen.has(c.caseId)) {
-        ctx.addIssue({ code: 'custom', path: ['cases', index, 'caseId'], message: `duplicate caseId ${c.caseId}` });
-      }
-      seen.add(c.caseId);
-    });
-  });
-export type EvalDataset = z.infer<typeof EvalDatasetSchema>;
-
-export async function loadEvalDataset(path: string): Promise<EvalDataset> {
-  return EvalDatasetSchema.parse(JSON.parse(await readFile(path, 'utf8')));
-}
-
-// ---------------------------------------------------------------------------
-// Deterministic grading
-// ---------------------------------------------------------------------------
-
-export interface EvalGradeInput {
-  expectedCatalysts: ReadonlyArray<EvalExpectedCatalyst>;
-  allowedParagraphIds: Iterable<string>;
-}
-
-export interface EvalActual {
-  /** The verified (or raw) model output; null when the run was withheld or errored. */
-  thesis: Thesis13D | null;
-  outcomeStatus: CampaignExtractionStatus | null;
-}
-
-export type Score = 0 | 1;
-
-export interface EvalCaseGrade {
-  schemaAndCitationsValid: Score;
-  catalystStanceExactMatch: Score;
-  requiredCitationsCovered: Score;
-  overallExactMatch: Score;
-  errors: string[];
-}
-
-const pairKey = (c: { catalystType: string; actionStance: string }): string => `${c.catalystType}:${c.actionStance}`;
-
-function predictedCatalysts(thesis: unknown): Array<{ catalystType: string; actionStance: string; paragraphIds: string[] }> | null {
-  if (typeof thesis !== 'object' || thesis === null) return null;
-  const catalysts = (thesis as { catalysts?: unknown }).catalysts;
-  if (!Array.isArray(catalysts)) return null;
-  return catalysts.map((c: unknown) => {
-    const record = (typeof c === 'object' && c !== null ? c : {}) as Record<string, unknown>;
-    return {
-      catalystType: String(record.catalystType),
-      actionStance: String(record.actionStance),
-      paragraphIds: Array.isArray(record.paragraphIds) ? record.paragraphIds.map(String) : [],
-    };
-  });
-}
-
-/** Exact-match grading of one case. Every metric is 0 or 1; nothing here calls a model. */
-export function gradeEvalCase(gold: EvalGradeInput, actual: EvalActual): EvalCaseGrade {
-  const errors: string[] = [];
-  const allowed = new Set(gold.allowedParagraphIds);
-  const usable = actual.thesis !== null && actual.outcomeStatus !== 'withheld_extraction_failed';
-  if (!usable) errors.push(`no usable extraction (outcome ${actual.outcomeStatus ?? 'error'})`);
-
-  let schemaAndCitationsValid: Score = 0;
-  if (usable) {
-    const verified = verifyThesisExtraction(actual.thesis, null, allowed);
-    if (verified.ok) schemaAndCitationsValid = 1;
-    else errors.push(...verified.errors);
-  }
-
-  const predicted = usable ? predictedCatalysts(actual.thesis) : null;
-  let catalystStanceExactMatch: Score = 0;
-  if (predicted) {
-    const goldPairs = gold.expectedCatalysts.map(pairKey).sort();
-    const predictedPairs = predicted.map(pairKey).sort();
-    if (canonicalJson(goldPairs) === canonicalJson(predictedPairs)) catalystStanceExactMatch = 1;
-    else errors.push(`catalyst/stance mismatch: expected [${goldPairs.join(', ')}], got [${predictedPairs.join(', ')}]`);
-  }
-
-  let requiredCitationsCovered: Score = 0;
-  if (predicted) {
-    // Each gold catalyst claims a distinct predicted catalyst with the same pair that cites
-    // every required paragraph (greedy; gold pairs are tiny so this is exact in practice).
-    const unclaimed = predicted.map((p, i) => ({ ...p, i }));
-    const uncovered: string[] = [];
-    for (const expected of gold.expectedCatalysts) {
-      const required = expected.requiredParagraphIds ?? [];
-      const index = unclaimed.findIndex(
-        (p) => pairKey(p) === pairKey(expected) && required.every((id) => p.paragraphIds.includes(id)),
-      );
-      if (index === -1) uncovered.push(`${pairKey(expected)} [${required.join(', ')}]`);
-      else unclaimed.splice(index, 1);
-    }
-    if (uncovered.length === 0) requiredCitationsCovered = 1;
-    else errors.push(`required citations not covered: ${uncovered.join('; ')}`);
-  }
-
-  const overallExactMatch: Score =
-    schemaAndCitationsValid && catalystStanceExactMatch && requiredCitationsCovered ? 1 : 0;
-  return { schemaAndCitationsValid, catalystStanceExactMatch, requiredCitationsCovered, overallExactMatch, errors };
-}
-
-export function gradeToMetrics(grade: EvalCaseGrade): Record<EvalMetricKey, Score> {
-  return {
-    schema_and_citations_valid: grade.schemaAndCitationsValid,
-    catalyst_stance_exact_match: grade.catalystStanceExactMatch,
-    required_citations_covered: grade.requiredCitationsCovered,
-    overall_exact_match: grade.overallExactMatch,
-  };
-}
-
-/** Allowed paragraph IDs: the reconstructed campaign's current evidence. */
-export function allowedParagraphIdsForCase(evalCase: EvalCase): string[] {
-  return reconstructCampaign(evalCase.campaign).currentActiveEvidence.map((p) => p.id);
-}
-
-// ---------------------------------------------------------------------------
-// Runner
-// ---------------------------------------------------------------------------
-
-/** Minimal structural view of `langsmith/evaluation`'s `evaluate` that this runner relies on. */
-export type LangSmithEvaluateFn = (
-  target: (inputs: { caseId: string }) => Promise<EvalTargetOutputs>,
-  options: {
-    data: string;
-    evaluators: Array<(args: { outputs: Record<string, unknown>; referenceOutputs?: Record<string, unknown> }) => {
-      key: string;
-      score: number;
-      comment?: string;
-    }>;
-    experimentPrefix: string;
-    description?: string;
-    metadata?: Record<string, unknown>;
-    maxConcurrency?: number;
-  },
-) => Promise<{ experimentName?: string }>;
-
-export type SyncLangSmithDatasetFn = (args: {
-  apiKey: string;
-  datasetName: string;
-  description: string;
-  examples: Array<{ id: string; inputs: { caseId: string }; reference_outputs: EvalReferenceOutputs; metadata: Record<string, unknown> }>;
-}) => Promise<void>;
-
-// Type aliases (not interfaces) so they satisfy LangSmith's `KVMap` index signature.
-export type EvalReferenceOutputs = {
-  expectedCatalysts: EvalExpectedCatalyst[];
-  allowedParagraphIds: string[];
+type SkipReason = 'empty_scope' | 'oversize_prompt';
+type PreparedCase = EvalCase & {
+  allowedParagraphIds: ReadonlySet<string>;
+  promptChars: number;
+  skipReason: SkipReason | null;
 };
 
-export type EvalTargetOutputs = {
-  caseId: string;
-  outcomeStatus: CampaignExtractionStatus | null;
-  thesis: Thesis13D | null;
-  attempt: number;
-  verifierErrors: string[];
-  error: string | null;
-};
-
-export interface RunEvalOptions {
-  profiles?: ReadonlyArray<string>;
-  datasetPath?: string;
-  outputPath?: string;
-  localOnly?: boolean;
-  concurrency?: number;
-  /** Defaults to `LANGSMITH_API_KEY`; LangSmith mode needs it and `!localOnly`. */
-  langsmithApiKey?: string;
-  /** Injected invoker factory (tests); defaults to each profile's LangChain extractor. */
-  modelInvokerFactory?: (profile: PinnedAiProfile) => ExtractionModelInvoker;
-  langsmithEvaluate?: LangSmithEvaluateFn;
-  syncLangSmithDataset?: SyncLangSmithDatasetFn;
-  env?: NodeJS.ProcessEnv;
-  now?: () => Date;
-  log?: (message: string) => void;
-}
-
-export interface EvalPerCase extends EvalCaseGrade {
-  caseId: string;
-  outcomeStatus: CampaignExtractionStatus | null;
-  attempt: number;
-  error: string | null;
-}
-
-export interface EvalProviderSummary {
-  aiProfile: string;
-  provider: string;
-  caseCount: number;
-  exactMatchRate: number;
-  citationValidityRate: number;
-  catalystStanceMatchRate: number;
-  requiredCitationsCoverageRate: number;
-  errorCount: number;
-  experimentName: string | null;
-  perCase: EvalPerCase[];
-}
-
-export interface EvalReport {
-  mode: 'local' | 'langsmith';
-  generatedAt: string;
+interface EvalPlan {
+  schemaVersion: 1;
   datasetPath: string;
   datasetVersion: string;
   datasetDigest: string;
-  langsmithDatasetName: string | null;
-  grading: 'deterministic_exact_match';
-  profiles: EvalProviderSummary[];
   outputPath: string;
+  grading: 'deterministic_exact_match';
+  settings: {
+    concurrency: number;
+    requestBudget: number;
+    maxProviderRequests: number;
+    requestTimeoutMs: number;
+    maxOutputTokens: number;
+    maxPromptChars: number;
+    uploadLangSmith: boolean;
+    publicationEndpoint: string | null;
+  };
+  profiles: Array<PinnedAiProfile & {
+    extractionVersions: { reconstruction: string; verifier: string; schema: string; prompt: string };
+    missingEnv: string | null;
+  }>;
+  cases: Array<{ caseId: string; promptChars: number; skipReason: SkipReason | null }>;
+  incompatibleRoutingEnv: string[];
+  incompatiblePublicationEnv: string[];
+  blockers: Array<
+    'missing_provider_keys' | 'missing_langsmith_key' | 'request_budget_exceeded' | 'no_eligible_cases' |
+    'incompatible_provider_routing' | 'incompatible_langsmith_endpoint'
+  >;
 }
 
-function rate(values: ReadonlyArray<number>): number {
-  return values.length === 0 ? 0 : values.reduce((sum, v) => sum + v, 0) / values.length;
+type CaseOutcome = {
+  caseId: string;
+  providerRequests: number;
+} & (
+  | { status: 'pass' | 'model_failure'; extractionStatus: 'citations_valid' | 'withheld_extraction_failed'; attempt: number; grade: EvalCaseGrade }
+  | { status: 'skipped'; reason: SkipReason }
+  | { status: 'execution_error'; error: 'provider_http' | 'provider_timeout' | 'provider_transport' | 'provider_destination' | 'request_limit' | 'evaluation_error'; httpStatus: number | null; transient: boolean }
+);
+
+interface ProfileOutcome {
+  aiProfile: string;
+  provider: PinnedAiProfile['provider'];
+  status: 'completed' | 'incomplete';
+  counts: Record<CaseOutcome['status'], number>;
+  providerRequests: number;
+  rates: Record<Exclude<keyof EvalCaseGrade, 'reasons'>, number> | null;
+  perCase: CaseOutcome[];
 }
 
-function summarize(profile: PinnedAiProfile, perCase: EvalPerCase[], experimentName: string | null): EvalProviderSummary {
+interface EvalReport {
+  mode: 'live';
+  status: 'completed' | 'incomplete';
+  generatedAt: string;
+  plan: EvalPlan;
+  profiles: ProfileOutcome[];
+  upload: 'disabled' | 'completed' | 'failed';
+}
+
+export interface RunEvalOptions {
+  live?: boolean;
+  profiles?: ReadonlyArray<string>;
+  caseIds?: ReadonlyArray<string>;
+  datasetPath?: string;
+  outputPath?: string;
+  concurrency?: number;
+  maxRequests?: number;
+  uploadLangSmith?: boolean;
+  env?: NodeJS.ProcessEnv;
+  now?: () => Date;
+  fetch?: typeof globalThis.fetch;
+  modelInvokerFactory?: (profile: PinnedAiProfile) => ExtractionModelInvoker;
+  uploadReport?: (report: EvalReport, apiKey: string) => Promise<void>;
+}
+
+function boundedInteger(value: number, max: number, flag: string): number {
+  if (!Number.isSafeInteger(value) || value < 1 || value > max) {
+    throw new EvalInputError(`${flag} must be an integer from 1 to ${max}.`);
+  }
+  return value;
+}
+
+async function prepareEval(options: RunEvalOptions, env: NodeJS.ProcessEnv, startedAt: string) {
+  let profiles: PinnedAiProfile[];
+  try {
+    profiles = (options.profiles ?? DEFAULT_EVAL_PROFILES).map((profile) => parsePinnedAiProfile(profile));
+  } catch {
+    throw new EvalInputError('Each --profiles entry must be a pinned provider:model ID.');
+  }
+  if (new Set(profiles.map((profile) => profile.profileId)).size !== profiles.length) {
+    throw new EvalInputError('Duplicate --profiles entries.');
+  }
+  if (new Set(profiles.map((profile) => profile.provider)).size < 2) {
+    throw new EvalInputError('Choose profiles from at least two distinct providers.');
+  }
+  const concurrency = boundedInteger(options.concurrency ?? DEFAULT_CONCURRENCY, MAX_CONCURRENCY, '--concurrency');
+  const requestBudget = boundedInteger(options.maxRequests ?? DEFAULT_REQUEST_BUDGET, MAX_REQUEST_BUDGET, '--max-requests');
+  const datasetPath = options.datasetPath ?? DEFAULT_EVAL_DATASET;
+  const dataset = await loadEvalDataset(datasetPath).catch(() => {
+    throw new EvalInputError('Unable to read or validate the evaluation dataset.');
+  });
+  const selected = new Set(options.caseIds);
+  if (options.caseIds && (selected.size !== options.caseIds.length || selected.size === 0)) {
+    throw new EvalInputError('--cases requires unique case IDs.');
+  }
+  const selectedCases = options.caseIds ? dataset.cases.filter(({ caseId }) => selected.has(caseId)) : dataset.cases;
+  if (options.caseIds && selected.size !== selectedCases.length) throw new EvalInputError('--cases contains an unknown case ID.');
+
+  const cases = selectedCases.map((entry): PreparedCase => {
+    const detail = reconstructCampaign(entry.campaign);
+    const allowedParagraphIds = new Set(detail.currentActiveEvidence.map(({ id }) => id));
+    for (const gold of entry.expectedCatalysts) {
+      const required = gold.requiredParagraphIds ?? [];
+      if (new Set(required).size !== required.length || required.length > MAX_PARAGRAPH_IDS_PER_CATALYST ||
+        required.some((id) => !allowedParagraphIds.has(id))) {
+        throw new EvalInputError('An expected citation is duplicated, out of scope, or exceeds the extraction citation limit.');
+      }
+    }
+
+    const promptChars = allowedParagraphIds.size === 0 ? 0 : buildExtractionMessages(detail, []).promptChars;
+    const skipReason = promptChars === 0 ? 'empty_scope' : promptChars > MAX_EXTRACTION_PROMPT_CHARS ? 'oversize_prompt' : null;
+    return { ...entry, allowedParagraphIds, promptChars, skipReason };
+  });
+
+  const planProfiles = profiles.map((profile) => {
+    const keyName = PROVIDER_API_KEY_ENV[profile.provider];
+    return {
+      ...profile,
+      extractionVersions: {
+        reconstruction: RECONSTRUCTION_VERSION,
+        verifier: VERIFIER_VERSION,
+        schema: THESIS_13D_SCHEMA_VERSION,
+        prompt: THESIS_13D_PROMPT_VERSION,
+      },
+      missingEnv: env[keyName]?.trim() ? null : keyName,
+    };
+  });
+  const eligibleCaseCount = cases.filter(({ skipReason }) => skipReason === null).length;
+  const maxProviderRequests = eligibleCaseCount * profiles.length * MAX_REQUESTS_PER_CASE;
+  const uploadLangSmith = options.uploadLangSmith ?? false;
+  const publication = uploadLangSmith ? langSmithPublicationDestination(env) : { endpoint: null, incompatibleEnv: [] };
+  const incompatibleRoutingEnv = incompatibleRoutingKeys(profiles.map(({ provider }) => provider), env);
+  const blockers: EvalPlan['blockers'] = [];
+  if (planProfiles.some(({ missingEnv }) => missingEnv !== null)) blockers.push('missing_provider_keys');
+  if (uploadLangSmith && !env.LANGSMITH_API_KEY?.trim()) blockers.push('missing_langsmith_key');
+  if (maxProviderRequests > requestBudget) blockers.push('request_budget_exceeded');
+  if (eligibleCaseCount === 0) blockers.push('no_eligible_cases');
+  if (incompatibleRoutingEnv.length > 0) blockers.push('incompatible_provider_routing');
+  if (publication.incompatibleEnv.length > 0) blockers.push('incompatible_langsmith_endpoint');
+
+  const plan: EvalPlan = {
+    schemaVersion: 1,
+    datasetPath,
+    datasetVersion: dataset.datasetVersion,
+    datasetDigest: sha256String(canonicalJson(dataset)),
+    outputPath: options.outputPath ?? join('data', 'eval', `eval-${startedAt.replace(/[:.]/g, '-')}.json`),
+    grading: 'deterministic_exact_match',
+    settings: {
+      concurrency,
+      requestBudget,
+      maxProviderRequests,
+      requestTimeoutMs: REQUEST_TIMEOUT_MS,
+      maxOutputTokens: MAX_OUTPUT_TOKENS,
+      maxPromptChars: MAX_EXTRACTION_PROMPT_CHARS,
+      uploadLangSmith,
+      publicationEndpoint: publication.endpoint,
+    },
+    profiles: planProfiles,
+    cases: cases.map(({ caseId, promptChars, skipReason }) => ({ caseId, promptChars, skipReason })),
+    incompatibleRoutingEnv,
+    incompatiblePublicationEnv: publication.incompatibleEnv,
+    blockers,
+  };
+  return { plan, cases };
+}
+
+async function evaluateCase(
+  entry: PreparedCase,
+  profile: PinnedAiProfile,
+  apiKey: string,
+  options: RunEvalOptions,
+): Promise<CaseOutcome> {
+  const { caseId, skipReason } = entry;
+  let providerRequests = 0;
+  if (skipReason) return { caseId, providerRequests, status: 'skipped', reason: skipReason };
+
+  let requestLimitReached = false;
+  let fetchFailed = false;
+  let deadline: AbortSignal | undefined;
+  let boundaryError: ProviderDestinationError | InvalidProviderEnvelopeError | undefined;
+  let modelCompletionFailed = false;
+  const boundedFetch: typeof globalThis.fetch = async (input, init) => {
+    if (providerRequests >= MAX_REQUESTS_PER_CASE) {
+      requestLimitReached = true;
+      throw new Error('Provider request limit reached');
+    }
+    try {
+      const destination = requireDirectProviderDestination(profile.provider, input);
+      const request = new Request(input, init);
+      deadline = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+      fetchFailed = false;
+      providerRequests += 1;
+      const response = await (options.fetch ?? globalThis.fetch)(request, {
+        signal: AbortSignal.any([request.signal, deadline]),
+        redirect: 'error',
+      });
+      const verified = await verifyProviderEnvelope(profile.provider, response, destination.pathname);
+      modelCompletionFailed = verified.completion === 'model_failure';
+      return verified.response;
+    } catch (error) {
+      if (error instanceof ProviderDestinationError || error instanceof InvalidProviderEnvelopeError) boundaryError = error;
+      fetchFailed = true;
+      throw error;
+    }
+  };
+  try {
+    const extract = options.modelInvokerFactory?.(profile) ??
+      createLangChainExtractor(profile, { apiKey, fetch: boundedFetch, maxOutputTokens: MAX_OUTPUT_TOKENS, quiet: true });
+    const modelInvoker: ExtractionModelInvoker = async (args) => {
+      if (args.system.length + args.user.length > MAX_EXTRACTION_PROMPT_CHARS) {
+        return { parsedOutput: null, refusalReason: 'Targeted retry exceeded the prompt limit' };
+      }
+      boundaryError = undefined;
+      modelCompletionFailed = false;
+      const noCompleteExtraction = { parsedOutput: null, refusalReason: 'Provider stopped without a complete extraction' };
+      // The SDK can wrap a malformed envelope or parse plausible text from an interrupted generation.
+      const result = await extract(args).catch((error: unknown) => {
+        if (boundaryError || !modelCompletionFailed) throw boundaryError ?? error;
+        return noCompleteExtraction;
+      });
+      if (boundaryError) throw boundaryError;
+      return modelCompletionFailed ? noCompleteExtraction : result;
+    };
+    const run = await runCampaignExtraction(entry.campaign, {
+      profile,
+      modelInvoker,
+      useCache: false,
+      retryJitter: false,
+      retryLogWarning: false,
+    });
+    const extractionStatus = run.outcomeStatus;
+    if (extractionStatus !== 'citations_valid' && extractionStatus !== 'withheld_extraction_failed') {
+      throw new Error('Unexpected extraction status');
+    }
+    const grade = gradeEvalCase(entry.expectedCatalysts, entry.allowedParagraphIds, run.refusalReason === null ? run.parsedOutput : null);
+    return {
+      caseId,
+      providerRequests,
+      status: extractionStatus === 'citations_valid' && grade.overallExactMatch ? 'pass' : 'model_failure',
+      extractionStatus,
+      attempt: run.attempt,
+      grade,
+    };
+  } catch (error) {
+    const httpStatus = extractHttpStatus(error);
+    const transient = isTransientHttpError(error);
+    const kind = error instanceof ProviderDestinationError ? 'provider_destination' :
+      requestLimitReached ? 'request_limit' : httpStatus !== null ? 'provider_http' :
+      deadline?.aborted ? 'provider_timeout' : fetchFailed || transient ? 'provider_transport' : 'evaluation_error';
+    return { caseId, providerRequests, status: 'execution_error', error: kind, httpStatus, transient };
+  }
+}
+
+function summarize(profile: PinnedAiProfile, perCase: CaseOutcome[]): ProfileOutcome {
+  const counts: ProfileOutcome['counts'] = { pass: 0, model_failure: 0, execution_error: 0, skipped: 0 };
+  for (const outcome of perCase) counts[outcome.status] += 1;
+  const grades = perCase.flatMap((outcome) => 'grade' in outcome ? [outcome.grade] : []);
+  const rate = (metric: Exclude<keyof EvalCaseGrade, 'reasons'>) =>
+    grades.reduce((sum, grade) => sum + grade[metric], 0) / grades.length;
   return {
     aiProfile: profile.profileId,
     provider: profile.provider,
-    caseCount: perCase.length,
-    exactMatchRate: rate(perCase.map((c) => c.overallExactMatch)),
-    citationValidityRate: rate(perCase.map((c) => c.schemaAndCitationsValid)),
-    catalystStanceMatchRate: rate(perCase.map((c) => c.catalystStanceExactMatch)),
-    requiredCitationsCoverageRate: rate(perCase.map((c) => c.requiredCitationsCovered)),
-    errorCount: perCase.filter((c) => c.error !== null).length,
-    experimentName,
+    status: counts.execution_error > 0 ? 'incomplete' : 'completed',
+    counts,
+    providerRequests: perCase.reduce((sum, outcome) => sum + outcome.providerRequests, 0),
+    rates: grades.length === 0 ? null : {
+      schemaAndCitationsValid: rate('schemaAndCitationsValid'),
+      catalystStanceExactMatch: rate('catalystStanceExactMatch'),
+      requiredCitationsCovered: rate('requiredCitationsCovered'),
+      overallExactMatch: rate('overallExactMatch'),
+    },
     perCase,
   };
 }
 
-function defaultOutputPath(now: Date): string {
-  return join('data', 'eval', `eval-${now.toISOString().replace(/[:.]/g, '-')}.json`);
-}
-
-async function defaultSyncLangSmithDataset(args: Parameters<SyncLangSmithDatasetFn>[0]): Promise<void> {
+async function publishReport(report: EvalReport, apiKey: string): Promise<void> {
+  const apiUrl = report.plan.settings.publicationEndpoint;
+  if (!apiUrl) throw new Error('Missing trusted LangSmith publication endpoint');
   const { Client } = await import('langsmith');
-  const client = new Client({ apiKey: args.apiKey });
-  // Content-addressed name: an existing dataset already holds exactly these examples.
-  if (await client.hasDataset({ datasetName: args.datasetName })) return;
-  const dataset = await client.createDataset(args.datasetName, { description: args.description });
-  await client.createExamples(args.examples.map((e) => ({ ...e, dataset_id: dataset.id })));
+  const client = new Client({
+    apiKey,
+    apiUrl,
+    autoBatchTracing: false,
+    debug: false,
+    omitTracedRuntimeInfo: true,
+    tracingSamplingRate: 1,
+    fetchOptions: { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) },
+    fetchImplementation: async (input, init) => {
+      const requestUrl = input instanceof Request ? input.url : String(input);
+      const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+      if (requestUrl !== `${apiUrl}/runs` || method !== 'POST') throw new Error('Unexpected LangSmith publication request');
+      return globalThis.fetch(input, { ...init, redirect: 'error' });
+    },
+  });
+  await client.createRun({
+    id: randomUUID(),
+    name: 'activist-radar-13d-provider-comparison',
+    run_type: 'chain',
+    project_name: 'activist-radar-eval',
+    start_time: Date.parse(report.generatedAt),
+    end_time: Date.now(),
+    inputs: {
+      datasetDigest: report.plan.datasetDigest,
+      settings: report.plan.settings,
+    },
+    outputs: { status: report.status, profiles: report.profiles },
+  });
 }
 
-function makeDefaultLangSmithEvaluate(apiKey: string): LangSmithEvaluateFn {
-  return async (target, evalOptions) => {
-    const [{ evaluate }, { Client }] = await Promise.all([import('langsmith/evaluation'), import('langsmith')]);
-    return evaluate(target, { ...evalOptions, client: new Client({ apiKey }) });
-  };
-}
-
-/** Deterministic UUID (v4 layout) so re-syncs of the same case reuse the same example ID. */
-function stableUuid(seed: string): string {
-  const hex = createHash('sha256').update(seed).digest('hex');
-  const variant = ((parseInt(hex[16]!, 16) & 0x3) | 0x8).toString(16);
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
-}
-
-/**
- * Runs the eval for every profile. LangSmith `evaluate()` when an API key is available and
- * `localOnly` is false; otherwise local. Always writes the JSON report to `outputPath`.
- */
-export async function runEval(options: RunEvalOptions = {}): Promise<EvalReport> {
-  const env = options.env ?? process.env;
-  disableLangSmithUnlessEnabled(env);
-  const profileStrings = options.profiles ?? DEFAULT_EVAL_PROFILES;
-  if (profileStrings.length < 2) throw new Error(`pnpm eval needs at least 2 profiles; got ${profileStrings.length}`);
-  const profiles = profileStrings.map((p) => parsePinnedAiProfile(p));
-  if (new Set(profiles.map((p) => p.profileId)).size !== profiles.length) throw new Error('duplicate --profiles entries');
-  const concurrency = options.concurrency ?? DEFAULT_EVAL_CONCURRENCY;
-  if (!Number.isInteger(concurrency) || concurrency < 1) throw new Error(`--concurrency must be a positive integer; got ${concurrency}`);
-
-  const datasetPath = options.datasetPath ?? DEFAULT_EVAL_DATASET;
-  const dataset = await loadEvalDataset(datasetPath);
-  const datasetDigest = createHash('sha256').update(canonicalJson(dataset)).digest('hex');
-  const now = options.now ?? (() => new Date());
-  const startedAt = now();
-  const outputPath = options.outputPath ?? defaultOutputPath(startedAt);
-  const log = options.log ?? (() => undefined);
-  const apiKey = options.langsmithApiKey ?? env.LANGSMITH_API_KEY;
-  const mode: EvalReport['mode'] = apiKey && !options.localOnly ? 'langsmith' : 'local';
-
-  const casesById = new Map(dataset.cases.map((c) => [c.caseId, c] as const));
-  const references = new Map(
-    dataset.cases.map((c) => [
-      c.caseId,
-      { expectedCatalysts: c.expectedCatalysts, allowedParagraphIds: allowedParagraphIdsForCase(c) } satisfies EvalReferenceOutputs,
-    ]),
-  );
-
-  // Fresh cache per eval run so every case actually calls the model.
-  const cacheRoot = await mkdtemp(join(tmpdir(), 'activist-eval-'));
-  const makeTarget = (profile: PinnedAiProfile) => {
-    const graph = createExtractionGraph({
-      profile,
-      cacheDir: join(cacheRoot, profile.profileId.replace(/[^A-Za-z0-9._-]/g, '_')),
-      modelInvoker: options.modelInvokerFactory?.(profile),
-      env,
-      now,
-    });
-    return async ({ caseId }: { caseId: string }): Promise<EvalTargetOutputs> => {
-      const evalCase = casesById.get(caseId);
-      if (!evalCase) throw new Error(`unknown eval caseId ${caseId}`);
-      try {
-        const run = await runCampaignExtraction(evalCase.campaign, { profile, graph });
-        const usable = run.outcomeStatus === 'citations_valid';
-        return {
-          caseId,
-          outcomeStatus: run.outcomeStatus,
-          thesis: usable ? (run.parsedOutput as Thesis13D) : null,
-          attempt: run.attempt,
-          verifierErrors: run.verifierErrors,
-          error: null,
-        };
-      } catch (error) {
-        return {
-          caseId,
-          outcomeStatus: null,
-          thesis: null,
-          attempt: 0,
-          verifierErrors: [],
-          error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
-        };
-      }
-    };
-  };
-  const gradeOutputs = (outputs: EvalTargetOutputs): EvalPerCase => {
-    const reference = references.get(outputs.caseId)!;
-    const grade = gradeEvalCase(reference, { thesis: outputs.thesis, outcomeStatus: outputs.outcomeStatus });
-    return { caseId: outputs.caseId, outcomeStatus: outputs.outcomeStatus, attempt: outputs.attempt, error: outputs.error, ...grade };
-  };
-
-  let langsmithDatasetName: string | null = null;
-  const summaries: EvalProviderSummary[] = [];
+async function withQuietSdkEnvironment<T>(run: () => Promise<T>): Promise<T> {
+  // Nested LangChain calls can re-read process flags even in a disabled trace context.
+  const previous = TRACE_AND_VERBOSE_FLAGS.map((key) => [key, process.env[key]] as const);
+  for (const key of TRACE_AND_VERBOSE_FLAGS) process.env[key] = 'false';
   try {
-    if (mode === 'local') {
-      for (const profile of profiles) {
-        const target = makeTarget(profile);
-        const limit = pLimit(concurrency);
-        const perCase = await Promise.all(dataset.cases.map((c) => limit(async () => gradeOutputs(await target({ caseId: c.caseId })))));
-        const summary = summarize(profile, perCase, null);
-        log(`[eval] ${profile.profileId}: exact match ${summary.exactMatchRate.toFixed(3)} over ${summary.caseCount} cases`);
-        summaries.push(summary);
-      }
-    } else {
-      langsmithDatasetName = `activist-radar-eval-13d-v${dataset.datasetVersion}-${datasetDigest.slice(0, 12)}`;
-      await (options.syncLangSmithDataset ?? defaultSyncLangSmithDataset)({
-        apiKey: apiKey!,
-        datasetName: langsmithDatasetName,
-        description: dataset.description,
-        examples: dataset.cases.map((c) => ({
-          id: stableUuid(`${datasetDigest}:${c.caseId}`),
-          inputs: { caseId: c.caseId },
-          reference_outputs: references.get(c.caseId)!,
-          metadata: { tags: c.tags, description: c.description },
-        })),
-      });
-      const evaluate = options.langsmithEvaluate ?? makeDefaultLangSmithEvaluate(apiKey!);
-      for (const profile of profiles) {
-        const perCase = new Map<string, EvalPerCase>();
-        const gradeOnce = (outputs: Record<string, unknown>): EvalPerCase => {
-          const typed = outputs as unknown as EvalTargetOutputs;
-          let graded = perCase.get(typed.caseId);
-          if (!graded) {
-            graded = gradeOutputs(typed);
-            perCase.set(typed.caseId, graded);
-          }
-          return graded;
-        };
-        const metricEvaluator =
-          (key: EvalMetricKey) =>
-          ({ outputs }: { outputs: Record<string, unknown> }) => {
-            const graded = gradeOnce(outputs);
-            return { key, score: gradeToMetrics(graded)[key], comment: graded.errors.join('; ') || undefined };
-          };
-        const experiment = await evaluate(makeTarget(profile), {
-          data: langsmithDatasetName,
-          evaluators: EVAL_METRIC_KEYS.map(metricEvaluator),
-          experimentPrefix: `activist-radar-13d-${profile.profileId}`,
-          description: `Deterministic exact-match 13D extraction eval for ${profile.profileId}`,
-          metadata: { aiProfile: profile.profileId, provider: profile.provider, datasetDigest, grading: 'deterministic_exact_match' },
-          maxConcurrency: concurrency,
-        });
-        const ordered = dataset.cases.flatMap((c) => perCase.get(c.caseId) ?? []);
-        const summary = summarize(profile, ordered, experiment.experimentName ?? null);
-        log(`[eval] ${profile.profileId}: exact match ${summary.exactMatchRate.toFixed(3)} (LangSmith ${summary.experimentName ?? 'experiment'})`);
-        summaries.push(summary);
+    return await run();
+  } finally {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+async function compareWithoutTracing(plan: EvalPlan, cases: PreparedCase[], env: NodeJS.ProcessEnv, options: RunEvalOptions) {
+  const { traceable } = await import('langsmith/traceable');
+  return traceable(async () => {
+    const results: ProfileOutcome[] = [];
+    const limit = pLimit(plan.settings.concurrency);
+    for (const profile of plan.profiles) {
+      const apiKey = resolveProviderApiKey(profile.provider, env);
+      const perCase = await Promise.all(cases.map((entry) => limit(() => evaluateCase(entry, profile, apiKey, options))));
+      results.push(summarize(profile, perCase));
+    }
+    return results;
+  }, { tracingEnabled: false })();
+}
+
+async function compare(plan: EvalPlan, cases: PreparedCase[], env: NodeJS.ProcessEnv, startedAt: string, options: RunEvalOptions) {
+  // Reserve the report file before making calls. An existing file, even the input dataset, stays intact.
+  const output = await (async () => {
+    try {
+      await mkdir(dirname(plan.outputPath), { recursive: true });
+      return await open(plan.outputPath, 'wx', 0o600);
+    } catch {
+      throw new EvalInputError('Unable to create a new report file. Choose a writable, unused --output path.');
+    }
+  })();
+  try {
+    const profiles = await compareWithoutTracing(plan, cases, env, options);
+    const report: EvalReport = {
+      mode: 'live',
+      status: profiles.some(({ status }) => status === 'incomplete') ? 'incomplete' : 'completed',
+      generatedAt: startedAt,
+      plan,
+      profiles,
+      upload: 'disabled',
+    };
+    if (plan.settings.uploadLangSmith) {
+      try {
+        await (options.uploadReport ?? publishReport)(report, env.LANGSMITH_API_KEY!);
+        report.upload = 'completed';
+      } catch {
+        report.upload = 'failed';
       }
     }
+    await output.writeFile(`${JSON.stringify(report, null, 2)}\n`, 'utf8');
+    return report;
   } finally {
-    await rm(cacheRoot, { recursive: true, force: true });
+    await output.close();
   }
-
-  const report: EvalReport = {
-    mode,
-    generatedAt: startedAt.toISOString(),
-    datasetPath,
-    datasetVersion: dataset.datasetVersion,
-    datasetDigest,
-    langsmithDatasetName,
-    grading: 'deterministic_exact_match',
-    profiles: summaries,
-    outputPath,
-  };
-  await mkdir(dirname(outputPath), { recursive: true });
-  await writeFile(outputPath, `${JSON.stringify(report, null, 2)}\n`, 'utf8');
-  return report;
 }
 
-// ---------------------------------------------------------------------------
-// CLI
-// ---------------------------------------------------------------------------
+export async function runEval(options: RunEvalOptions = {}) {
+  const env = options.env ?? process.env;
+  const startedAt = (options.now?.() ?? new Date()).toISOString();
+  const { plan, cases } = await prepareEval(options, env, startedAt);
+  if (!options.live || plan.blockers.length > 0) {
+    return { mode: 'preflight' as const, status: plan.blockers.length ? 'blocked' as const : 'ready' as const, plan };
+  }
+  return liveComparisons(() => withQuietSdkEnvironment(() => compare(plan, cases, env, startedAt, options)));
+}
 
-async function main(): Promise<number> {
-  disableLangSmithUnlessEnabled();
+const USAGE = `Usage: pnpm eval [--live | --preflight] [--profiles <p1,p2>] [--dataset <path>]
+                 [--cases <id1,id2>] [--output <path>] [--concurrency <1-${MAX_CONCURRENCY}>]
+                 [--max-requests <1-${MAX_REQUEST_BUDGET}>] [--upload-langsmith | --local-only]
+
+Default: network-free preflight. --live sends evidence to the selected providers.
+--upload-langsmith publishes only grades and run metadata after comparison.`;
+
+export async function runEvalCli(args: string[]): Promise<number> {
   try {
     const { values } = parseArgs({
+      args,
       options: {
+        help: { type: 'boolean', short: 'h' },
+        live: { type: 'boolean' },
+        preflight: { type: 'boolean' },
         profiles: { type: 'string' },
         dataset: { type: 'string' },
+        cases: { type: 'string' },
         output: { type: 'string' },
         'local-only': { type: 'boolean' },
+        'upload-langsmith': { type: 'boolean' },
         concurrency: { type: 'string' },
+        'max-requests': { type: 'string' },
       },
       strict: true,
       allowPositionals: false,
     });
-    if (values.concurrency !== undefined && !/^\d+$/.test(values.concurrency)) {
-      throw new Error(`--concurrency must be a positive integer; got ${values.concurrency}`);
+    if (values.help) {
+      console.log(USAGE);
+      return 0;
     }
-    const report = await runEval({
-      profiles: values.profiles?.split(',').map((p) => p.trim()).filter((p) => p !== ''),
+    if (values.live && values.preflight) throw new EvalInputError('Choose either --live or --preflight.');
+    if (values['upload-langsmith'] && values['local-only']) throw new EvalInputError('Choose either --upload-langsmith or --local-only.');
+    const splitList = (value?: string) => value?.split(',').map((item) => item.trim());
+    const result = await runEval({
+      live: values.live,
+      profiles: splitList(values.profiles),
+      caseIds: splitList(values.cases),
       datasetPath: values.dataset,
       outputPath: values.output,
-      localOnly: values['local-only'] ?? false,
+      uploadLangSmith: values['upload-langsmith'],
       concurrency: values.concurrency === undefined ? undefined : Number(values.concurrency),
-      log: (message) => console.error(message),
+      maxRequests: values['max-requests'] === undefined ? undefined : Number(values['max-requests']),
     });
-    console.log(
-      JSON.stringify(
-        {
-          mode: report.mode,
-          outputPath: report.outputPath,
-          langsmithDatasetName: report.langsmithDatasetName,
-          profiles: report.profiles.map(({ perCase: _perCase, ...rest }) => rest),
-        },
-        null,
-        2,
-      ),
-    );
-    return report.profiles.some((p) => p.errorCount > 0) ? 1 : 0;
+    console.log(JSON.stringify(result, null, 2));
+    if (result.mode === 'preflight') return result.status === 'ready' ? 0 : 2;
+    return result.status === 'incomplete' || result.upload === 'failed' ? 1 : 0;
   } catch (error) {
-    console.error(`[eval] failed: ${(error as Error).message}`);
-    return 1;
+    const invalidInput = error instanceof EvalInputError;
+    const invalidArguments = error instanceof TypeError && 'code' in error && String(error.code).startsWith('ERR_PARSE_ARGS_');
+    const message = invalidInput ? error.message : invalidArguments ? 'Invalid arguments. Run pnpm eval --help.' : 'Evaluation could not complete.';
+    console.error(JSON.stringify({ status: 'error', message }));
+    return invalidInput || invalidArguments ? 2 : 1;
   }
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
-  process.exitCode = await main();
+  process.exitCode = await runEvalCli(process.argv.slice(2));
 }

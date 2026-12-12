@@ -1,29 +1,28 @@
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
-import type { PinnedAiProfile } from '../../src/ai/config.ts';
-import { InvalidAiProfileError } from '../../src/ai/config.ts';
+import { fileURLToPath } from 'node:url';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { gradeEvalCase, loadEvalDataset } from '../../src/ai/evaluation.ts';
 import type { ExtractionModelInvoker } from '../../src/ai/providers.ts';
 import { ActionStanceSchema, CatalystTypeSchema } from '../../src/ai/schemas.ts';
-import {
-  type EvalDataset,
-  EvalDatasetSchema,
-  EVAL_METRIC_KEYS,
-  type EvalReport,
-  type LangSmithEvaluateFn,
-  type SyncLangSmithDatasetFn,
-  allowedParagraphIdsForCase,
-  gradeEvalCase,
-  runEval,
-} from '../../src/cli/eval.ts';
+import { DEFAULT_EVAL_PROFILES, runEval, runEvalCli } from '../../src/cli/eval.ts';
 import { reconstructCampaign } from '../../src/ingest/13d/state-machine.ts';
 import { makeTempDir } from '../ai/fixtures.ts';
 
-const DATASET_PATH = new URL('../fixtures/eval-13d.json', import.meta.url).pathname;
-const PROFILES = ['anthropic:claude-sonnet-5-5-20260929', 'openai:gpt-5.2-2026-08-01'];
-
+const DATASET_PATH = fileURLToPath(new URL('../fixtures/eval-13d.json', import.meta.url));
+const PROFILES = DEFAULT_EVAL_PROFILES;
+const TEST_ENV = {
+  ANTHROPIC_API_KEY: 'test-only-anthropic-secret',
+  OPENAI_API_KEY: 'test-only-openai-secret',
+  LANGSMITH_API_KEY: 'test-only-langsmith-secret',
+  ACTIVIST_ENABLE_LANGSMITH: '1',
+};
+const emptyCase = 'passive-boilerplate-empty';
+const firstCase = 'board-demand-slate';
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
   while (cleanups.length > 0) await cleanups.pop()!();
 });
 
@@ -33,44 +32,11 @@ async function tempDir(): Promise<string> {
   return dir;
 }
 
-async function loadDataset(): Promise<EvalDataset> {
-  return EvalDatasetSchema.parse(JSON.parse(await readFile(DATASET_PATH, 'utf8')));
+function loadDataset() {
+  return loadEvalDataset(DATASET_PATH);
 }
 
-/** Answers every case with its gold catalysts, citing the required paragraphs. */
-function oracleInvoker(dataset: EvalDataset): ExtractionModelInvoker {
-  const byKey = new Map(dataset.cases.map((c) => [c.campaign.campaignKey, c]));
-  return async ({ user }) => {
-    const campaignKey = /- campaignKey: (\S+)/.exec(user)![1]!;
-    const evalCase = byKey.get(campaignKey)!;
-    return {
-      parsedOutput: {
-        catalysts: evalCase.expectedCatalysts.map((e) => ({
-          catalystType: e.catalystType,
-          actionStance: e.actionStance,
-          summary: `${e.catalystType} (${e.actionStance})`,
-          paragraphIds: e.requiredParagraphIds ?? [allowedParagraphIdsForCase(evalCase)[0]!],
-        })),
-      },
-      refusalReason: null,
-    };
-  };
-}
-
-/** Always returns a valid empty extraction. */
 const alwaysEmpty: ExtractionModelInvoker = async () => ({ parsedOutput: { catalysts: [] }, refusalReason: null });
-
-function invokerFactory(dataset: EvalDataset) {
-  const calls: string[] = [];
-  const factory = (profile: PinnedAiProfile): ExtractionModelInvoker => {
-    const inner = profile.provider === 'anthropic' ? oracleInvoker(dataset) : alwaysEmpty;
-    return async (args) => {
-      calls.push(profile.profileId);
-      return inner(args);
-    };
-  };
-  return { factory, calls };
-}
 
 describe('eval-13d.json dataset', () => {
   it('is a valid, hand-labeled dataset covering every category, stance and scope edge case', async () => {
@@ -114,162 +80,280 @@ describe('eval-13d.json dataset', () => {
   });
 });
 
-describe('gradeEvalCase (deterministic exact match)', () => {
-  const P0 = '0000000001-25-000001:item4:0';
-  const P1 = '0000000001-25-000001:item4:1';
-  const gold = {
-    expectedCatalysts: [
-      { catalystType: 'board_representation' as const, actionStance: 'demanding' as const, requiredParagraphIds: [P1] },
-    ],
-    allowedParagraphIds: [P0, P1],
-  };
-  const thesis = (catalystType: string, actionStance: string, paragraphIds: string[]) =>
-    ({ catalysts: [{ catalystType, actionStance, summary: 'Seek board seats.', paragraphIds }] }) as never;
+describe('deterministic grades', () => {
+  const first = '0000000001-25-000001:item4:0';
+  const second = '0000000001-25-000001:item4:1';
+  const allowed = new Set([first, second]);
+  const pair = { catalystType: 'board_representation', actionStance: 'demanding' } as const;
+  const catalyst = (paragraphIds: string[]) => ({ ...pair, summary: 'Seek board seats.', paragraphIds });
+  const gold = [{ ...pair, requiredParagraphIds: [second] }];
 
-  it('scores an exact match as 1 on every metric', () => {
-    const grade = gradeEvalCase(gold, { thesis: thesis('board_representation', 'demanding', [P1]), outcomeStatus: 'citations_valid' });
-    expect(grade).toMatchObject({ schemaAndCitationsValid: 1, catalystStanceExactMatch: 1, requiredCitationsCovered: 1, overallExactMatch: 1 });
-    expect(grade.errors).toEqual([]);
-  });
-
-  it('scores a wrong stance or a wrong catalyst type as 0', () => {
-    const stance = gradeEvalCase(gold, { thesis: thesis('board_representation', 'proposing', [P1]), outcomeStatus: 'citations_valid' });
-    expect(stance).toMatchObject({ schemaAndCitationsValid: 1, catalystStanceExactMatch: 0, overallExactMatch: 0 });
-    const type = gradeEvalCase(gold, { thesis: thesis('governance_change', 'demanding', [P1]), outcomeStatus: 'citations_valid' });
-    expect(type).toMatchObject({ catalystStanceExactMatch: 0, requiredCitationsCovered: 0, overallExactMatch: 0 });
-  });
-
-  it('scores a hallucinated paragraph ID as 0', () => {
-    const grade = gradeEvalCase(gold, {
-      thesis: thesis('board_representation', 'demanding', ['0000000001-25-000001:item4:99']),
-      outcomeStatus: 'citations_valid',
+  it('distinguishes category matches, citation scope, and required evidence', () => {
+    expect(gradeEvalCase(gold, allowed, { catalysts: [catalyst([second])] }).overallExactMatch).toBe(1);
+    expect(gradeEvalCase(gold, allowed, { catalysts: [catalyst([first])] })).toMatchObject({
+      schemaAndCitationsValid: 1, catalystStanceExactMatch: 1, requiredCitationsCovered: 0, overallExactMatch: 0,
     });
-    expect(grade).toMatchObject({ schemaAndCitationsValid: 0, catalystStanceExactMatch: 1, requiredCitationsCovered: 0, overallExactMatch: 0 });
+    const bogusId = '0000000001-25-000001:item4:99';
+    const invalid = gradeEvalCase(gold, allowed, { catalysts: [catalyst([second, bogusId])] });
+    expect(invalid).toMatchObject({
+      schemaAndCitationsValid: 0, catalystStanceExactMatch: 1, requiredCitationsCovered: 1, overallExactMatch: 0,
+    });
+    expect(JSON.stringify(invalid)).not.toContain(bogusId);
+    const wrong = { ...catalyst([second]), actionStance: 'monitoring' };
+    expect(gradeEvalCase(gold, allowed, { catalysts: [wrong] }).catalystStanceExactMatch).toBe(0);
   });
 
-  it('scores a valid empty extraction against empty gold as 1, and an extra catalyst as 0', () => {
-    const emptyGold = { expectedCatalysts: [], allowedParagraphIds: [P0, P1] };
-    expect(gradeEvalCase(emptyGold, { thesis: { catalysts: [] }, outcomeStatus: 'citations_valid' }).overallExactMatch).toBe(1);
-    expect(
-      gradeEvalCase(emptyGold, { thesis: thesis('passive_monitoring', 'monitoring', [P0]), outcomeStatus: 'citations_valid' })
-        .overallExactMatch,
-    ).toBe(0);
-
-    const extra = {
-      catalysts: [
-        { catalystType: 'board_representation', actionStance: 'demanding', summary: 'Seats.', paragraphIds: [P1] },
-        { catalystType: 'capital_allocation', actionStance: 'proposing', summary: 'Buyback.', paragraphIds: [P0] },
-      ],
-    } as never;
-    expect(gradeEvalCase(gold, { thesis: extra, outcomeStatus: 'citations_valid' })).toMatchObject({
-      catalystStanceExactMatch: 0,
-      overallExactMatch: 0,
+  it('matches repeated pairs one-to-one regardless of catalyst order', () => {
+    const repeatedGold = [{ ...pair, requiredParagraphIds: [first] }, { ...pair, requiredParagraphIds: [second] }];
+    const broad = catalyst([first, second]);
+    const narrow = catalyst([first]);
+    expect(gradeEvalCase(repeatedGold, allowed, { catalysts: [broad, narrow] }).overallExactMatch).toBe(1);
+    expect(gradeEvalCase(repeatedGold, allowed, { catalysts: [narrow, broad] }).overallExactMatch).toBe(1);
+    expect(gradeEvalCase(repeatedGold, allowed, { catalysts: [broad] })).toMatchObject({
+      requiredCitationsCovered: 0, catalystStanceExactMatch: 0,
     });
   });
 
-  it('scores a withheld or errored run as 0', () => {
-    expect(gradeEvalCase(gold, { thesis: null, outcomeStatus: 'withheld_extraction_failed' }).overallExactMatch).toBe(0);
-    expect(gradeEvalCase({ expectedCatalysts: [], allowedParagraphIds: [P0] }, { thesis: null, outcomeStatus: null }).overallExactMatch).toBe(0);
+  it('grades a valid empty answer and refuses to treat missing output as empty', () => {
+    expect(gradeEvalCase([], allowed, { catalysts: [] }).overallExactMatch).toBe(1);
+    expect(gradeEvalCase([], allowed, null).overallExactMatch).toBe(0);
+    expect(gradeEvalCase(gold, allowed, { catalysts: [catalyst([second]), catalyst([first])] })).toMatchObject({
+      catalystStanceExactMatch: 0, overallExactMatch: 0,
+    });
   });
 });
 
-describe('runEval', () => {
-  it('runs locally across two providers and writes a JSON report when LANGSMITH_API_KEY is unset', async () => {
-    const dataset = await loadDataset();
-    const outputPath = join(await tempDir(), 'nested', 'report.json');
-    const { factory, calls } = invokerFactory(dataset);
-
-    const report = await runEval({ profiles: PROFILES, datasetPath: DATASET_PATH, outputPath, modelInvokerFactory: factory, env: {} });
-
-    expect(report.mode).toBe('local');
-    expect(report.langsmithDatasetName).toBeNull();
-    const written = JSON.parse(await readFile(outputPath, 'utf8')) as EvalReport;
-    expect(written).toEqual(report);
-    expect(written.profiles.map((p) => p.aiProfile)).toEqual(PROFILES);
-
-    const [anthropic, openai] = written.profiles;
-    expect(anthropic).toMatchObject({ provider: 'anthropic', caseCount: 18, exactMatchRate: 1, citationValidityRate: 1, errorCount: 0 });
-    const emptyCases = dataset.cases.filter((c) => c.expectedCatalysts.length === 0).length;
-    expect(openai).toMatchObject({ provider: 'openai', caseCount: 18, citationValidityRate: 1, errorCount: 0 });
-    expect(openai!.exactMatchRate).toBeCloseTo(emptyCases / 18);
-    expect(openai!.perCase).toHaveLength(18);
-    expect(calls.filter((p) => p === PROFILES[0])).toHaveLength(18);
-    expect(calls.filter((p) => p === PROFILES[1])).toHaveLength(18);
-  });
-
-  it('uses LangSmith evaluate() once per provider with deterministic evaluators when an API key is set', async () => {
-    const dataset = await loadDataset();
+describe('eval preflight', () => {
+  it('plans the entire fixture without I/O to providers, uploads, or writing a report even with keys present', async () => {
     const outputPath = join(await tempDir(), 'report.json');
-    const { factory } = invokerFactory(dataset);
-    const synced: Array<Parameters<SyncLangSmithDatasetFn>[0]> = [];
-    const syncLangSmithDataset: SyncLangSmithDatasetFn = async (args) => {
-      synced.push(args);
-    };
-    const evaluateCalls: Array<{ data: string; evaluatorKeys: string[]; experimentPrefix: string; scores: number[] }> = [];
-    const langsmithEvaluate: LangSmithEvaluateFn = async (target, options) => {
-      const scores: number[] = [];
-      const evaluatorKeys = new Set<string>();
-      for (const example of synced[0]!.examples) {
-        const outputs = await target(example.inputs);
-        for (const evaluator of options.evaluators) {
-          const result = evaluator({ outputs, referenceOutputs: example.reference_outputs });
-          evaluatorKeys.add(result.key);
-          scores.push(result.score);
-        }
-      }
-      evaluateCalls.push({ data: options.data, evaluatorKeys: [...evaluatorKeys], experimentPrefix: options.experimentPrefix, scores });
-      return { experimentName: `${options.experimentPrefix}-stub` };
-    };
-
-    const report = await runEval({
-      profiles: PROFILES,
-      datasetPath: DATASET_PATH,
-      outputPath,
-      langsmithApiKey: 'ls-test-key',
-      langsmithEvaluate,
-      syncLangSmithDataset,
-      modelInvokerFactory: factory,
-      env: {},
-    });
-
-    expect(report.mode).toBe('langsmith');
-    expect(synced).toHaveLength(1);
-    expect(synced[0]!.datasetName).toBe(report.langsmithDatasetName);
-    expect(synced[0]!.examples).toHaveLength(18);
-    expect(evaluateCalls).toHaveLength(2);
-    for (const call of evaluateCalls) {
-      expect(call.data).toBe(report.langsmithDatasetName);
-      expect(call.evaluatorKeys).toEqual([...EVAL_METRIC_KEYS]);
-      expect(call.scores.every((s) => s === 0 || s === 1)).toBe(true);
-    }
-    expect(report.profiles.map((p) => p.experimentName)).toEqual(evaluateCalls.map((c) => `${c.experimentPrefix}-stub`));
-    expect(report.profiles[0]).toMatchObject({ exactMatchRate: 1, caseCount: 18 });
-    expect(report.profiles[1]!.exactMatchRate).toBeLessThan(1);
-  });
-
-  it('stays local with --local-only and rejects fewer than two or unpinned profiles', async () => {
-    const dataset = await loadDataset();
-    const outputPath = join(await tempDir(), 'report.json');
-    let evaluated = 0;
-    const report = await runEval({
-      profiles: PROFILES,
-      datasetPath: DATASET_PATH,
-      outputPath,
-      localOnly: true,
-      langsmithApiKey: 'ls-test-key',
-      langsmithEvaluate: async () => {
-        evaluated += 1;
-        return {};
+    const factory = vi.fn(() => alwaysEmpty);
+    const uploadReport = vi.fn();
+    const preflight = await runEval({ datasetPath: DATASET_PATH, env: TEST_ENV, outputPath, modelInvokerFactory: factory, uploadReport });
+    expect(preflight).toMatchObject({
+      mode: 'preflight',
+      status: 'ready',
+      plan: {
+        blockers: [],
+        settings: { maxProviderRequests: 216, requestBudget: 240, uploadLangSmith: false },
       },
-      modelInvokerFactory: invokerFactory(dataset).factory,
-      env: {},
     });
-    expect(report.mode).toBe('local');
-    expect(evaluated).toBe(0);
+    expect(preflight.plan.cases).toHaveLength(18);
+    expect(preflight.plan.datasetDigest).toMatch(/^[a-f0-9]{64}$/);
+    expect(preflight.plan.profiles.map(({ profileId }) => profileId)).toEqual(PROFILES);
+    expect(factory).not.toHaveBeenCalled();
+    expect(uploadReport).not.toHaveBeenCalled();
+    await expect(readFile(outputPath, 'utf8')).rejects.toHaveProperty('code', 'ENOENT');
+  });
 
-    await expect(runEval({ profiles: [PROFILES[0]!], datasetPath: DATASET_PATH, outputPath, env: {} })).rejects.toThrow(/at least 2/);
-    await expect(
-      runEval({ profiles: [PROFILES[0]!, 'openai:gpt-5.2'], datasetPath: DATASET_PATH, outputPath, env: {} }),
-    ).rejects.toBeInstanceOf(InvalidAiProfileError);
+  it('blocks the entire comparison when any key is missing or the maximum request count exceeds the budget', async () => {
+    const factory = vi.fn(() => alwaysEmpty);
+    const result = await runEval({
+      live: true, datasetPath: DATASET_PATH, caseIds: [firstCase], maxRequests: 11,
+      uploadLangSmith: true, env: { ANTHROPIC_API_KEY: 'valid-test-value', OPENAI_API_KEY: '  ' }, modelInvokerFactory: factory,
+    });
+    expect(result).toMatchObject({
+      mode: 'preflight',
+      status: 'blocked',
+      plan: {
+        blockers: ['missing_provider_keys', 'missing_langsmith_key', 'request_budget_exceeded'],
+        settings: { maxProviderRequests: 12 },
+      },
+    });
+    expect(result.plan.profiles.map(({ missingEnv }) => missingEnv)).toEqual([null, 'OPENAI_API_KEY']);
+    expect(JSON.stringify(result)).not.toContain('valid-test-value');
+    expect(factory).not.toHaveBeenCalled();
+  });
+
+  it('rejects unpinned, duplicate, single-provider, or unknown case selections before execution', async () => {
+    const base = { env: TEST_ENV, datasetPath: DATASET_PATH, live: true };
+    await expect(runEval({ ...base, profiles: [PROFILES[0]!, 'openai:gpt-5.2'] })).rejects.toThrow('pinned');
+    await expect(runEval({ ...base, profiles: [PROFILES[0]!, PROFILES[0]!] })).rejects.toThrow('Duplicate');
+    await expect(runEval({ ...base, profiles: [PROFILES[0]!, 'anthropic:claude-3-5-sonnet-20241022'] })).rejects.toThrow('distinct');
+    await expect(runEval({ ...base, caseIds: ['missing-case'] })).rejects.toThrow('unknown case');
+    await expect(runEval({ ...base, concurrency: 5 })).rejects.toThrow('--concurrency');
+  });
+
+  it('rejects out-of-scope gold citations and protects existing output before calling a model', async () => {
+    const dataset = await loadDataset();
+    dataset.cases[0]!.expectedCatalysts[0]!.requiredParagraphIds = ['0000000001-25-000001:item4:0'];
+    const path = join(await tempDir(), 'dataset.json');
+    await writeFile(path, JSON.stringify(dataset));
+    const factory = vi.fn(() => alwaysEmpty);
+    await expect(runEval({ live: true, env: TEST_ENV, datasetPath: path, modelInvokerFactory: factory })).rejects.toThrow('out of scope');
+
+    await expect(runEval({ live: true, env: TEST_ENV, datasetPath: DATASET_PATH, outputPath: path, modelInvokerFactory: factory }))
+      .rejects.toThrow('unused --output');
+    expect(factory).not.toHaveBeenCalled();
+    expect(JSON.parse(await readFile(path, 'utf8'))).toEqual(dataset);
+  });
+
+  it('exits with structured missing-key or invalid-input output from the CLI', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    expect(await runEvalCli(['--live', '--dataset', DATASET_PATH])).toBe(2);
+    expect(error.mock.calls).toHaveLength(0);
+    expect(JSON.parse(log.mock.calls[0]![0])).toMatchObject({ status: 'blocked', mode: 'preflight' });
+
+    expect(await runEvalCli(['--profiles', 'sensitive-unparsed-value'])).toBe(2);
+    expect(log.mock.calls).toHaveLength(1);
+    const stderr = error.mock.calls[0]![0];
+    expect(JSON.parse(stderr)).toMatchObject({ status: 'error' });
+    expect(stderr).not.toContain('sensitive-unparsed-value');
+  });
+});
+
+describe('live eval with offline provider doubles', () => {
+  it('uses the real adapters and production verifier, separating HTTP errors from model failures', async () => {
+    const outputPath = join(await tempDir(), 'report.json');
+    const dataset = await loadDataset();
+    const firstCampaign = dataset.cases.find(({ caseId }) => caseId === firstCase)!.campaign.campaignKey;
+    vi.stubEnv('LANGSMITH_TRACING', 'true');
+    vi.stubEnv('LANGCHAIN_TRACING_V2', 'true');
+    vi.stubEnv('LANGSMITH_API_KEY', TEST_ENV.LANGSMITH_API_KEY);
+    const ambientFetch = vi.spyOn(globalThis, 'fetch');
+    const requests: Array<{ provider: string; body: Record<string, unknown> }> = [];
+    const raw = 'RAW RESPONSE MUST NOT LEAK';
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      expect(init?.redirect).toBe('error');
+      expect(init?.signal).toBeInstanceOf(AbortSignal);
+      const request = new Request(input, init);
+      const provider = new URL(request.url).hostname;
+      const body = await request.json() as Record<string, unknown>;
+      requests.push({ provider, body });
+      if (provider === 'api.anthropic.com') {
+        if (JSON.stringify(body).includes(firstCampaign)) {
+          return Response.json({ type: 'error', error: { type: 'authentication_error', message: raw } }, { status: 401 });
+        }
+        return Response.json({
+          id: 'msg_test', type: 'message', role: 'assistant', model: body.model,
+          content: [{ type: 'text', text: '{"catalysts":[]}' }], stop_reason: 'end_turn',
+          usage: { input_tokens: 25, output_tokens: 10 },
+        });
+      }
+      expect(provider).toBe('api.openai.com');
+      return Response.json({
+        id: 'chatcmpl-test', object: 'chat.completion', created: 1, model: body.model,
+        choices: [{ index: 0, message: { role: 'assistant', content: null, refusal: raw }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 25, completion_tokens: 10, total_tokens: 35 },
+      });
+    };
+
+    const uploadReport = vi.fn();
+    const result = await runEval({
+      live: true, env: TEST_ENV, datasetPath: DATASET_PATH, caseIds: [emptyCase, firstCase], outputPath, fetch, uploadReport,
+    });
+    expect(result.mode).toBe('live');
+    if (result.mode !== 'live') throw new Error('Expected live comparison');
+    expect(result.status).toBe('incomplete');
+    expect(result.upload).toBe('disabled');
+    expect(uploadReport).not.toHaveBeenCalled();
+    expect(ambientFetch.mock.calls).toHaveLength(0);
+    expect(process.env.LANGSMITH_TRACING).toBe('true');
+
+    const written = await readFile(outputPath, 'utf8');
+    expect(JSON.parse(written)).toEqual(result);
+    for (const secret of [...Object.values(TEST_ENV).filter((v) => v !== '1'), raw]) expect(written).not.toContain(secret);
+    expect(result.profiles[0]).toMatchObject({
+      status: 'incomplete',
+      counts: { pass: 1, model_failure: 0, execution_error: 1, skipped: 0 },
+      rates: { overallExactMatch: 1 },
+      perCase: [
+        { caseId: firstCase, status: 'execution_error', error: 'provider_http', httpStatus: 401, providerRequests: 1 },
+        { caseId: emptyCase, status: 'pass', providerRequests: 1 },
+      ],
+    });
+    expect(result.profiles[0]!.perCase[0]).not.toHaveProperty('grade');
+    expect(result.profiles[1]).toMatchObject({
+      status: 'completed',
+      counts: { model_failure: 2, execution_error: 0 },
+      providerRequests: 4,
+      rates: { overallExactMatch: 0 },
+      perCase: [
+        { caseId: firstCase, status: 'model_failure', attempt: 2, extractionStatus: 'withheld_extraction_failed' },
+        { caseId: emptyCase, status: 'model_failure', attempt: 2, extractionStatus: 'withheld_extraction_failed' },
+      ],
+    });
+    expect(requests.filter(({ provider }) => provider === 'api.anthropic.com').every(({ body }) => body.max_tokens === 4096)).toBe(true);
+    expect(requests.filter(({ provider }) => provider === 'api.openai.com').every(({ body }) => body.max_completion_tokens === 4096)).toBe(true);
+  });
+
+  it('preserves both independently labeled cases when their campaign inputs are identical', async () => {
+    const dataset = await loadDataset();
+    const first = dataset.cases[0]!;
+    dataset.cases = [first, { ...first, caseId: 'a-second-label' }];
+    const dir = await tempDir();
+    const path = join(dir, 'dataset.json');
+    await writeFile(path, JSON.stringify(dataset));
+    const model = vi.fn(alwaysEmpty);
+    const result = await runEval({
+      live: true, env: TEST_ENV, datasetPath: path, outputPath: join(dir, 'report.json'),
+      concurrency: 1, modelInvokerFactory: () => model,
+    });
+    expect(model).toHaveBeenCalledTimes(4);
+    expect(result).toMatchObject({ status: 'completed' });
+    if (result.mode !== 'live') throw new Error('Expected live comparison');
+    for (const profile of result.profiles) expect(profile.perCase.map(({ caseId }) => caseId)).toEqual([first.caseId, 'a-second-label']);
+  });
+
+  it('reports empty evidence as skipped and excludes it from the request plan and grades', async () => {
+    const dataset = await loadDataset();
+    const populated = dataset.cases[0]!;
+    const noEvidence = structuredClone(populated);
+    noEvidence.caseId = 'empty-evidence';
+    noEvidence.expectedCatalysts = [];
+    for (const filing of noEvidence.campaign.filings) {
+      Object.assign(filing, { item4Text: '', item4Blocks: [], exhibits: [], exhibitBlocks: [] });
+    }
+    dataset.cases = [noEvidence, populated];
+    const dir = await tempDir();
+    const datasetPath = join(dir, 'dataset.json');
+    await writeFile(datasetPath, JSON.stringify(dataset));
+    const model = vi.fn(alwaysEmpty);
+    const result = await runEval({
+      live: true, env: TEST_ENV, datasetPath, outputPath: join(dir, 'report.json'), modelInvokerFactory: () => model,
+    });
+    expect(model).toHaveBeenCalledTimes(2);
+    expect(result.plan.settings.maxProviderRequests).toBe(12);
+    if (result.mode !== 'live') throw new Error('Expected live comparison');
+    for (const profile of result.profiles) {
+      expect(profile.counts).toMatchObject({ skipped: 1, model_failure: 1 });
+      expect(profile.perCase[0]).toEqual({ caseId: noEvidence.caseId, status: 'skipped', reason: 'empty_scope', providerRequests: 0 });
+    }
+  });
+
+  it('publishes only the sanitized comparison through the real LangSmith client when requested', async () => {
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({}));
+    const outputPath = join(await tempDir(), 'report.json');
+    const result = await runEval({
+      live: true, uploadLangSmith: true, env: TEST_ENV, caseIds: [emptyCase], datasetPath: DATASET_PATH,
+      outputPath, modelInvokerFactory: () => async () => ({ parsedOutput: null, refusalReason: 'private-model-refusal' }),
+    });
+    expect(result).toMatchObject({ mode: 'live', upload: 'completed' });
+    expect(fetch.mock.calls).toHaveLength(1);
+    const [input, init] = fetch.mock.calls[0]!;
+    expect(new URL(String(input)).pathname).toBe('/runs');
+    expect(init).toMatchObject({ method: 'POST', redirect: 'error' });
+    const body = await new Request(input, init).text();
+    expect(JSON.parse(body)).toMatchObject({
+      session_name: 'activist-radar-eval',
+      outputs: { profiles: expect.arrayContaining([expect.objectContaining({ counts: { pass: 0, model_failure: 1, execution_error: 0, skipped: 0 } })]) },
+    });
+    for (const value of ['private-model-refusal', outputPath, DATASET_PATH, ...Object.values(TEST_ENV).filter((key) => key !== '1')]) {
+      expect(body).not.toContain(value);
+    }
+  });
+
+  it('attempts an explicitly requested upload once and keeps local grades on upload failure', async () => {
+    const uploadReport = vi.fn(async () => { throw new Error('private upload error'); });
+    const outputPath = join(await tempDir(), 'report.json');
+    const result = await runEval({
+      live: true, uploadLangSmith: true, env: TEST_ENV, caseIds: [emptyCase],
+      datasetPath: DATASET_PATH, outputPath, modelInvokerFactory: () => alwaysEmpty, uploadReport,
+    });
+    expect(uploadReport).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ mode: 'live', status: 'completed', upload: 'failed' });
+    expect(JSON.parse(await readFile(outputPath, 'utf8'))).toEqual(result);
+    expect(JSON.stringify(result)).not.toContain('private upload error');
+    expect(JSON.stringify(uploadReport.mock.calls)).not.toContain('Campaign metadata');
   });
 });
