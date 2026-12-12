@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { buildRelease, MANIFEST_FILE, mergeForm13fBundles, releasesDirFor } from '../../src/db/builder.ts';
 import { SnapshotManager } from '../../src/db/snapshot-manager.ts';
-import { hashCusip, managerQuarterKey, run13fPipeline } from '../../src/ingest/13f/index.ts';
+import { hashCusip, managerQuarterKey, run13fPipeline, SecurityResolver } from '../../src/ingest/13f/index.ts';
 import type { Form4PriceTrade } from '../../src/ingest/13f/form4-price-anchors.ts';
 import {
   Form13fFilingRawInputSchema,
@@ -144,6 +144,141 @@ async function publishAndReplay(
 }
 
 describe('dated aliases for supplied 13F valuation references', () => {
+  it.each([
+    { anchorId: LEGACY, splitId: LEGACY, expected: 'withheld_unit_scale', factor: null },
+    { anchorId: CANONICAL, splitId: LEGACY, expected: 'verified', factor: 1 },
+    { anchorId: CANONICAL, splitId: CANONICAL, expected: 'verified', factor: 2 },
+  ])('keeps a supplied hash stable without any raw A, using $anchorId prices and a $splitId split',
+    async ({ anchorId, splitId, expected, factor }) => {
+      const { holdings, edges } = await publishAndReplay({
+        filings: twoQuarters.map((entry) => ({
+          ...entry,
+          holdings: entry.holdings.map((holding) => ({ ...holding, cusip: undefined, cusipHash: hashCusip(CUSIP) })),
+        })),
+        securityMappings: [{ ...otherOwner, source: 'infotable_figi' }],
+        form4PriceAnchors: [...prices(anchorId, 2), ...prices(anchorId, 3)].map((anchor) => ({
+          ...anchor,
+          issuerCik: anchorId === LEGACY ? otherOwner.issuerCik : ISSUER,
+        })),
+        splitEvents: [{ ...split, securityId: splitId }],
+      }, true);
+      expect(holdings.manager.status).toBe(expected);
+      expect(edges).toHaveLength(factor === null ? 0 : 1);
+      if (factor !== null) {
+        expect(holdings.positions).toMatchObject([{
+          securityId: CANONICAL, issuerCik: null, splitFactorApplied: factor, shareDeltaPct: factor === 2 ? 0 : 100,
+        }]);
+      }
+    },
+  );
+
+  it.each([false, true])('reconciles a hashless declaration with its CUSIP binding in release and replay, reverse=%s',
+    async (reverse) => {
+      const january: Form13fSecurityMappingInput = {
+        ...otherOwner, cusip: undefined, securityId: 'sec:bound-owner', source: 'infotable_figi',
+      };
+      const may = { ...january, cusip: OTHER_CUSIP, effectiveDate: '2026-05-01' };
+      for (const newest of [may, { ...may, figi: OTHER_FIGI }]) {
+        const securityMappings = reverse ? [newest, january] : [january, newest];
+        const tagged = await publishAndReplay({
+          filings: twoQuarters,
+          securityMappings,
+          form4PriceAnchors: [...prices(LEGACY, 2), ...prices(LEGACY, 3)]
+            .map((anchor) => ({ ...anchor, issuerCik: otherOwner.issuerCik })),
+          splitEvents: [split],
+        }, false);
+        expect(tagged.holdings.manager.status).toBe('withheld_unit_scale');
+        expect(tagged.edges).toEqual([]);
+
+        const exact = await publishAndReplay({
+          filings: twoQuarters,
+          securityMappings,
+          form4PriceAnchors: [...prices(CANONICAL, 2), ...prices(CANONICAL, 3)],
+          splitEvents: [{ ...split, securityId: CANONICAL }],
+        }, false);
+        expect(exact.holdings.manager.status).toBe('verified');
+        expect(exact.holdings.positions).toMatchObject([{
+          securityId: CANONICAL, issuerCik: null, shareDeltaPct: 0, splitFactorApplied: 2,
+        }]);
+      }
+    },
+    15_000,
+  );
+
+  it.each([false, true])('applies a bound declaration on its effective day across all holding inputs, reverse=%s', (reverse) => {
+    const january: Form13fSecurityMappingInput = {
+      ...otherOwner, cusip: undefined, securityId: 'sec:bound-owner', source: 'infotable_figi',
+    };
+    const may = { ...january, cusip: OTHER_CUSIP, effectiveDate: '2026-05-01' };
+    const holding = twoQuarters[0]!.holdings[0]!;
+    const variants = [holding, { ...holding, cusip: undefined, cusipHash: hashCusip(CUSIP) }];
+    const figiOnly = { ...holding, cusip: undefined };
+    for (const newest of [may, { ...may, figi: OTHER_FIGI }]) {
+      const resolver = new SecurityResolver(reverse ? [newest, january] : [january, newest]);
+      for (const candidate of [...variants, figiOnly]) {
+        expect(resolver.resolve(candidate, '2026-04-30')).toMatchObject({
+          securityId: january.securityId, issuerCik: january.issuerCik,
+        });
+      }
+      for (const date of ['2026-05-01', '2026-05-02']) {
+        for (const candidate of variants) {
+          expect(resolver.resolve(candidate, date)).toMatchObject({ securityId: CANONICAL, issuerCik: null });
+        }
+        expect(resolver.resolve(figiOnly, date)).toMatchObject(newest.figi === FIGI
+          ? { securityId: newest.securityId, issuerCik: newest.issuerCik }
+          : { securityId: LEGACY, issuerCik: null });
+        expect(resolver.resolve({ ...figiOnly, figi: newest.figi, cusipHash: hashCusip(OTHER_CUSIP) }, date))
+          .toMatchObject({ securityId: newest.securityId, issuerCik: newest.issuerCik });
+      }
+    }
+  });
+
+  it('prefers corroborated raw FIGI evidence over a conflicting supplied hash and rejects mixed raw/hash claims', () => {
+    const hold = twoQuarters[0]!.holdings[0]!;
+    const honest = filing(OTHER_MANAGER, 2, OTHER_CUSIP, FIGI);
+    const disputed = { ...hold, cusip: undefined, cusipHash: hashCusip(CUSIP) };
+    const corroboration = [
+      honest,
+      { ...twoQuarters[0]!, holdings: [disputed] },
+    ];
+    const resolver = new SecurityResolver([curated, otherOwner], companyTickers, {}, corroboration);
+    const period = '2026-06-30';
+    expect(resolver.resolve(disputed, period)).toMatchObject({
+      securityId: CANONICAL, mapped: false, issuerCik: null,
+    });
+    expect(resolver.resolve({ ...hold, cusipHash: hashCusip(OTHER_CUSIP) }, period)).toMatchObject({
+      securityId: CANONICAL, mapped: false, issuerCik: null,
+    });
+    expect(resolver.resolve(honest.holdings[0]!, period)).toMatchObject({
+      securityId: LEGACY, mapped: true, issuerCik: otherOwner.issuerCik,
+    });
+  });
+
+  it('keeps an exact manual hash mapping while a bare supplied hash cannot authorize issuer inference', () => {
+    const holding = { ...twoQuarters[0]!.holdings[0]!, cusip: undefined, cusipHash: hashCusip(CUSIP) };
+    const evidence = { issuerCusips: [{
+      cusipHash: hashCusip(CUSIP), effectiveDate: '2026-05-01', issuerCik: ISSUER, issuerName: curated.issuerName,
+    }] };
+    expect(new SecurityResolver([], companyTickers, evidence).resolve(holding, '2026-06-30')).toMatchObject({
+      securityId: CANONICAL, issuerCik: null, source: 'infotable_figi',
+    });
+    expect(new SecurityResolver([{ ...curated, cusip: undefined, cusipHash: hashCusip(CUSIP) }], companyTickers, evidence)
+      .resolve(holding, '2026-06-30')).toMatchObject({ securityId: curated.securityId, issuerCik: ISSUER, source: '13d_xml' });
+  });
+
+  it('does not resurrect a FIGI retired by a newer declaration through an older observed CUSIP pair', () => {
+    const earlier = filing(OTHER_MANAGER, 2, OTHER_CUSIP, FIGI);
+    const previous = { ...otherOwner, source: 'infotable_figi' as const, securityId: 'sec:updated' };
+    const changed = { ...previous, figi: OTHER_FIGI, effectiveDate: '2026-07-01' };
+    const resolver = new SecurityResolver([previous, changed], [], {}, [earlier]);
+    const holding = { ...earlier.holdings[0]!, cusip: undefined };
+    expect(resolver.resolve(holding, '2026-06-30'))
+      .toMatchObject({ issuerCik: otherOwner.issuerCik, securityId: previous.securityId });
+    expect(resolver.resolve(holding, '2026-09-30')).toMatchObject({ issuerCik: null, mapped: false, source: 'unresolved' });
+    expect(resolver.resolve(earlier.holdings[0]!, '2026-09-30'))
+      .toMatchObject({ issuerCik: otherOwner.issuerCik, securityId: changed.securityId });
+  });
+
   it.each([
     { scenario: 'active foreign declaration with only FIGI prices', superseded: false, anchorId: LEGACY, verified: false, factor: null },
     { scenario: 'active foreign declaration with exact CUSIP prices', superseded: false, anchorId: CANONICAL, verified: true, factor: 1 },

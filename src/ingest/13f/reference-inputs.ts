@@ -56,9 +56,9 @@ export class SecurityReferenceIndex {
     return [...alternatives].filter((alias) => this.lookup(period, alias) === id);
   }
 
-  matchesIssuer(period: string, id: string, cik: string | null | undefined): boolean {
+  matchesIssuer(period: string, id: string, cik: string | null | undefined, translated: boolean): boolean {
     const issuers = this.periods.get(period)?.byId.get(id)?.issuers;
-    return cik == null || !issuers?.size || issuers.has(cik);
+    return cik == null || (issuers?.size ? issuers.has(cik) : !translated);
   }
 
   splitEvents(events: ReadonlyArray<Form13fSplitEventInput>): Form13fSplitEventInput[] {
@@ -112,7 +112,7 @@ export class PriceAnchorObservations {
         const counts = new Map<string, { signature: string; price: number; count: number }>();
         for (const trade of source) {
           if (Math.abs(daysBetween(trade.transDate, period)) > PRIMARY_MAX_DAYS ||
-              (references && !references.matchesIssuer(period, securityId, trade.issuerCik))) continue;
+              (references && !references.matchesIssuer(period, securityId, trade.issuerCik, id !== securityId))) continue;
           const signature = JSON.stringify([trade.transDate, trade.transCode, trade.pricePerShare]);
           const key = JSON.stringify([signature, trade.issuerCik ?? null]);
           const prior = counts.get(key);
