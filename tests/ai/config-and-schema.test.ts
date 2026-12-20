@@ -25,6 +25,7 @@ import { P0, P1, P2, VALID_OUTPUT, campaignInput } from './fixtures.ts';
 describe('pinned AI profile parsing', () => {
   it.each([
     ['anthropic:claude-sonnet-5-5', 'anthropic', 'jsonSchema', undefined],
+    ['anthropic:claude-haiku-5-5', 'anthropic', 'jsonSchema', undefined],
     ['anthropic:claude-sonnet-5-5-20260929', 'anthropic', 'jsonSchema', undefined],
     ['anthropic:claude-opus-4-6', 'anthropic', 'functionCalling', 0],
     ['anthropic:claude-3-5-sonnet-20241022', 'anthropic', 'functionCalling', 0],

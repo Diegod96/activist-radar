@@ -53,7 +53,7 @@ export const DEFAULT_STRUCTURED_OUTPUT_METHOD: Readonly<Record<AiProvider, Struc
 export const DEFAULT_GENERATION_PARAMS: Readonly<{ temperature?: number }> = Object.freeze({ temperature: 0 });
 
 /** Anthropic models in `@langchain/anthropic@1.6.7` that reject non-default `temperature` and keep thinking on. */
-const ANTHROPIC_DEFAULT_TEMP_ONLY_RE = /^(?:claude-(?:opus|sonnet|fable|mythos)-5|claude-opus-4-[78])/;
+const ANTHROPIC_DEFAULT_TEMP_ONLY_RE = /^(?:claude-(?:opus|sonnet|haiku|fable|mythos)-5|claude-opus-4-[78])/;
 
 export function isAnthropicDefaultTempOnlyModel(modelId: string): boolean {
   return ANTHROPIC_DEFAULT_TEMP_ONLY_RE.test(modelId);
