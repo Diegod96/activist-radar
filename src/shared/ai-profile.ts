@@ -61,8 +61,9 @@ export function isAnthropicDefaultTempOnlyModel(modelId: string): boolean {
 
 /** A model ID must end in a dated or numbered revision so the profile cannot drift. */
 const PINNED_MODEL_ID_PATTERNS: Readonly<Record<AiProvider, RegExp>> = {
-  // claude-sonnet-5-5-20260929, claude-3-5-sonnet-20241022, ...-20241022-v2:0, ...-v1:0
-  anthropic: /(?:-\d{8}(?:-v\d+:\d+)?|-v\d+:\d+)$/,
+  // claude-sonnet-5-5-20260929, claude-3-5-sonnet-20241022, ...-20241022-v2:0, ...-v1:0,
+  // or a fixed post-4.6 dateless ID such as claude-sonnet-5-5 and claude-opus-4-7.
+  anthropic: /(?:^claude-(?:opus|sonnet|haiku|fable|mythos)-(?:4-[6-9]|[5-9](?:-\d+)?)$|(?:-\d{8}(?:-v\d+:\d+)?|-v\d+:\d+)$)/,
   // gpt-5.2-2026-08-01, gpt-4o-2024-08-06, gpt-4-0613
   openai: /(?:-\d{4}-\d{2}-\d{2}|-\d{4})$/,
   // gemini-2.5-pro-002, gemini-2.5-flash-preview-09-2025, ...-2026-01-15

@@ -10,7 +10,11 @@ Run preflight from the repository root. It reads the dataset and checks the sele
 pnpm --silent eval --preflight
 ```
 
-The command defaults to the repository's pinned Anthropic and OpenAI profiles. Supply `--profiles <provider:model,provider:model>` to use other pinned models from at least two distinct providers. Configure the selected providers' keys locally with `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GOOGLE_API_KEY`. Preflight checks key presence. Key validity, model access and available quota are verified only by live requests.
+The command defaults to the repository's pinned Anthropic and OpenAI profiles. Supply `--profiles <provider:model,provider:model>` to use other pinned models from at least two distinct providers. To opt into a single-provider comparison, pass `--single-profile <provider:model>` with exactly one pinned model ID. `--single-profile` cannot be combined with `--profiles` or a comma-separated list, and it requires only that provider's key. The default and `--profiles` still require at least two distinct providers. Configure the selected providers' keys locally with `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GOOGLE_API_KEY`. Preflight checks key presence. Key validity, model access and available quota are verified only by live requests.
+
+```sh
+pnpm --silent eval --preflight --single-profile anthropic:claude-sonnet-5-5
+```
 
 Live requests use the selected providers' direct HTTPS origins. Preflight reports `incompatible_provider_routing` and the relevant variable names when `LANGSMITH_GATEWAY` or a selected provider's base-URL override selects another endpoint. Request-time checks enforce the allowed origin and reject redirects.
 

@@ -24,7 +24,9 @@ import { P0, P1, P2, VALID_OUTPUT, campaignInput } from './fixtures.ts';
 
 describe('pinned AI profile parsing', () => {
   it.each([
+    ['anthropic:claude-sonnet-5-5', 'anthropic', 'jsonSchema', undefined],
     ['anthropic:claude-sonnet-5-5-20260929', 'anthropic', 'jsonSchema', undefined],
+    ['anthropic:claude-opus-4-6', 'anthropic', 'functionCalling', 0],
     ['anthropic:claude-3-5-sonnet-20241022', 'anthropic', 'functionCalling', 0],
     ['openai:gpt-5.2-2026-08-01', 'openai', 'jsonSchema', 0],
     ['google:gemini-2.5-pro-002', 'google', 'functionCalling', 0],
@@ -42,8 +44,11 @@ describe('pinned AI profile parsing', () => {
     'claude-sonnet-5-5',
     'gpt-5.2',
     'openai:gpt-5.2-latest',
+    'anthropic:claude-sonnet-5-5-latest',
     'google:gemini-2.5-pro',
-    'anthropic:claude-sonnet-5-5',
+    'anthropic:claude-3-5-sonnet',
+    'anthropic:claude-opus-4-5',
+    'anthropic:claude-sonnet-4-6-2026',
     'mistral:mistral-large-2411',
     '',
   ])('rejects %j', (profileId) => {
@@ -51,6 +56,7 @@ describe('pinned AI profile parsing', () => {
   });
 
   it('resolves explicit, env and default profiles', () => {
+    expect(DEFAULT_AI_PROFILE).toBe('anthropic:claude-sonnet-5-5');
     expect(resolveAiProfileConfig(undefined, undefined, {}).profileId).toBe(DEFAULT_AI_PROFILE);
     expect(resolveAiProfileConfig(undefined, undefined, { ACTIVIST_AI_PROFILE: 'openai:gpt-5.2-2026-08-01' }).provider).toBe(
       'openai',

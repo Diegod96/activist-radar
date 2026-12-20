@@ -33,7 +33,7 @@ export {
   type StructuredOutputMethod,
 } from '../shared/ai-profile.ts';
 
-export const DEFAULT_AI_PROFILE = 'anthropic:claude-sonnet-5-5-20260929';
+export const DEFAULT_AI_PROFILE = 'anthropic:claude-sonnet-5-5';
 
 export const PROVIDER_API_KEY_ENV: Readonly<Record<AiProvider, string>> = Object.freeze({
   anthropic: 'ANTHROPIC_API_KEY',
