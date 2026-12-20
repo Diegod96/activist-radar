@@ -200,9 +200,136 @@ describe('eval preflight', () => {
     expect(JSON.parse(stderr)).toMatchObject({ status: 'error' });
     expect(stderr).not.toContain('sensitive-unparsed-value');
   });
+
+  it('supports opt-in --single-profile preflight with one provider key and blocks when it is missing', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const fetch = vi.spyOn(globalThis, 'fetch');
+    vi.stubEnv('ANTHROPIC_API_KEY', 'test-only-anthropic-secret');
+    expect(await runEvalCli([
+      '--preflight', '--single-profile', 'anthropic:claude-sonnet-5-5', '--dataset', DATASET_PATH,
+      '--cases', `${firstCase},${emptyCase}`, '--max-requests', '12', '--concurrency', '1', '--local-only',
+    ])).toBe(0);
+    const ready = JSON.parse(log.mock.calls[0]![0] as string);
+    expect(ready).toMatchObject({
+      mode: 'preflight', status: 'ready',
+      plan: {
+        blockers: [],
+        settings: { maxProviderRequests: 12, requestBudget: 12, concurrency: 1, uploadLangSmith: false },
+        profiles: [{
+          profileId: 'anthropic:claude-sonnet-5-5', provider: 'anthropic',
+          structuredOutputMethod: 'jsonSchema', missingEnv: null,
+        }],
+      },
+    });
+    expect(ready.plan.profiles).toHaveLength(1);
+    expect(JSON.stringify(ready)).not.toContain('test-only-anthropic-secret');
+    expect(fetch.mock.calls).toHaveLength(0);
+
+    vi.stubEnv('ANTHROPIC_API_KEY', '  ');
+    expect(await runEvalCli([
+      '--preflight', '--single-profile', 'anthropic:claude-sonnet-5-5', '--dataset', DATASET_PATH,
+    ])).toBe(2);
+    const blocked = JSON.parse(log.mock.calls[1]![0] as string);
+    expect(blocked).toMatchObject({
+      mode: 'preflight', status: 'blocked',
+      plan: {
+        blockers: ['missing_provider_keys'],
+        profiles: [{ profileId: 'anthropic:claude-sonnet-5-5', missingEnv: 'ANTHROPIC_API_KEY' }],
+      },
+    });
+    expect(error.mock.calls).toHaveLength(0);
+    expect(fetch.mock.calls).toHaveLength(0);
+  });
+
+  it('rejects invalid --single-profile inputs and keeps --profiles two-provider enforcement', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const fetch = vi.spyOn(globalThis, 'fetch');
+    vi.stubEnv('ANTHROPIC_API_KEY', 'test-only-anthropic-secret');
+    vi.stubEnv('OPENAI_API_KEY', 'test-only-openai-secret');
+    const base = ['--preflight', '--dataset', DATASET_PATH];
+    const invalidCliArgs: string[][] = [
+      [...base, '--profiles', PROFILES.join(','), '--single-profile', 'anthropic:claude-sonnet-5-5'],
+      [...base, '--single-profile', `${PROFILES[0]},${PROFILES[1]}`],
+      [...base, '--single-profile', '   '],
+      [...base, '--single-profile', 'anthropic:claude-3-5-sonnet'],
+      [...base, '--profiles', PROFILES[0]!],
+      [...base, '--profiles', 'anthropic:claude-sonnet-5-5,anthropic:claude-3-5-sonnet-20241022'],
+    ];
+    for (const args of invalidCliArgs) {
+      expect(await runEvalCli(args), args.join(' ')).toBe(2);
+    }
+    expect(error.mock.calls).toHaveLength(invalidCliArgs.length);
+    for (const call of error.mock.calls) {
+      expect(JSON.parse(call[0] as string)).toMatchObject({ status: 'error' });
+    }
+    expect(log.mock.calls).toHaveLength(0);
+    expect(fetch.mock.calls).toHaveLength(0);
+
+    await expect(runEval({
+      env: TEST_ENV, datasetPath: DATASET_PATH, profiles: [PROFILES[0]!], singleProfile: PROFILES[0]!,
+    })).rejects.toThrow('Choose either');
+    await expect(runEval({
+      env: TEST_ENV, datasetPath: DATASET_PATH, singleProfile: `${PROFILES[0]},${PROFILES[1]}`,
+    })).rejects.toThrow('one pinned');
+    await expect(runEval({
+      env: TEST_ENV, datasetPath: DATASET_PATH, singleProfile: '',
+    })).rejects.toThrow('one pinned');
+    await expect(runEval({
+      env: TEST_ENV, datasetPath: DATASET_PATH, profiles: [PROFILES[0]!, 'anthropic:claude-3-5-sonnet-20241022'],
+    })).rejects.toThrow('distinct');
+    expect(fetch.mock.calls).toHaveLength(0);
+  });
 });
 
 describe('live eval with offline provider doubles', () => {
+  it('runs a live single-profile evaluation through mocked Anthropic HTTP with one provider key', async () => {
+    const outputPath = join(await tempDir(), 'report.json');
+    const requests: Array<{ origin: string; path: string; model: unknown; body: Record<string, unknown> }> = [];
+    const raw = 'RAW RESPONSE MUST NOT LEAK';
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      expect(init?.redirect).toBe('error');
+      expect(init?.signal).toBeInstanceOf(AbortSignal);
+      const request = new Request(input, init);
+      const url = new URL(request.url);
+      const body = await request.json() as Record<string, unknown>;
+      requests.push({ origin: url.origin, path: url.pathname, model: body.model, body });
+      return Response.json({
+        id: 'msg_test', type: 'message', role: 'assistant', model: body.model,
+        content: [{ type: 'text', text: '{"catalysts":[]}' }], stop_reason: 'end_turn',
+        usage: { input_tokens: 25, output_tokens: 10 },
+      });
+    };
+    const result = await runEval({
+      live: true, singleProfile: 'anthropic:claude-sonnet-5-5', env: { ANTHROPIC_API_KEY: 'test-only-anthropic-secret' },
+      datasetPath: DATASET_PATH, caseIds: [emptyCase], outputPath, concurrency: 1, fetch,
+    });
+    expect(result.mode).toBe('live');
+    if (result.mode !== 'live') throw new Error('Expected live comparison');
+    expect(result.status).toBe('completed');
+    expect(result.profiles).toHaveLength(1);
+    expect(result.profiles[0]).toMatchObject({
+      aiProfile: 'anthropic:claude-sonnet-5-5',
+      provider: 'anthropic',
+      status: 'completed',
+      counts: { pass: 1, model_failure: 0, execution_error: 0, skipped: 0 },
+      providerRequests: 1,
+      rates: { overallExactMatch: 1 },
+      perCase: [{ caseId: emptyCase, status: 'pass', providerRequests: 1 }],
+    });
+    expect(result.plan.profiles.map(({ profileId }) => profileId)).toEqual(['anthropic:claude-sonnet-5-5']);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({ origin: 'https://api.anthropic.com', path: '/v1/messages', model: 'claude-sonnet-5-5' });
+    expect(requests[0]!.body).not.toHaveProperty('temperature');
+    const written = await readFile(outputPath, 'utf8');
+    expect(JSON.parse(written)).toEqual(result);
+    for (const secret of ['test-only-anthropic-secret', raw]) {
+      expect(written).not.toContain(secret);
+      expect(JSON.stringify(result)).not.toContain(secret);
+    }
+  });
+
   it('uses the real adapters and production verifier, separating HTTP errors from model failures', async () => {
     const outputPath = join(await tempDir(), 'report.json');
     const dataset = await loadDataset();

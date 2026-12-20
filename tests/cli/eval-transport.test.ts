@@ -384,6 +384,36 @@ describe('standalone eval CLI with mocked HTTP', () => {
     expect(stdout).not.toContain(DEBUG_ENDPOINT);
   }, 20_000);
 
+  it('runs --live --single-profile through mocked Anthropic HTTP with only that provider key', async () => {
+    const { dir, cleanup } = await makeTempDir();
+    const outputPath = join(dir, 'report.json');
+    try {
+      const { code, stdout, stderr } = await runStandaloneCli([
+        '--live', '--local-only', '--single-profile', 'anthropic:claude-sonnet-5-5',
+        '--output', outputPath, '--cases', BOILERPLATE_CASE,
+      ], { EVAL_TEST_COMPLETION: 'terminal', OPENAI_API_KEY: '', GOOGLE_API_KEY: '' });
+      expect(code).toBe(0);
+      expect(stderr).toBe('');
+      expect(stdout).toBe(await readFile(outputPath, 'utf8'));
+      const parsed = JSON.parse(stdout);
+      expect(parsed).toMatchObject({
+        mode: 'live', status: 'completed', upload: 'disabled',
+        profiles: [{
+          aiProfile: 'anthropic:claude-sonnet-5-5', provider: 'anthropic', status: 'completed',
+          counts: { pass: 1, model_failure: 0, execution_error: 0, skipped: 0 }, providerRequests: 1,
+          rates: { overallExactMatch: 1 },
+          perCase: [{ caseId: BOILERPLATE_CASE, status: 'pass', providerRequests: 1 }],
+        }],
+      });
+      expect(parsed.profiles).toHaveLength(1);
+      expect(parsed.plan.profiles.map((profile: { profileId: string }) => profile.profileId)).toEqual(['anthropic:claude-sonnet-5-5']);
+      expect(parsed.plan.settings).toMatchObject({ maxProviderRequests: 6, requestBudget: 240 });
+      expect(stdout).not.toContain(PROVIDER_KEYS.ANTHROPIC_API_KEY);
+    } finally {
+      await cleanup();
+    }
+  }, 40_000);
+
   it('gates all providers with --live --local-only when LangSmith routing is enabled', async () => {
     const fetch = vi.spyOn(globalThis, 'fetch');
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);

@@ -30,7 +30,7 @@ import { MAX_PARAGRAPH_IDS_PER_CATALYST, buildExtractionMessages } from '../ai/s
 import { reconstructCampaign } from '../ingest/13d/state-machine.ts';
 import { canonicalJson, sha256String } from '../shared/hash.ts';
 
-export const DEFAULT_EVAL_PROFILES = ['anthropic:claude-sonnet-5-5-20260929', 'openai:gpt-5.2-2026-08-01'];
+export const DEFAULT_EVAL_PROFILES = ['anthropic:claude-sonnet-5-5', 'openai:gpt-5.2-2026-08-01'];
 export const DEFAULT_EVAL_DATASET = 'tests/fixtures/eval-13d.json';
 const DEFAULT_CONCURRENCY = 2;
 const MAX_CONCURRENCY = 4;
@@ -115,6 +115,7 @@ interface EvalReport {
 export interface RunEvalOptions {
   live?: boolean;
   profiles?: ReadonlyArray<string>;
+  singleProfile?: string;
   caseIds?: ReadonlyArray<string>;
   datasetPath?: string;
   outputPath?: string;
@@ -136,17 +137,32 @@ function boundedInteger(value: number, max: number, flag: string): number {
 }
 
 async function prepareEval(options: RunEvalOptions, env: NodeJS.ProcessEnv, startedAt: string) {
+  if (options.singleProfile !== undefined && options.profiles !== undefined) {
+    throw new EvalInputError('Choose either --profiles or --single-profile.');
+  }
   let profiles: PinnedAiProfile[];
-  try {
-    profiles = (options.profiles ?? DEFAULT_EVAL_PROFILES).map((profile) => parsePinnedAiProfile(profile));
-  } catch {
-    throw new EvalInputError('Each --profiles entry must be a pinned provider:model ID.');
-  }
-  if (new Set(profiles.map((profile) => profile.profileId)).size !== profiles.length) {
-    throw new EvalInputError('Duplicate --profiles entries.');
-  }
-  if (new Set(profiles.map((profile) => profile.provider)).size < 2) {
-    throw new EvalInputError('Choose profiles from at least two distinct providers.');
+  if (options.singleProfile !== undefined) {
+    const raw = options.singleProfile;
+    if (typeof raw !== 'string' || raw.trim() === '' || raw.includes(',')) {
+      throw new EvalInputError('--single-profile requires one pinned provider:model ID.');
+    }
+    try {
+      profiles = [parsePinnedAiProfile(raw)];
+    } catch {
+      throw new EvalInputError('--single-profile requires one pinned provider:model ID.');
+    }
+  } else {
+    try {
+      profiles = (options.profiles ?? DEFAULT_EVAL_PROFILES).map((profile) => parsePinnedAiProfile(profile));
+    } catch {
+      throw new EvalInputError('Each --profiles entry must be a pinned provider:model ID.');
+    }
+    if (new Set(profiles.map((profile) => profile.profileId)).size !== profiles.length) {
+      throw new EvalInputError('Duplicate --profiles entries.');
+    }
+    if (new Set(profiles.map((profile) => profile.provider)).size < 2) {
+      throw new EvalInputError('Choose profiles from at least two distinct providers.');
+    }
   }
   const concurrency = boundedInteger(options.concurrency ?? DEFAULT_CONCURRENCY, MAX_CONCURRENCY, '--concurrency');
   const requestBudget = boundedInteger(options.maxRequests ?? DEFAULT_REQUEST_BUDGET, MAX_REQUEST_BUDGET, '--max-requests');
@@ -445,11 +461,12 @@ export async function runEval(options: RunEvalOptions = {}) {
   return liveComparisons(() => withQuietSdkEnvironment(() => compare(plan, cases, env, startedAt, options)));
 }
 
-const USAGE = `Usage: pnpm eval [--live | --preflight] [--profiles <p1,p2>] [--dataset <path>]
-                 [--cases <id1,id2>] [--output <path>] [--concurrency <1-${MAX_CONCURRENCY}>]
+const USAGE = `Usage: pnpm eval [--live | --preflight] [--profiles <p1,p2> | --single-profile <provider:model>]
+                 [--dataset <path>] [--cases <id1,id2>] [--output <path>] [--concurrency <1-${MAX_CONCURRENCY}>]
                  [--max-requests <1-${MAX_REQUEST_BUDGET}>] [--upload-langsmith | --local-only]
 
 Default: network-free preflight. --live sends evidence to the selected providers.
+--profiles compares at least two distinct providers. --single-profile opts into one pinned profile.
 --upload-langsmith publishes only grades and run metadata after comparison.`;
 
 export async function runEvalCli(args: string[]): Promise<number> {
@@ -461,6 +478,7 @@ export async function runEvalCli(args: string[]): Promise<number> {
         live: { type: 'boolean' },
         preflight: { type: 'boolean' },
         profiles: { type: 'string' },
+        'single-profile': { type: 'string' },
         dataset: { type: 'string' },
         cases: { type: 'string' },
         output: { type: 'string' },
@@ -482,6 +500,7 @@ export async function runEvalCli(args: string[]): Promise<number> {
     const result = await runEval({
       live: values.live,
       profiles: splitList(values.profiles),
+      singleProfile: values['single-profile'],
       caseIds: splitList(values.cases),
       datasetPath: values.dataset,
       outputPath: values.output,
