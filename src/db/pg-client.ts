@@ -51,10 +51,12 @@ async function loadMigrationSql(): Promise<string> {
   return cachedMigrationSql;
 }
 
-export function sslConfigForDatabaseUrl(databaseUrl: string): false | { rejectUnauthorized: false } {
+export function sslConfigForDatabaseUrl(databaseUrl: string): false | { rejectUnauthorized: boolean } {
   try {
     const parsed = new URL(databaseUrl);
-    if (parsed.searchParams.get('sslmode') === 'disable') return false;
+    const sslMode = parsed.searchParams.get('sslmode')?.toLowerCase();
+    if (sslMode === 'disable') return false;
+    if (sslMode === 'verify-full') return { rejectUnauthorized: true };
     const host = parsed.hostname.toLowerCase();
     if (host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]') {
       return false;
@@ -63,6 +65,29 @@ export function sslConfigForDatabaseUrl(databaseUrl: string): false | { rejectUn
   } catch {
     return /localhost|127\.0\.0\.1/.test(databaseUrl) ? false : { rejectUnauthorized: false };
   }
+}
+
+/**
+ * Strips `sslmode=require|prefer|verify-ca` from the URI before passing it to `pg` so
+ * `pg-connection-string` does not silently promote them to `verify-full` and reject
+ * Supabase Supavisor's pooler certificate chain.
+ */
+export function pgConnectionConfig(databaseUrl: string): {
+  connectionString: string;
+  ssl: false | { rejectUnauthorized: boolean };
+} {
+  const ssl = sslConfigForDatabaseUrl(databaseUrl);
+  try {
+    const parsed = new URL(databaseUrl);
+    const sslMode = parsed.searchParams.get('sslmode')?.toLowerCase();
+    if (sslMode && sslMode !== 'disable' && sslMode !== 'verify-full') {
+      parsed.searchParams.delete('sslmode');
+      return { connectionString: parsed.toString(), ssl };
+    }
+  } catch {
+    // Fall through with original string.
+  }
+  return { connectionString: databaseUrl, ssl };
 }
 
 export async function getDatabaseSizeBytes(conn: SqlExecutor): Promise<number> {
@@ -210,9 +235,8 @@ export async function openDatabase(options: OpenDatabaseOptions): Promise<Databa
   const databaseUrl = options.databaseUrl?.trim();
   if (databaseUrl) {
     const pool = new Pool({
-      connectionString: databaseUrl,
+      ...pgConnectionConfig(databaseUrl),
       max: options.maxConnections ?? 5,
-      ssl: sslConfigForDatabaseUrl(databaseUrl),
     });
     pool.on('error', (error) => {
       console.error('[pg] idle pool client error', error);

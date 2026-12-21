@@ -11,7 +11,7 @@ import { mkdir, open, readFile, realpath, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { Client } from 'pg';
-import { sslConfigForDatabaseUrl } from './pg-client.ts';
+import { pgConnectionConfig } from './pg-client.ts';
 
 export const BUILD_LOCK_FILE = '.build.lock';
 const INPUT_COMMIT_LOCK_FILE = '.input-commit.lock';
@@ -55,10 +55,7 @@ async function acquireAdvisoryLock(databaseUrl: string, lockName: string): Promi
   if (heldInProcess.has(lockKey)) throw new BuildLockHeldError(lockKey);
   heldInProcess.add(lockKey);
 
-  const client = new Client({
-    connectionString: databaseUrl,
-    ssl: sslConfigForDatabaseUrl(databaseUrl),
-  });
+  const client = new Client(pgConnectionConfig(databaseUrl));
   client.on('error', (error) => {
     console.error('[pg] advisory lock connection error', error);
   });
