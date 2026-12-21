@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "Deterministic SEC EDGAR institutional overlap (13F), officer purchase cluster (Form 4), and Schedule 13D activist thesis diff intelligence on DuckDB",
+  "description": "Deterministic SEC EDGAR institutional overlap (13F), officer purchase cluster (Form 4), and Schedule 13D activist thesis diff intelligence on Supabase Postgres",
   "license": "MIT",
   "homepage": "https://diegod96.github.io/activist-radar/",
   "repository": {
@@ -32,7 +32,6 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@duckdb/node-api": "1.5.6-r.2",
     "@hono/node-server": "^2.1.11",
     "@langchain/anthropic": "1.6.7",
     "@langchain/core": "1.5.2",
@@ -51,14 +50,17 @@
     "langchain": "1.6.10",
     "langsmith": "0.14.5",
     "p-limit": "^7.3.3",
+    "pg": "^8.23.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.6.3",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/react": "^16.3.3",
     "@types/node": "^22.20.7",
+    "@types/pg": "^8.23.1",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",

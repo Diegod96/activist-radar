@@ -1,6 +1,6 @@
 /**
  * Phase 3 Form 4 clusters end to end: raw Form 4 bundle → deterministic cluster builder →
- * immutable radar.duckdb (`sql/20_form4/`) → SnapshotManager reads, filters, pinning, eviction and
+ * Postgres/PGlite (`activist_radar.*`) → SnapshotManager reads, filters, pinning, eviction and
  * `--from-manifest` replay. Offline: the fixture is committed, no SEC or LLM calls.
  */
 import { existsSync } from 'node:fs';
@@ -12,7 +12,6 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   MANIFEST_FILE,
   ManifestVerificationError,
-  RELEASE_DB_FILE,
   SCHEMA_VERSION,
   buildRelease,
   isForm4Input,
@@ -89,7 +88,6 @@ describe('Phase 3 Form 4 clusters release', () => {
     expect(SCHEMA_VERSION).toBe('phase4.0');
     expect(manifest.schemaVersion).toBe('phase4.0');
     expect(manifest.inputs.map((i) => [i.path, i.kind])).toEqual([[BUNDLE_REL, 'raw']]);
-    expect(existsSync(join(releasesDirFor(dataDir), 'rel-1', `${RELEASE_DB_FILE}.wal`))).toBe(false);
     // The four 14d clusters surface on the Overview: 2 verified, 2 withheld.
     expect(manifest.stats).toEqual({ watchlistCount: 4, withheldCount: 2, filingCount: 4 });
 

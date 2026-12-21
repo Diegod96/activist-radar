@@ -20,7 +20,8 @@ const SHUTDOWN_GRACE_MS = 5_000;
  */
 export async function maybeBootstrapSampleRelease(dataDir: string, env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
   if (env.ACTIVIST_BOOTSTRAP_SAMPLE !== 'true') return false;
-  if (!(await buildSampleDemoRelease(dataDir))) return false;
+  const databaseUrl = env.DIRECT_URL || env.DATABASE_URL || undefined;
+  if (!(await buildSampleDemoRelease(dataDir, undefined, { databaseUrl }))) return false;
   console.log(`[server] no release found; bootstrapped sample release in ${path.resolve(dataDir)}`);
   return true;
 }
@@ -32,7 +33,10 @@ async function main(): Promise<void> {
   const dataDir = process.env.ACTIVIST_DATA_DIR || 'data';
   const releasesDir = path.resolve(dataDir, 'releases');
 
-  const snapshotManager = new SnapshotManager({ releasesDir });
+  const snapshotManager = new SnapshotManager({
+    releasesDir,
+    databaseUrl: process.env.DATABASE_URL || undefined,
+  });
   await maybeBootstrapSampleRelease(dataDir);
   await snapshotManager.start();
 

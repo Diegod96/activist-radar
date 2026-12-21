@@ -1,7 +1,7 @@
 /**
  * SEC quarterly Insider Transactions data sets (`<year>q<n>_form345.zip`): a dependency-free
  * ZIP reader (stored + deflate via `node:zlib`), a pure TSV → `Form4FilingInput[]` parser, and
- * a DuckDB multi-quarter `SUBMISSION.tsv` loader that unions pre- and post-2023-04-01 schemas
+ * a multi-quarter `SUBMISSION.tsv` loader that unions pre- and post-2023-04-01 schemas
  * (`AFF10B5ONE` was added for filings from 2023-04-01) by column name.
  *
  * Bulk rows only carry a filing date, so `edgarAcceptanceTime` is the deterministic baseline
@@ -9,8 +9,8 @@
  *
  * Officer status comes only from `RPTOWNER_RELATIONSHIP`; `RPTOWNER_TITLE` is display text.
  */
+import { readFile } from 'node:fs/promises';
 import { crc32, inflateRawSync } from 'node:zlib';
-import { DuckDBInstance } from '@duckdb/node-api';
 import {
   Form4FilingInputSchema,
   type Form4FilingInput,
@@ -313,39 +313,34 @@ export function parseForm345Zip(zipBuffer: Buffer): Form4FilingInput[] {
 }
 
 // ---------------------------------------------------------------------------
-// DuckDB multi-quarter SUBMISSION.tsv loader
+// Multi-quarter SUBMISSION.tsv loader
 // ---------------------------------------------------------------------------
 
-function sqlString(value: string): string {
-  return `'${value.replace(/'/g, "''")}'`;
-}
-
 /**
- * Reads several quarters of `SUBMISSION.tsv` in one DuckDB `read_csv(..., union_by_name=true)`
- * scan, so files from before 2023-04-01 (no `AFF10B5ONE` column) union with later ones; the
- * missing column reads as null. All values are read as text; rows are ordered by accession.
+ * Reads several quarters of `SUBMISSION.tsv` and unions columns by name, so files from before
+ * 2023-04-01 (no `AFF10B5ONE` column) merge with later ones; missing or empty values read as null.
+ * Rows are ordered ascending by `ACCESSION_NUMBER`.
  */
 export async function loadForm345SubmissionsWithUnionByName(tsvPaths: string[]): Promise<TsvRow[]> {
   if (tsvPaths.length === 0) return [];
-  const instance = await DuckDBInstance.create(':memory:');
-  try {
-    const conn = await instance.connect();
-    try {
-      const reader = await conn.runAndReadAll(
-        `SELECT * FROM read_csv([${tsvPaths.map(sqlString).join(', ')}], delim='\\t', header=true, ` +
-          `union_by_name=true, all_varchar=true, quote='', escape='') ORDER BY ACCESSION_NUMBER`,
-      );
-      return reader.getRowObjectsJson().map((row) => {
-        const out: TsvRow = {};
-        for (const [key, value] of Object.entries(row)) {
-          out[key.toUpperCase()] = value === null || value === undefined || value === '' ? null : String(value);
-        }
-        return out;
-      });
-    } finally {
-      conn.closeSync();
+  const columns = new Set<string>();
+  const rawRows: TsvRow[] = [];
+  for (const path of tsvPaths) {
+    for (const row of parseTsv(await readFile(path, 'utf8'))) {
+      for (const key of Object.keys(row)) columns.add(key);
+      rawRows.push(row);
     }
-  } finally {
-    instance.closeSync();
   }
+  const allColumns = [...columns];
+  return rawRows
+    .map((row) => {
+      const out: TsvRow = {};
+      for (const col of allColumns) out[col] = row[col] ?? null;
+      return out;
+    })
+    .sort((a, b) => {
+      const ka = a.ACCESSION_NUMBER ?? '';
+      const kb = b.ACCESSION_NUMBER ?? '';
+      return ka < kb ? -1 : ka > kb ? 1 : 0;
+    });
 }

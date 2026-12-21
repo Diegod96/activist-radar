@@ -1228,9 +1228,9 @@ export interface SnapshotHandleInfo {
 
 export interface SnapshotReaderInterface {
   /** The current release, or null when nothing has been published. */
-  getCurrentInfo(): SnapshotHandleInfo | null;
+  getCurrentInfo(): Promise<SnapshotHandleInfo | null> | SnapshotHandleInfo | null;
   /** Metadata for a release the reader still serves. */
-  getReleaseInfo(releaseId: string): SnapshotHandleInfo | null;
+  getReleaseInfo(releaseId: string): Promise<SnapshotHandleInfo | null> | SnapshotHandleInfo | null;
   /**
    * Reads the overview from the current release, or from `options.releaseId` while retained.
    * @throws NoReleasePublishedError when no release exists.

@@ -84,7 +84,7 @@ describe('live SEC validation scope and provenance', () => {
   });
 });
 
-describe('SEC evidence checks against an offline DuckDB release', () => {
+describe('SEC evidence checks against an offline Postgres/PGlite release', () => {
   let manager: SnapshotManager | undefined;
   let dataDir: string | undefined;
   let release: ReleaseManifest;
@@ -96,7 +96,7 @@ describe('SEC evidence checks against an offline DuckDB release', () => {
     await buildSampleDemoRelease(dataDir);
     manager = new SnapshotManager({ releasesDir: releasesDirFor(dataDir) });
     await manager.refresh();
-    release = manager.getCurrentInfo()!.manifest;
+    release = (await manager.getCurrentInfo())!.manifest;
     app = createApp(manager);
     api = releaseApi(app, release.releaseId, release.builtAt);
   });

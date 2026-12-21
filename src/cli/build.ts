@@ -43,6 +43,7 @@ async function main(): Promise<number> {
     }
     const manifest = await buildRelease({
       dataDir,
+      databaseUrl: process.env.DIRECT_URL || process.env.DATABASE_URL || undefined,
       fromManifestPath: values['from-manifest'],
       activeAiProfile: values['ai-profile'] ?? (process.env.ACTIVIST_AI_PROFILE || null),
       releaseId: values['release-id'],

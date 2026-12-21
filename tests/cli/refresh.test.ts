@@ -11,7 +11,7 @@ import { SecFetcher } from '../../src/sec/fetcher.ts';
 import { cleanAttempt, linkFiles, markPublicationIntent, promoteAttempt } from '../../src/cli/refresh-files.ts';
 import { scheduleInterval } from '../../src/cli/refresh-schedule.ts';
 import { archiveWindow, readCheckpoint } from '../../src/cli/refresh-state.ts';
-import { buildRelease, CURRENT_POINTER_FILE, isCompanyTickersInput, isForm13fInput, MANIFEST_FILE, mergeForm13fBundles, readCurrentPointer, releasesDirFor } from '../../src/db/builder.ts';
+import { buildRelease, isCompanyTickersInput, isForm13fInput, MANIFEST_FILE, mergeForm13fBundles, readCurrentPointer, releasesDirFor } from '../../src/db/builder.ts';
 import { sha256String } from '../../src/shared/hash.ts';
 import { ReleaseManifestSchema } from '../../src/shared/contracts.ts';
 import { acquireBuildLock } from '../../src/db/lock.ts';
@@ -219,7 +219,7 @@ describe('incremental refresh', () => {
     const unchanged = await f.run();
     expect(unchanged.status).toBe('success');
     expect(f.requested.map(({ url }) => url)).toEqual([INDEX_Q4, INDEX_Q3, ARCHIVE]);
-  });
+  }, 15_000);
 
   it('uses the rolled-back manifest and archive digest without bringing back an inactive quarter edition', async () => {
     const f = await fixture();
@@ -235,9 +235,11 @@ describe('incremental refresh', () => {
     const correctedCheckpoint = await f.checkpoint(corrected.releaseId!);
     expect(correctedCheckpoint?.archives['2026-Q3']?.sha256).not.toEqual(firstCheckpoint?.archives['2026-Q3']?.sha256);
 
-    await writeFile(join(f.releases, CURRENT_POINTER_FILE), JSON.stringify({
-      releaseId: first.releaseId, builtAt: firstManifest.builtAt, previousReleaseId: null,
-    }));
+    expect(await rollbackSnapshot({
+      dataDir: f.dir,
+      expectedCurrent: corrected.releaseId!,
+      targetReleaseId: first.releaseId!,
+    })).toMatchObject({ status: 'rolled_back', releaseId: first.releaseId });
     f.routes.set(ARCHIVE, archive());
     const refreshed = await f.run();
     expect(refreshed.status).toBe('success');

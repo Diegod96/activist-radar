@@ -43,7 +43,7 @@ describe('maybeBootstrapSampleRelease', () => {
     const manager = new SnapshotManager({ releasesDir, pollIntervalMs: 60_000 });
     try {
       await manager.start();
-      expect(manager.getCurrentInfo()?.manifest).toMatchObject({
+      expect((await manager.getCurrentInfo())?.manifest).toMatchObject({
         releaseId: pointer?.releaseId,
         sourceMode: 'sample_fixtures',
         filingCoverage: { form4: { latest: '2026-11-23' } },
@@ -51,12 +51,12 @@ describe('maybeBootstrapSampleRelease', () => {
     } finally {
       await manager.close();
     }
-    const pointerFile = join(releasesDir, CURRENT_POINTER_FILE);
-    const before = (await stat(pointerFile)).mtimeMs;
+    const manifestFile = join(releasesDir, pointer!.releaseId, MANIFEST_FILE);
+    const before = (await stat(manifestFile)).mtimeMs;
 
     expect(await maybeBootstrapSampleRelease(dataDir, env)).toBe(false);
     expect(await readCurrentPointer(releasesDir)).toEqual(pointer);
-    expect((await stat(pointerFile)).mtimeMs).toBe(before);
+    expect((await stat(manifestFile)).mtimeMs).toBe(before);
     expect((await readdir(dataDir)).sort()).toEqual(['releases', 'sample-inputs']);
     const exported = await exportDemoSnapshot({ dataDir, out: join(dataDir, 'snapshot.json') });
     expect(exported.sourceMode).toBe('sample_fixtures');

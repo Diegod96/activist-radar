@@ -9,6 +9,7 @@ async function run(args: string[]): Promise<OperationsResult> {
 
   const dataDirOption = { 'data-dir': { type: 'string' } } as const;
   const defaultDataDir = process.env.ACTIVIST_DATA_DIR || 'data';
+  const databaseUrl = process.env.DIRECT_URL || process.env.DATABASE_URL || undefined;
   try {
     if (command === 'check') {
       const { values } = parseArgs({
@@ -21,6 +22,7 @@ async function run(args: string[]): Promise<OperationsResult> {
       }
       return checkRefresh({
         dataDir: values['data-dir'] ?? defaultDataDir,
+        databaseUrl,
         maxAgeHours: maxAge === undefined ? undefined : Number(maxAge),
       });
     }
@@ -34,7 +36,12 @@ async function run(args: string[]): Promise<OperationsResult> {
     if (values['data-dir'] === '' || !expectedCurrent || !targetReleaseId) {
       return operationsError('invalid', 'arguments', USAGE);
     }
-    return rollbackSnapshot({ dataDir: values['data-dir'] ?? defaultDataDir, expectedCurrent, targetReleaseId });
+    return rollbackSnapshot({
+      dataDir: values['data-dir'] ?? defaultDataDir,
+      databaseUrl,
+      expectedCurrent,
+      targetReleaseId,
+    });
   } catch {
     return operationsError('invalid', 'arguments', USAGE);
   }

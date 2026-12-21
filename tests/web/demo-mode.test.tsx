@@ -14,7 +14,7 @@ import { createDemoFetch, initDemoMode, type DemoModeInfo } from '../../src/web/
 
 /**
  * The sample snapshot is exported by the real `build:demo-data` CLI in a child Node process: under
- * jsdom, Vite rewrites the DuckDB builder's `new URL(..., import.meta.url)` SQL paths. Node modules
+ * jsdom, Vite rewrites the Postgres/PGlite client's `new URL(..., import.meta.url)` SQL paths. Node modules
  * load by non-literal specifier so this browser-typed (`tsconfig.web.json`) program never includes them.
  */
 const nodeImport = <T,>(specifier: string): Promise<T> => import(/* @vite-ignore */ specifier) as Promise<T>;

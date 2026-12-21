@@ -1,4 +1,4 @@
-# glibc base (not Alpine): @duckdb/node-api ships glibc native bindings.
+# Slim Debian Node image; local/offline mode uses PGlite (WASM) and remote mode uses pg (pure JS).
 FROM node:22-slim
 
 RUN corepack enable && corepack prepare pnpm@10.33.0 --activate
@@ -9,7 +9,7 @@ COPY package.json pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile
 
 COPY config ./config
-COPY sql ./sql
+COPY supabase ./supabase
 COPY src ./src
 COPY tests/fixtures ./tests/fixtures
 COPY index.html tsconfig.json tsconfig.node.json tsconfig.web.json vite.config.ts ./
