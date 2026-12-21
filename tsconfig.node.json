@@ -1,11 +1,12 @@
 {
-  // Node runtime: shared contracts, SEC client, DuckDB, CLI, Hono server, tests, tool configs.
+  // Node runtime: shared contracts, SEC client, Postgres/Supabase, CLI, Hono server, Vercel API, tests, tool configs.
   "extends": "./tsconfig.json",
   "compilerOptions": {
     "lib": ["ES2023"],
     "types": ["node"]
   },
   "include": [
+    "api/**/*.ts",
     "src/shared/**/*.ts",
     "src/sec/**/*.ts",
     "src/ingest/**/*.ts",

@@ -1,6 +1,6 @@
 /**
  * Phase 1 Schedule 13D campaigns end to end: raw bundle → deterministic state machine →
- * immutable radar.duckdb (`sql/10_13d/`) → SnapshotManager reads, pinning, eviction and
+ * Postgres/PGlite (`activist_radar.*`) → SnapshotManager reads, pinning, eviction and
  * `--from-manifest` replay. Offline: the fixture is committed, no SEC or LLM calls.
  */
 import { existsSync } from 'node:fs';

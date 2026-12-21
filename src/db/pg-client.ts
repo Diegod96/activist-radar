@@ -1,0 +1,330 @@
+/**
+ * Minimal Postgres database handle shared by both remote Supabase/Postgres (`pg.Pool`)
+ * and offline/local embedded Postgres (`@electric-sql/pglite`).
+ *
+ * No ORM and no `SET search_path`: every query explicitly qualifies `activist_radar.<table>`,
+ * and `pg` uses unnamed statements so connections work cleanly over Supavisor :6543.
+ */
+import { existsSync, rmSync } from 'node:fs';
+import { cp, mkdir, mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Pool, type PoolClient } from 'pg';
+import type { PGlite } from '@electric-sql/pglite';
+
+export const MIGRATION_SQL_URL = new URL(
+  '../../supabase/migrations/20261220000000_activist_radar_schema.sql',
+  import.meta.url,
+);
+
+export const PGLITE_DIR_NAME = 'pglite';
+
+export interface SqlExecutor {
+  query<T extends Record<string, unknown> = Record<string, unknown>>(
+    sql: string,
+    params?: unknown[],
+  ): Promise<T[]>;
+  exec(sql: string): Promise<void>;
+}
+
+export interface DatabaseHandle {
+  readonly kind: 'pg' | 'pglite';
+  withConnection<T>(run: (conn: SqlExecutor) => Promise<T>): Promise<T>;
+  withReadTransaction<T>(run: (conn: SqlExecutor) => Promise<T>): Promise<T>;
+  withWriteTransaction<T>(run: (conn: SqlExecutor) => Promise<T>): Promise<T>;
+  ensureSchema(): Promise<void>;
+  close(): Promise<void>;
+}
+
+export interface OpenDatabaseOptions {
+  databaseUrl?: string;
+  releasesDir?: string;
+  maxConnections?: number;
+}
+
+let cachedMigrationSql: string | null = null;
+
+async function loadMigrationSql(): Promise<string> {
+  if (cachedMigrationSql === null) {
+    cachedMigrationSql = await readFile(MIGRATION_SQL_URL, 'utf8');
+  }
+  return cachedMigrationSql;
+}
+
+export function sslConfigForDatabaseUrl(databaseUrl: string): false | { rejectUnauthorized: false } {
+  try {
+    const parsed = new URL(databaseUrl);
+    if (parsed.searchParams.get('sslmode') === 'disable') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]') {
+      return false;
+    }
+    return { rejectUnauthorized: false };
+  } catch {
+    return /localhost|127\.0\.0\.1/.test(databaseUrl) ? false : { rejectUnauthorized: false };
+  }
+}
+
+export async function getDatabaseSizeBytes(conn: SqlExecutor): Promise<number> {
+  const rows = await conn.query<{ bytes: number | string }>(
+    'SELECT pg_database_size(current_database())::DOUBLE PRECISION AS bytes',
+  );
+  return Number(rows[0]?.bytes ?? 0);
+}
+
+function executorForPgClient(client: PoolClient): SqlExecutor {
+  return {
+    async query<T extends Record<string, unknown> = Record<string, unknown>>(
+      sql: string,
+      params?: unknown[],
+    ): Promise<T[]> {
+      const result = params && params.length > 0 ? await client.query(sql, params) : await client.query(sql);
+      return result.rows as T[];
+    },
+    async exec(sql: string): Promise<void> {
+      await client.query(sql);
+    },
+  };
+}
+
+function executorForPglite(db: PGlite): SqlExecutor {
+  return {
+    async query<T extends Record<string, unknown> = Record<string, unknown>>(
+      sql: string,
+      params?: unknown[],
+    ): Promise<T[]> {
+      const result = await db.query<T>(sql, params);
+      return result.rows;
+    },
+    async exec(sql: string): Promise<void> {
+      await db.exec(sql);
+    },
+  };
+}
+
+interface PgliteRegistryEntry {
+  dbPromise: Promise<PGlite>;
+  exec: Promise<SqlExecutor>;
+  queue: Promise<void>;
+  refs: number;
+  schemaEnsured: boolean;
+}
+
+const pgliteRegistry = new Map<string, PgliteRegistryEntry>();
+const SCHEMA_MARKER = '.activist-radar-schema-v1';
+let templateDirPromise: Promise<string> | null = null;
+
+/** Initializes one blank PGlite cluster + schema per process so fresh local dirs skip initdb. */
+function getPgliteTemplateDir(): Promise<string> {
+  if (!templateDirPromise) {
+    templateDirPromise = (async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'ar-pglite-tpl-'));
+      process.once('exit', () => {
+        try {
+          rmSync(dir, { recursive: true, force: true });
+        } catch {
+          // Best-effort cleanup of temp template directory on exit.
+        }
+      });
+      const [{ PGlite: PGliteCtor }, sql] = await Promise.all([
+        import('@electric-sql/pglite'),
+        loadMigrationSql(),
+      ]);
+      const db = await PGliteCtor.create(dir);
+      try {
+        await db.exec(sql);
+      } finally {
+        await db.close();
+      }
+      await writeFile(join(dir, SCHEMA_MARKER), '1\n', 'utf8');
+      return dir;
+    })().catch((error: unknown) => {
+      templateDirPromise = null;
+      throw error;
+    });
+  }
+  return templateDirPromise;
+}
+
+function runExclusive<T>(entry: PgliteRegistryEntry, task: (conn: SqlExecutor) => Promise<T>): Promise<T> {
+  const next = entry.queue.then(async () => task(await entry.exec));
+  entry.queue = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  return next;
+}
+
+async function openPgliteRegistryEntry(releasesDir: string): Promise<{ key: string; entry: PgliteRegistryEntry }> {
+  const pgliteDir = join(releasesDir, PGLITE_DIR_NAME);
+  await mkdir(pgliteDir, { recursive: true });
+  const key = await realpath(pgliteDir);
+
+  let entry = pgliteRegistry.get(key);
+  if (!entry) {
+    const needsInit = !existsSync(join(key, 'PG_VERSION'));
+    const hasSchemaMarker = !needsInit && existsSync(join(key, SCHEMA_MARKER));
+    const dbPromise = (async () => {
+      if (needsInit) {
+        const templateDir = await getPgliteTemplateDir();
+        await cp(templateDir, key, { recursive: true });
+      }
+      const { PGlite: PGliteCtor } = await import('@electric-sql/pglite');
+      return PGliteCtor.create(key);
+    })();
+    entry = {
+      dbPromise,
+      exec: dbPromise.then(executorForPglite),
+      queue: Promise.resolve(),
+      refs: 0,
+      schemaEnsured: needsInit || hasSchemaMarker,
+    };
+    pgliteRegistry.set(key, entry);
+  }
+  entry.refs++;
+  try {
+    await entry.dbPromise;
+    if (!entry.schemaEnsured) {
+      const sql = await loadMigrationSql();
+      await runExclusive(entry, async (conn) => {
+        if (!entry!.schemaEnsured) {
+          await conn.exec(sql);
+          await writeFile(join(key, SCHEMA_MARKER), '1\n', 'utf8');
+          entry!.schemaEnsured = true;
+        }
+      });
+    }
+    return { key, entry };
+  } catch (error) {
+    entry.refs--;
+    if (entry.refs === 0) {
+      pgliteRegistry.delete(key);
+      const db = await entry.dbPromise.catch(() => null);
+      await db?.close().catch(() => undefined);
+    }
+    throw error;
+  }
+}
+
+export async function openDatabase(options: OpenDatabaseOptions): Promise<DatabaseHandle> {
+  const databaseUrl = options.databaseUrl?.trim();
+  if (databaseUrl) {
+    const pool = new Pool({
+      connectionString: databaseUrl,
+      max: options.maxConnections ?? 5,
+      ssl: sslConfigForDatabaseUrl(databaseUrl),
+    });
+    pool.on('error', (error) => {
+      console.error('[pg] idle pool client error', error);
+    });
+    let closed = false;
+    const withConnection = async <T>(run: (conn: SqlExecutor) => Promise<T>): Promise<T> => {
+      const client = await pool.connect();
+      try {
+        return await run(executorForPgClient(client));
+      } finally {
+        client.release();
+      }
+    };
+    return {
+      kind: 'pg',
+      withConnection,
+      async withReadTransaction<T>(run: (conn: SqlExecutor) => Promise<T>): Promise<T> {
+        return withConnection(async (conn) => {
+          await conn.exec('BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+          try {
+            const result = await run(conn);
+            await conn.exec('COMMIT');
+            return result;
+          } catch (error) {
+            await conn.exec('ROLLBACK').catch(() => undefined);
+            throw error;
+          }
+        });
+      },
+      async withWriteTransaction<T>(run: (conn: SqlExecutor) => Promise<T>): Promise<T> {
+        return withConnection(async (conn) => {
+          await conn.exec('BEGIN');
+          try {
+            const result = await run(conn);
+            await conn.exec('COMMIT');
+            return result;
+          } catch (error) {
+            await conn.exec('ROLLBACK').catch(() => undefined);
+            throw error;
+          }
+        });
+      },
+      async ensureSchema(): Promise<void> {
+        const sql = await loadMigrationSql();
+        await withConnection((conn) => conn.exec(sql));
+      },
+      async close(): Promise<void> {
+        if (closed) return;
+        closed = true;
+        await pool.end();
+      },
+    };
+  }
+
+  if (!options.releasesDir) {
+    throw new Error('openDatabase requires either databaseUrl or releasesDir');
+  }
+  const { key, entry } = await openPgliteRegistryEntry(options.releasesDir);
+  let closed = false;
+
+  return {
+    kind: 'pglite',
+    withConnection<T>(run: (conn: SqlExecutor) => Promise<T>): Promise<T> {
+      if (closed) return Promise.reject(new Error('Database handle is closed'));
+      return runExclusive(entry, run);
+    },
+    withReadTransaction<T>(run: (conn: SqlExecutor) => Promise<T>): Promise<T> {
+      if (closed) return Promise.reject(new Error('Database handle is closed'));
+      return runExclusive(entry, async (conn) => {
+        await conn.exec('BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+        try {
+          const result = await run(conn);
+          await conn.exec('COMMIT');
+          return result;
+        } catch (error) {
+          await conn.exec('ROLLBACK').catch(() => undefined);
+          throw error;
+        }
+      });
+    },
+    withWriteTransaction<T>(run: (conn: SqlExecutor) => Promise<T>): Promise<T> {
+      if (closed) return Promise.reject(new Error('Database handle is closed'));
+      return runExclusive(entry, async (conn) => {
+        await conn.exec('BEGIN');
+        try {
+          const result = await run(conn);
+          await conn.exec('COMMIT');
+          return result;
+        } catch (error) {
+          await conn.exec('ROLLBACK').catch(() => undefined);
+          throw error;
+        }
+      });
+    },
+    async ensureSchema(): Promise<void> {
+      if (closed) throw new Error('Database handle is closed');
+      const sql = await loadMigrationSql();
+      await runExclusive(entry, async (conn) => {
+        await conn.exec(sql);
+        entry.schemaEnsured = true;
+      });
+    },
+    async close(): Promise<void> {
+      if (closed) return;
+      closed = true;
+      entry.refs--;
+      if (entry.refs === 0) {
+        pgliteRegistry.delete(key);
+        await entry.queue.catch(() => undefined);
+        const db = await entry.dbPromise;
+        await db.close();
+      }
+    },
+  };
+}

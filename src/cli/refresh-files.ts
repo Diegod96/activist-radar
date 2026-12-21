@@ -2,8 +2,9 @@ import { link, lstat, mkdir, open, readFile, readdir, rename, rm } from 'node:fs
 import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { CURRENT_POINTER_FILE, isValidReleaseId, MANIFEST_FILE, releaseReservationFingerprint, releasesDirFor } from '../db/builder.ts';
+import { CURRENT_POINTER_FILE, isValidReleaseId, MANIFEST_FILE, readCurrentPointer, releaseReservationFingerprint, releasesDirFor } from '../db/builder.ts';
 import { acquireBuildLock, commitLiveInput } from '../db/lock.ts';
+import { writeRefreshStatus, type RefreshStatusRecord } from '../db/refresh-operations.ts';
 import { CurrentReleasePointerSchema, ReleaseManifestSchema } from '../shared/contracts.ts';
 import { canonicalJson, sha256File } from '../shared/hash.ts';
 
@@ -89,13 +90,19 @@ async function writeAtomic(path: string, data: string): Promise<void> {
   }
 }
 
-async function publicationState(releasesDir: string, releaseId: string): Promise<PromotionJournal['baseline']> {
-  const raw = await optional(readFile(join(releasesDir, CURRENT_POINTER_FILE), 'utf8'));
-  const pointer = raw === null ? null : CurrentReleasePointerSchema.parse(JSON.parse(raw));
+async function publicationState(
+  releasesDir: string,
+  releaseId: string,
+  databaseUrl?: string,
+): Promise<PromotionJournal['baseline']> {
+  const pointer = await readCurrentPointer(releasesDir, { databaseUrl });
+  if (!pointer && await optional(lstat(join(releasesDir, CURRENT_POINTER_FILE)))) {
+    throw new Error('Invalid release pointer');
+  }
   if (pointer && (!isValidReleaseId(pointer.releaseId) || (pointer.previousReleaseId != null && !isValidReleaseId(pointer.previousReleaseId)))) {
     throw new Error('Invalid release pointer');
   }
-  return { pointer, reservations: await releaseReservationFingerprint(releasesDir, releaseId) };
+  return { pointer, reservations: await releaseReservationFingerprint(releasesDir, releaseId, { databaseUrl }) };
 }
 
 async function writeJournal(stageDir: string, journal: PromotionJournal): Promise<void> {
@@ -115,12 +122,18 @@ async function readJournal(stageDir: string): Promise<PromotionJournal | null> {
 }
 
 /** Called under the publication lock, before any newly promoted paths become visible. */
-export async function promoteAttempt(stageDir: string, dataDir: string, releaseId: string, inputs: string[]): Promise<void> {
+export async function promoteAttempt(
+  stageDir: string,
+  dataDir: string,
+  releaseId: string,
+  inputs: string[],
+  databaseUrl?: string,
+): Promise<void> {
   const missing: string[] = [];
   for (const path of inputs) {
     if (await optional(lstat(join(dataDir, path))) === null) missing.push(path);
   }
-  const baseline = await publicationState(releasesDirFor(dataDir), releaseId);
+  const baseline = await publicationState(releasesDirFor(dataDir), releaseId, databaseUrl);
   const journal = PromotionSchema.parse({ version: 1, phase: 'promoting', releaseId, paths: missing, baseline });
   await writeJournal(stageDir, journal);
   await linkFiles(stageDir, dataDir, journal.paths);
@@ -139,10 +152,10 @@ export async function markPublicationIntent(stageDir: string, releaseId: string)
   await writeJournal(stageDir, { ...journal, phase: 'publication_intent' });
 }
 
-async function removablePaths(releasesDir: string, journal: PromotionJournal): Promise<string[]> {
+async function removablePaths(releasesDir: string, journal: PromotionJournal, databaseUrl?: string): Promise<string[]> {
   try {
     // Another publisher may have adopted our inputs and then been rolled back or pruned.
-    const state = await publicationState(releasesDir, journal.releaseId);
+    const state = await publicationState(releasesDir, journal.releaseId, databaseUrl);
     if (canonicalJson(state) !== canonicalJson(journal.baseline)) return [];
     if (await optional(lstat(join(releasesDir, journal.releaseId, MANIFEST_FILE)))) return [];
     const protectedPaths = new Set<string>();
@@ -161,13 +174,13 @@ async function removablePaths(releasesDir: string, journal: PromotionJournal): P
 }
 
 /** The caller holds the outer refresh lock. Only proven unpublished links are removed. */
-export async function cleanAttempt(stageDir: string, dataDir: string): Promise<void> {
+export async function cleanAttempt(stageDir: string, dataDir: string, databaseUrl?: string): Promise<void> {
   const journal = await readJournal(stageDir);
   if (journal?.phase === 'promoting' && journal.paths.length > 0) {
     const releasesDir = releasesDirFor(dataDir);
-    const lock = await acquireBuildLock(releasesDir);
+    const lock = await acquireBuildLock(releasesDir, { databaseUrl });
     try {
-      const paths = await removablePaths(releasesDir, journal);
+      const paths = await removablePaths(releasesDir, journal, databaseUrl);
       // An ingest rename must not replace a link between the inode check and unlink.
       if (paths.length) await commitLiveInput(releasesDir, async () => {
         for (const path of paths) {
@@ -197,7 +210,22 @@ export async function checkStatusPath(releasesDir: string): Promise<void> {
   }
 }
 
-export async function writeStatus(releasesDir: string, result: object): Promise<void> {
+export async function writeStatus(
+  releasesDir: string,
+  result: RefreshStatusRecord | object,
+  options?: { dataDir?: string; databaseUrl?: string },
+): Promise<void> {
   await writeAtomic(join(releasesDir, REFRESH_STATUS_FILE), `${JSON.stringify(result)}\n`);
   await syncDirectory(releasesDir).catch(() => undefined);
+  const candidate = result as Partial<RefreshStatusRecord>;
+  if (
+    (candidate.status === 'success' || candidate.status === 'failed') &&
+    typeof candidate.stage === 'string' &&
+    typeof candidate.completedAt === 'string'
+  ) {
+    await writeRefreshStatus(
+      { dataDir: options?.dataDir ?? dirname(releasesDir), databaseUrl: options?.databaseUrl },
+      candidate as RefreshStatusRecord,
+    );
+  }
 }

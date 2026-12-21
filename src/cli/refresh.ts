@@ -109,8 +109,8 @@ async function rejectLegacySample(dataDir: string, env: NodeJS.ProcessEnv, point
   }
 }
 
-async function readPointer(releasesDir: string): Promise<CurrentReleasePointer | null> {
-  const pointer = await readCurrentPointer(releasesDir);
+async function readPointer(releasesDir: string, databaseUrl?: string): Promise<CurrentReleasePointer | null> {
+  const pointer = await readCurrentPointer(releasesDir, { databaseUrl });
   if (pointer ? !isValidReleaseId(pointer.releaseId) : await optional(lstat(join(releasesDir, CURRENT_POINTER_FILE)))) {
     throw new RefreshFailure('The current release pointer is invalid.');
   }
@@ -171,6 +171,7 @@ async function importArchive(
 
 export async function runRefresh(args: string[], runtime: RefreshRuntime = {}): Promise<RefreshResult> {
   const env = runtime.env ?? process.env;
+  const databaseUrl = env.DIRECT_URL || env.DATABASE_URL || undefined;
   const now = runtime.now ?? (() => new Date());
   const values = (() => { try { return readArguments(args); } catch { return null; } })();
   if (!values) {
@@ -187,9 +188,9 @@ export async function runRefresh(args: string[], runtime: RefreshRuntime = {}): 
 
   let lock;
   try {
-    lock = await acquireBuildLock(refreshDir);
+    lock = await acquireBuildLock(refreshDir, { databaseUrl, lockName: 'activist_radar:refresh' });
   } catch (error) {
-    releaseId = (await readPointer(releasesDir).catch(() => null))?.releaseId ?? null;
+    releaseId = (await readPointer(releasesDir, databaseUrl).catch(() => null))?.releaseId ?? null;
     return error instanceof BuildLockHeldError
       ? result('skipped', 'The refresh lock is already held.')
       : result('failed', STAGE_ERRORS.lock);
@@ -198,9 +199,9 @@ export async function runRefresh(args: string[], runtime: RefreshRuntime = {}): 
   let outcome: RefreshResult;
   try {
     stage = 'build';
-    await cleanAttempt(stageDir, dataDir);
+    await cleanAttempt(stageDir, dataDir, databaseUrl);
     stage = 'config';
-    const pointer = await readPointer(releasesDir);
+    const pointer = await readPointer(releasesDir, databaseUrl);
     releaseId = pointer?.releaseId ?? null;
     stage = 'status';
     await checkStatusPath(releasesDir);
@@ -304,26 +305,27 @@ export async function runRefresh(args: string[], runtime: RefreshRuntime = {}): 
       const nextId = `refresh-${randomUUID()}`;
       const inputHashes = await selectRefreshInputs(stageDir, inputs, activeManifest, checkpoint);
       const sourceMode = activeManifest && activeManifest.sourceMode !== 'edgar_release' ? 'unknown' : 'edgar_release';
-      const options: BuildReleaseOptions = { dataDir, activeAiProfile, releaseId: nextId, inputHashes, sourceMode,
+      const options: BuildReleaseOptions = { dataDir, databaseUrl, activeAiProfile, releaseId: nextId, inputHashes, sourceMode,
         onLockAcquired: async () => {
-          if ((await readPointer(releasesDir))?.releaseId !== pointer?.releaseId) {
+          if ((await readPointer(releasesDir, databaseUrl))?.releaseId !== pointer?.releaseId) {
             throw new RefreshFailure('The current release changed during refresh. Retry the attempt.');
           }
-          await promoteAttempt(stageDir, dataDir, nextId, inputs);
+          await promoteAttempt(stageDir, dataDir, nextId, inputs, databaseUrl);
         },
         onBeforeCommit: async () => {
+          await mkdir(join(releasesDir, nextId), { recursive: true });
           await writeCheckpoint(join(releasesDir, nextId), checkpoint);
           await markPublicationIntent(stageDir, nextId);
         },
       };
       releaseId = (await buildRelease(options)).releaseId;
     }
-    await cleanAttempt(stageDir, dataDir).catch(() => undefined);
+    await cleanAttempt(stageDir, dataDir, databaseUrl).catch(() => undefined);
     stage = 'complete';
     outcome = result('success', null);
   } catch (error) {
-    await cleanAttempt(stageDir, dataDir).catch(() => undefined);
-    await readPointer(releasesDir).then((current) => {
+    await cleanAttempt(stageDir, dataDir, databaseUrl).catch(() => undefined);
+    await readPointer(releasesDir, databaseUrl).then((current) => {
       releaseId = current?.releaseId ?? null;
     }).catch(() => undefined);
     let summary = STAGE_ERRORS[stage];
@@ -333,7 +335,7 @@ export async function runRefresh(args: string[], runtime: RefreshRuntime = {}): 
   }
 
   try {
-    await writeStatus(releasesDir, outcome);
+    await writeStatus(releasesDir, outcome, { dataDir, databaseUrl });
   } catch {
     stage = 'status';
     outcome = result('failed', STAGE_ERRORS.status);

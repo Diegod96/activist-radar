@@ -35,7 +35,7 @@ import {
   type DemoSnapshotPayload,
 } from '../../shared/demo-contract.ts';
 
-/** DuckDB `contains(lower(x), q)` with `coalesce(x, '')`. */
+/** Case-insensitive substring match with `coalesce(x, '')`. */
 const has = (value: string | null, q: string) => (value ?? '').toLowerCase().includes(q);
 const own = <T>(record: Record<string, T>, key: string): T | undefined =>
   Object.hasOwn(record, key) ? record[key] : undefined;

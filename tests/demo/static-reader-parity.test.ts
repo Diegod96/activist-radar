@@ -1,6 +1,6 @@
 /**
  * Static demo parity: the GitHub Pages `StaticSnapshotReader` must answer every API route exactly
- * like the DuckDB `SnapshotManager` it was exported from. Offline: committed fixtures plus the
+ * like the Postgres/PGlite `SnapshotManager` it was exported from. Offline: committed fixtures plus the
  * demo-only KVUE Form 4 enrichment and citations_valid sidecars, built in a temp directory.
  */
 import { mkdtemp, readFile, rm } from 'node:fs/promises';

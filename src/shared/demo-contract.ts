@@ -1,6 +1,6 @@
 /**
  * Static demo snapshot (`demo-snapshot.json`): every API response a GitHub Pages build needs,
- * precomputed from one real DuckDB release by `src/cli/export-demo.ts`. Browser-safe: no Node imports.
+ * precomputed from one real Postgres/PGlite release by `src/cli/export-demo.ts`. Browser-safe: no Node imports.
  */
 import { z } from 'zod';
 import {
@@ -49,7 +49,7 @@ export const DemoSnapshotPayloadSchema = z.object({
   managerHoldings: z.record(z.string(), ManagerHoldingsDetailSchema),
   /** Keyed by `tickerPivotKey(issuerCik, quarter)`; `quarter` undefined is the default-quarter view. */
   tickerPivots: z.record(z.string(), TickerPivotDataSchema),
-  /** Newest first, as DuckDB returns them. */
+  /** Newest first, as returned by the snapshot reader. */
   availableQuarters: z.array(z.string()),
 }).refine((payload) => payload.releaseId === payload.manifest.releaseId && payload.builtAt === payload.manifest.builtAt, {
   message: 'Demo release identity must match its manifest',

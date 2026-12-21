@@ -81,8 +81,8 @@ export function createApp(snapshotReader: SnapshotReaderInterface) {
       console.error('[api] unhandled error', err);
       return c.json({ error: 'internal_error', message: 'Unexpected server error.' }, 500);
     })
-    .get('/api/health', (c) => {
-      const info = snapshotReader.getCurrentInfo();
+    .get('/api/health', async (c) => {
+      const info = await snapshotReader.getCurrentInfo();
       const metadata = info && snapshotMetadata(info.manifest);
       const body: HealthResponse = {
         ok: true,
@@ -93,14 +93,14 @@ export function createApp(snapshotReader: SnapshotReaderInterface) {
       };
       return c.json(body, 200);
     })
-    .get('/api/releases/current', (c) => {
-      const info = snapshotReader.getCurrentInfo();
+    .get('/api/releases/current', async (c) => {
+      const info = await snapshotReader.getCurrentInfo();
       if (!info) return c.json(noRelease(), 503);
       const body: CurrentReleaseResponse = { ...info, ...snapshotMetadata(info.manifest) };
       return c.json(body, 200);
     })
-    .get('/api/releases/by-id/:releaseId', (c) => {
-      const info = snapshotReader.getReleaseInfo(c.req.param('releaseId'));
+    .get('/api/releases/by-id/:releaseId', async (c) => {
+      const info = await snapshotReader.getReleaseInfo(c.req.param('releaseId'));
       if (!info) return c.json({ error: 'release_not_found', message: 'This snapshot is no longer available.' }, 404);
       const body: CurrentReleaseResponse = { ...info, ...snapshotMetadata(info.manifest) };
       return c.json(body, 200);

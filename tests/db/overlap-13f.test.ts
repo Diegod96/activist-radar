@@ -1,10 +1,9 @@
 /**
  * Phase 4 Form 13F overlap end to end: raw 13F bundle (+ 13D campaigns and Form 4 filings) →
- * run13fPipeline → immutable radar.duckdb (`sql/30_13f/`) → SnapshotManager overlap, edge detail,
+ * run13fPipeline → Postgres/PGlite (`activist_radar.*`) → SnapshotManager overlap, edge detail,
  * manager holdings and three-pillar ticker pivot, plus `--from-manifest` replay. Offline: every
  * fixture is committed, no SEC or LLM calls.
  */
-import { DuckDBInstance } from '@duckdb/node-api';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -14,7 +13,6 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   MANIFEST_FILE,
   ManifestVerificationError,
-  RELEASE_DB_FILE,
   SCHEMA_VERSION,
   buildRelease,
   isCompanyTickersInput,
@@ -22,6 +20,7 @@ import {
   mergeForm13fBundles,
   releasesDirFor,
 } from '../../src/db/builder.ts';
+import { openDatabase } from '../../src/db/pg-client.ts';
 import { SAMPLE_INPUTS_DIR } from '../../src/db/snapshot-provenance.ts';
 import { SnapshotManager } from '../../src/db/snapshot-manager.ts';
 import { run13fPipeline } from '../../src/ingest/13f/index.ts';
@@ -121,48 +120,52 @@ describe('Phase 4 13F overlap release', () => {
     }
   });
 
-  it('persists 13F tables with no raw CUSIP column and no BIGINT/DECIMAL types', async () => {
+  it('persists 13F tables with no raw CUSIP column and no BIGINT/NUMERIC/DECIMAL types', async () => {
     const { dataDir, manifest } = await buildAndStart();
     expect(SCHEMA_VERSION).toBe('phase4.0');
     expect(manifest.schemaVersion).toBe('phase4.0');
     expect(manifest.inputs.map((i) => i.path)).toEqual(INPUTS.map(([rel]) => rel).sort());
-    const dbPath = join(releasesDirFor(dataDir), 'rel-1', RELEASE_DB_FILE);
-    expect(existsSync(`${dbPath}.wal`)).toBe(false);
 
-    const instance = await DuckDBInstance.create(dbPath, { access_mode: 'READ_ONLY' });
+    const db = await openDatabase({ releasesDir: releasesDirFor(dataDir) });
     try {
-      const conn = await instance.connect();
-      try {
-        const columns = (
-          await conn.runAndReadAll(
-            `SELECT table_name, column_name, data_type FROM duckdb_columns() WHERE table_name LIKE 'form13f_%'`,
-          )
-        ).getRowObjectsJson();
+      await db.withReadTransaction(async (conn) => {
+        const columns = await conn.query<{ table_name: string; column_name: string; data_type: string }>(
+          `SELECT table_name, column_name, data_type
+           FROM information_schema.columns
+           WHERE table_schema = 'activist_radar' AND table_name LIKE 'form13f_%'`,
+        );
         expect(new Set(columns.map((c) => c.table_name))).toEqual(
           new Set(['form13f_managers', 'form13f_filings', 'form13f_positions', 'form13f_overlap_edges']),
         );
-        const allColumns = (await conn.runAndReadAll('SELECT column_name FROM duckdb_columns()')).getRowObjectsJson();
-        expect(allColumns.filter((c) => String(c.column_name).toLowerCase().includes('cusip'))).toEqual([]);
-        expect(columns.filter((c) => /BIGINT|DECIMAL|HUGEINT/.test(String(c.data_type)))).toEqual([]);
-        const counts = (
-          await conn.runAndReadAll(`
-            SELECT
-              (SELECT CAST(COUNT(*) AS INTEGER) FROM form13f_managers) AS managers,
-              (SELECT CAST(COUNT(*) AS INTEGER) FROM form13f_filings) AS filings,
-              (SELECT CAST(COUNT(*) FILTER (WHERE NOT common_stock_only) AS INTEGER) FROM form13f_overlap_edges) AS edges_all,
-              (SELECT CAST(COUNT(*) FILTER (WHERE common_stock_only) AS INTEGER) FROM form13f_overlap_edges) AS edges_common`)
-        ).getRowObjectsJson()[0]!;
+        const allColumns = await conn.query<{ column_name: string }>(
+          `SELECT column_name
+           FROM information_schema.columns
+           WHERE table_schema = 'activist_radar'`,
+        );
+        expect(allColumns.filter((c) => c.column_name.toLowerCase().includes('cusip'))).toEqual([]);
+        expect(columns.filter((c) => /bigint|numeric|decimal/i.test(c.data_type))).toEqual([]);
+        const [counts] = await conn.query<{
+          managers: number;
+          filings: number;
+          edges_all: number;
+          edges_common: number;
+        }>(
+          `SELECT
+             (SELECT COUNT(*)::INTEGER FROM activist_radar.form13f_managers WHERE release_id = $1) AS managers,
+             (SELECT COUNT(*)::INTEGER FROM activist_radar.form13f_filings WHERE release_id = $1) AS filings,
+             (SELECT (COUNT(*) FILTER (WHERE NOT common_stock_only))::INTEGER FROM activist_radar.form13f_overlap_edges WHERE release_id = $1) AS edges_all,
+             (SELECT (COUNT(*) FILTER (WHERE common_stock_only))::INTEGER FROM activist_radar.form13f_overlap_edges WHERE release_id = $1) AS edges_common`,
+          ['rel-1'],
+        );
         expect(counts).toEqual({
           managers: EXPECTED.managers.length,
           filings: 6,
           edges_all: EXPECTED.edgesAll.length,
           edges_common: EXPECTED.edgesCommonStock.length,
         });
-      } finally {
-        conn.closeSync();
-      }
+      });
     } finally {
-      instance.closeSync();
+      await db.close();
     }
   });
 

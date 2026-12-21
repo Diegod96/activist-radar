@@ -1,7 +1,7 @@
 /**
  * `tsx src/cli/export-demo.ts [--out <path>] [--data-dir <path>]`
  *
- * Exports every API response of one real DuckDB release as a static `DemoSnapshotPayload` for
+ * Exports every API response of one real Postgres/PGlite release as a static `DemoSnapshotPayload` for
  * the GitHub Pages demo. With `--data-dir` it reads that directory's current release and its
  * recorded source. Otherwise it builds an enriched sample from the committed fixtures in a
  * temporary directory.
@@ -20,7 +20,7 @@ import {
   cacheKeyOptionsForProfile,
   parsePinnedAiProfile,
 } from '../ai/config.ts';
-import { bootstrapSampleRelease, campaignSidecarPath, releasesDirFor } from '../db/builder.ts';
+import { bootstrapSampleRelease, campaignSidecarPath, releasesDirFor, type DbLocationOptions } from '../db/builder.ts';
 import { SnapshotManager } from '../db/snapshot-manager.ts';
 import { SAMPLE_EXTRACTION_TIMESTAMP } from '../ai/sample-provenance.ts';
 import { deriveParserConfigDigest, reconstructCampaignAndCacheKey, type ReconstructCampaignInput } from '../ingest/13d/state-machine.ts';
@@ -50,23 +50,33 @@ export interface ExportDemoOptions {
   out?: string;
   /** Read this already-built data directory instead of building the sample release. */
   dataDir?: string;
+  /** Optional Postgres connection string; defaults to local PGlite when omitted. */
+  databaseUrl?: string;
 }
 
 export async function exportDemoSnapshot(options: ExportDemoOptions = {}): Promise<DemoSnapshotPayload> {
   const out = options.out ?? DEFAULT_DEMO_OUT;
-  if (options.dataDir) return exportReleaseSnapshot(options.dataDir, out);
+  if (options.dataDir) return exportReleaseSnapshot(options.dataDir, out, { databaseUrl: options.databaseUrl });
   const dataDir = await mkdtemp(join(tmpdir(), 'ar-demo-'));
   try {
-    await buildSampleDemoRelease(dataDir);
-    return await exportReleaseSnapshot(dataDir, out);
+    await buildSampleDemoRelease(dataDir, undefined, { databaseUrl: options.databaseUrl });
+    return await exportReleaseSnapshot(dataDir, out, { databaseUrl: options.databaseUrl });
   } finally {
     await rm(dataDir, { recursive: true, force: true });
   }
 }
 
 /** Reads the current release of `dataDir`, validates the payload and writes it atomically to `out`. */
-export async function exportReleaseSnapshot(dataDir: string, out: string): Promise<DemoSnapshotPayload> {
-  const manager = new SnapshotManager({ releasesDir: releasesDirFor(dataDir), pollIntervalMs: 60_000 });
+export async function exportReleaseSnapshot(
+  dataDir: string,
+  out: string,
+  options?: DbLocationOptions,
+): Promise<DemoSnapshotPayload> {
+  const manager = new SnapshotManager({
+    releasesDir: releasesDirFor(dataDir),
+    databaseUrl: options?.databaseUrl,
+    pollIntervalMs: 60_000,
+  });
   try {
     await manager.start();
     const payload = DemoSnapshotPayloadSchema.parse(await collectDemoPayload(manager));
@@ -84,7 +94,7 @@ export async function exportReleaseSnapshot(dataDir: string, out: string): Promi
 
 /** Queries every endpoint variant of the manager's current release. */
 export async function collectDemoPayload(manager: SnapshotManager): Promise<DemoSnapshotPayload> {
-  const info = manager.getCurrentInfo();
+  const info = await manager.getCurrentInfo();
   if (!info) throw new Error('No release has been published in this data directory. Run `pnpm build` first.');
   const releaseId = info.releaseId;
   const pinned = { releaseId };
@@ -328,8 +338,12 @@ const SAMPLE_CATALYSTS: Record<string, ThesisCatalyst[]> = {
 };
 
 /** Publishes a sample to an empty target with independently stored fixture inputs. */
-export function buildSampleDemoRelease(dataDir: string, aiProfile: string = DEFAULT_AI_PROFILE): Promise<boolean> {
-  return bootstrapSampleRelease(dataDir, aiProfile, (inputDir) => writeSampleInputs(inputDir, aiProfile));
+export function buildSampleDemoRelease(
+  dataDir: string,
+  aiProfile: string = DEFAULT_AI_PROFILE,
+  options?: DbLocationOptions,
+): Promise<boolean> {
+  return bootstrapSampleRelease(dataDir, aiProfile, (inputDir) => writeSampleInputs(inputDir, aiProfile), options);
 }
 
 async function writeSampleInputs(dataDir: string, aiProfile: string): Promise<void> {
