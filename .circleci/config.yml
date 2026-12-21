@@ -1,0 +1,37 @@
+version: 2.1
+
+jobs:
+  verify:
+    docker:
+      - image: cimg/node:22.14
+    resource_class: medium
+    steps:
+      - checkout
+      - run:
+          name: Enable pnpm via Corepack
+          command: corepack enable && corepack prepare pnpm@10.33.0 --activate
+      - restore_cache:
+          keys:
+            - pnpm-store-v1-{{ checksum "pnpm-lock.yaml" }}
+            - pnpm-store-v1-
+      - run:
+          name: Install dependencies
+          command: pnpm install --frozen-lockfile --store-dir .pnpm-store
+      - save_cache:
+          key: pnpm-store-v1-{{ checksum "pnpm-lock.yaml" }}
+          paths:
+            - .pnpm-store
+      - run:
+          name: Typecheck
+          command: pnpm typecheck
+      - run:
+          name: Test (offline)
+          command: pnpm test
+      - run:
+          name: Build web and demo bundles
+          command: pnpm build:web && pnpm build:demo
+
+workflows:
+  verify:
+    jobs:
+      - verify
