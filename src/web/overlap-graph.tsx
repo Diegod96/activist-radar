@@ -93,9 +93,22 @@ const WITHHELD = '#914800';
 const FONT = 'ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
 const FIT_PADDING = 44;
 
-/** Display-only node diameter: grows with the stored position count N, so larger books read larger. */
-function nodeSize(positionCountN: number | null): number {
-  return positionCountN === null ? 22 : 18 + Math.min(14, 3 * Math.sqrt(positionCountN));
+const NODE_MIN = 18;
+const NODE_MAX = 38;
+
+/**
+ * Display-only node diameter. Scales the stored position count N linearly across the
+ * smallest and largest N on screen, so the biggest book reads clearly bigger at any scale.
+ */
+function nodeSizer(counts: ReadonlyArray<number | null>): (positionCountN: number | null) => number {
+  const known = counts.filter((n): n is number => n !== null);
+  const min = known.length ? Math.min(...known) : 0;
+  const max = known.length ? Math.max(...known) : 0;
+  return (n) => {
+    if (n === null) return NODE_MIN + 4;
+    if (max === min) return (NODE_MIN + NODE_MAX) / 2;
+    return NODE_MIN + ((n - min) / (max - min)) * (NODE_MAX - NODE_MIN);
+  };
 }
 
 const STYLE: StylesheetJson = [
@@ -193,7 +206,7 @@ export default function OverlapGraph({
   const handlers = useRef({ onSelectEdge, onSelectManager });
   handlers.current = { onSelectEdge, onSelectManager };
 
-  const elementsKey = `${nodes.map((node) => node.id).join(',')}|${links.map((link) => `${link.id}=${link.weight}`).join(',')}`;
+  const elementsKey = `${nodes.map((node) => `${node.id}:${node.positionCountN ?? '-'}:${node.verified ? 1 : 0}`).join(',')}|${links.map((link) => `${link.id}=${link.weight}`).join(',')}`;
 
   useEffect(() => {
     const container = containerRef.current;
@@ -201,6 +214,7 @@ export default function OverlapGraph({
       setCanvasReady(false);
       return;
     }
+    const nodeSize = nodeSizer(nodes.map((node) => node.positionCountN));
     const elements: ElementDefinition[] = [
       ...nodes.map((node) => ({
         group: 'nodes' as const,
