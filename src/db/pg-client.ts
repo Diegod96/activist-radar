@@ -5,7 +5,9 @@
  * No ORM and no `SET search_path`: every query explicitly qualifies `activist_radar.<table>`,
  * and `pg` uses unnamed statements so connections work cleanly over Supavisor :6543.
  */
-import { mkdir, readFile, realpath } from 'node:fs/promises';
+import { existsSync, rmSync } from 'node:fs';
+import { cp, mkdir, mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Pool, type PoolClient } from 'pg';
 import type { PGlite } from '@electric-sql/pglite';
@@ -109,6 +111,40 @@ interface PgliteRegistryEntry {
 }
 
 const pgliteRegistry = new Map<string, PgliteRegistryEntry>();
+const SCHEMA_MARKER = '.activist-radar-schema-v1';
+let templateDirPromise: Promise<string> | null = null;
+
+/** Initializes one blank PGlite cluster + schema per process so fresh local dirs skip initdb. */
+function getPgliteTemplateDir(): Promise<string> {
+  if (!templateDirPromise) {
+    templateDirPromise = (async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'ar-pglite-tpl-'));
+      process.once('exit', () => {
+        try {
+          rmSync(dir, { recursive: true, force: true });
+        } catch {
+          // Best-effort cleanup of temp template directory on exit.
+        }
+      });
+      const [{ PGlite: PGliteCtor }, sql] = await Promise.all([
+        import('@electric-sql/pglite'),
+        loadMigrationSql(),
+      ]);
+      const db = await PGliteCtor.create(dir);
+      try {
+        await db.exec(sql);
+      } finally {
+        await db.close();
+      }
+      await writeFile(join(dir, SCHEMA_MARKER), '1\n', 'utf8');
+      return dir;
+    })().catch((error: unknown) => {
+      templateDirPromise = null;
+      throw error;
+    });
+  }
+  return templateDirPromise;
+}
 
 function runExclusive<T>(entry: PgliteRegistryEntry, task: (conn: SqlExecutor) => Promise<T>): Promise<T> {
   const next = entry.queue.then(async () => task(await entry.exec));
@@ -126,7 +162,13 @@ async function openPgliteRegistryEntry(releasesDir: string): Promise<{ key: stri
 
   let entry = pgliteRegistry.get(key);
   if (!entry) {
+    const needsInit = !existsSync(join(key, 'PG_VERSION'));
+    const hasSchemaMarker = !needsInit && existsSync(join(key, SCHEMA_MARKER));
     const dbPromise = (async () => {
+      if (needsInit) {
+        const templateDir = await getPgliteTemplateDir();
+        await cp(templateDir, key, { recursive: true });
+      }
       const { PGlite: PGliteCtor } = await import('@electric-sql/pglite');
       return PGliteCtor.create(key);
     })();
@@ -135,7 +177,7 @@ async function openPgliteRegistryEntry(releasesDir: string): Promise<{ key: stri
       exec: dbPromise.then(executorForPglite),
       queue: Promise.resolve(),
       refs: 0,
-      schemaEnsured: false,
+      schemaEnsured: needsInit || hasSchemaMarker,
     };
     pgliteRegistry.set(key, entry);
   }
@@ -147,6 +189,7 @@ async function openPgliteRegistryEntry(releasesDir: string): Promise<{ key: stri
       await runExclusive(entry, async (conn) => {
         if (!entry!.schemaEnsured) {
           await conn.exec(sql);
+          await writeFile(join(key, SCHEMA_MARKER), '1\n', 'utf8');
           entry!.schemaEnsured = true;
         }
       });
