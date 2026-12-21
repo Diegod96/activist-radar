@@ -3,6 +3,12 @@
   "version": 2,
   "buildCommand": "pnpm build:web",
   "outputDirectory": "dist/web",
+  "crons": [
+    {
+      "path": "/api/health",
+      "schedule": "0 13 * * *"
+    }
+  ],
   "rewrites": [
     { "source": "/api/(.*)", "destination": "/api/index" },
     { "source": "/api", "destination": "/api/index" },
