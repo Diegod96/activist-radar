@@ -83,13 +83,20 @@ export function buildOverlapElements(
   return { nodes, links };
 }
 
-// Concrete colors mirror the editorial tokens in styles.css (canvas styles cannot read CSS variables).
-const INK = '#11283c';
-const INK_3 = '#536679';
+// Concrete colors mirror the tokens in styles.css (canvas styles cannot read CSS variables).
+const INK = '#18181b';
+const INK_3 = '#5f5f68';
 const ACCENT = '#08685e';
-const HAIRLINE = '#b9c7d3';
+const ACCENT_LIGHT = '#bcdcd6';
 const PAPER = '#ffffff';
-const VERIFIED = '#116546';
+const WITHHELD = '#914800';
+const FONT = 'ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+const FIT_PADDING = 44;
+
+/** Display-only node diameter: grows with the stored position count N, so larger books read larger. */
+function nodeSize(positionCountN: number | null): number {
+  return positionCountN === null ? 22 : 18 + Math.min(14, 3 * Math.sqrt(positionCountN));
+}
 
 const STYLE: StylesheetJson = [
   {
@@ -97,35 +104,66 @@ const STYLE: StylesheetJson = [
     style: {
       'background-color': PAPER,
       'border-width': 2,
-      'border-color': VERIFIED,
+      'border-color': ACCENT,
       label: 'data(label)',
       color: INK,
-      'font-size': 11,
+      'font-family': FONT,
+      'font-size': 11.5,
       'font-weight': 600,
       'text-valign': 'bottom',
-      'text-margin-y': 6,
-      width: 22,
-      height: 22,
+      'text-margin-y': 7,
+      'text-background-color': PAPER,
+      'text-background-opacity': 0.85,
+      'text-background-padding': '2px',
+      'text-background-shape': 'roundrectangle',
+      width: 'data(size)',
+      height: 'data(size)',
+      'transition-property': 'opacity, background-color, border-color',
+      'transition-duration': 160,
     },
   },
+  { selector: 'node[?withheld]', style: { 'border-color': WITHHELD, 'border-style': 'dashed' } },
   {
     selector: 'edge',
     style: {
-      // Width grows monotonically with the stored overlap % (0–100).
-      width: 'mapData(weight, 0, 100, 1.5, 12)',
-      'line-color': HAIRLINE,
+      // Width and color both grow monotonically with the stored overlap % (0–100).
+      width: 'mapData(weight, 0, 100, 2, 11)',
+      'line-color': `mapData(weight, 0, 100, ${ACCENT_LIGHT}, ${ACCENT})`,
+      'line-cap': 'round',
       'curve-style': 'bezier',
       label: 'data(label)',
-      'font-size': 10,
+      'font-family': FONT,
+      'font-size': 10.5,
+      'font-weight': 600,
       color: INK_3,
       'text-background-color': PAPER,
       'text-background-opacity': 1,
-      'text-background-padding': '2px',
+      'text-background-padding': '3px',
+      'text-background-shape': 'roundrectangle',
+      'text-border-width': 0.5,
+      'text-border-color': '#dcdcdf',
+      'text-border-opacity': 1,
+      'transition-property': 'opacity, line-color',
+      'transition-duration': 160,
     },
   },
-  { selector: 'edge.is-selected', style: { 'line-color': ACCENT, color: ACCENT, 'z-index': 10 } },
-  { selector: 'node.is-selected', style: { 'background-color': ACCENT, 'border-color': ACCENT } },
-  { selector: 'edge.is-related', style: { 'line-color': '#8aa4c4' } },
+  {
+    selector: 'edge.is-selected',
+    style: {
+      'line-color': ACCENT,
+      color: ACCENT,
+      'z-index': 10,
+      'underlay-color': ACCENT,
+      'underlay-opacity': 0.14,
+      'underlay-padding': 6,
+    },
+  },
+  {
+    selector: 'node.is-selected',
+    style: { 'background-color': ACCENT, 'border-color': ACCENT, 'underlay-color': ACCENT, 'underlay-opacity': 0.14, 'underlay-padding': 6 },
+  },
+  { selector: 'edge.is-related', style: { color: ACCENT } },
+  { selector: '.is-dimmed', style: { opacity: 0.28 } },
 ];
 
 /** jsdom and some headless browsers have no 2D canvas; skip the renderer there and keep the accessible list. */
@@ -164,7 +202,10 @@ export default function OverlapGraph({
       return;
     }
     const elements: ElementDefinition[] = [
-      ...nodes.map((node) => ({ group: 'nodes' as const, data: { ...node } })),
+      ...nodes.map((node) => ({
+        group: 'nodes' as const,
+        data: { ...node, size: nodeSize(node.positionCountN), withheld: !node.verified },
+      })),
       ...links.map((link) => ({ group: 'edges' as const, data: { ...link } })),
     ];
     let cy: Core;
@@ -173,7 +214,7 @@ export default function OverlapGraph({
         container,
         elements,
         style: STYLE,
-        layout: { name: 'circle', animate: false, fit: true, padding: 36, sort: (a, b) => (a.id() < b.id() ? -1 : 1) },
+        layout: { name: 'circle', animate: false, fit: true, padding: FIT_PADDING, sort: (a, b) => (a.id() < b.id() ? -1 : 1) },
         userZoomingEnabled: false,
         boxSelectionEnabled: false,
         autoungrabify: true,
@@ -184,9 +225,18 @@ export default function OverlapGraph({
     }
     cy.on('tap', 'edge', (event) => handlers.current.onSelectEdge(event.target.id()));
     cy.on('tap', 'node', (event) => handlers.current.onSelectManager(event.target.id()));
+    cy.on('mouseover', 'node, edge', () => { container.style.cursor = 'pointer'; });
+    cy.on('mouseout', 'node, edge', () => { container.style.cursor = ''; });
+    // The panel can change width after mount (grid reflow, scrollbars). Refit so nothing is clipped.
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => {
+      cy.resize();
+      cy.fit(undefined, FIT_PADDING);
+    });
+    observer?.observe(container);
     cyRef.current = cy;
     setCanvasReady(true);
     return () => {
+      observer?.disconnect();
       cyRef.current = null;
       cy.destroy();
     };
@@ -197,13 +247,19 @@ export default function OverlapGraph({
   useEffect(() => {
     const cy = cyRef.current;
     if (!cy) return;
-    cy.elements().removeClass('is-selected is-related');
-    if (selectedEdgeId) cy.getElementById(selectedEdgeId).addClass('is-selected');
+    cy.elements().removeClass('is-selected is-related is-dimmed');
+    let focus = cy.collection();
+    if (selectedEdgeId) {
+      const edge = cy.getElementById(selectedEdgeId).addClass('is-selected');
+      focus = focus.union(edge).union(edge.connectedNodes());
+    }
     if (selectedManagerCik) {
       const node = cy.getElementById(selectedManagerCik);
       node.addClass('is-selected');
-      node.connectedEdges().addClass('is-related');
+      const related = node.connectedEdges().addClass('is-related');
+      focus = focus.union(node).union(related).union(related.connectedNodes());
     }
+    if (focus.nonempty()) cy.elements().difference(focus).addClass('is-dimmed');
   }, [selectedEdgeId, selectedManagerCik, canvasReady, elementsKey]);
 
   return (
@@ -215,12 +271,24 @@ export default function OverlapGraph({
       data-edge-ids={links.map((link) => link.id).join(',')}
       data-renderer={canvasReady ? 'canvas' : 'list'}
     >
-      <div
-        ref={containerRef}
-        className={`overlap-graph__canvas${canvasReady === false ? ' overlap-graph__canvas--hidden' : ''}`}
-        role="img"
-        aria-label={`Overlap graph: ${links.length} manager ${links.length === 1 ? 'pair' : 'pairs'} across ${nodes.length} managers. Use the lists alongside to select a pair or manager.`}
-      />
+      <div className="overlap-graph__stage">
+        <div
+          ref={containerRef}
+          className={`overlap-graph__canvas${canvasReady === false ? ' overlap-graph__canvas--hidden' : ''}`}
+          role="img"
+          aria-label={`Overlap graph: ${links.length} manager ${links.length === 1 ? 'pair' : 'pairs'} across ${nodes.length} managers. Use the lists alongside to select a pair or manager.`}
+        />
+        {canvasReady && (
+          <p className="overlap-graph__key subtle" aria-hidden="true">
+            <span className="overlap-graph__key-item">
+              <span className="overlap-graph__key-line" /> Thicker, darker line: higher overlap
+            </span>
+            <span className="overlap-graph__key-item">
+              <span className="overlap-graph__key-node" /> Larger circle: more positions (N)
+            </span>
+          </p>
+        )}
+      </div>
       {canvasReady === false && (
         <p className="overlap-graph__fallback subtle" data-testid="overlap-graph-fallback">
           The drawing is unavailable in this browser. Every pair and manager is listed here instead.
