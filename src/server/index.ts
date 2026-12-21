@@ -6,11 +6,25 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
+import { fileURLToPath } from 'node:url';
 import { Hono } from 'hono';
+import { buildSampleDemoRelease } from '../cli/export-demo.ts';
 import { SnapshotManager } from '../db/snapshot-manager.ts';
 import { createApp } from './app.ts';
 
 const SHUTDOWN_GRACE_MS = 5_000;
+
+/**
+ * Opt-in (ACTIVIST_BOOTSTRAP_SAMPLE=true): seeds the sample fixture release before
+ * any release or live input files exist.
+ */
+export async function maybeBootstrapSampleRelease(dataDir: string, env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
+  if (env.ACTIVIST_BOOTSTRAP_SAMPLE !== 'true') return false;
+  const databaseUrl = env.DIRECT_URL || env.DATABASE_URL || undefined;
+  if (!(await buildSampleDemoRelease(dataDir, undefined, { databaseUrl }))) return false;
+  console.log(`[server] no release found; bootstrapped sample release in ${path.resolve(dataDir)}`);
+  return true;
+}
 
 async function main(): Promise<void> {
   const host = process.env.HOST || '127.0.0.1';
@@ -19,7 +33,11 @@ async function main(): Promise<void> {
   const dataDir = process.env.ACTIVIST_DATA_DIR || 'data';
   const releasesDir = path.resolve(dataDir, 'releases');
 
-  const snapshotManager = new SnapshotManager({ releasesDir });
+  const snapshotManager = new SnapshotManager({
+    releasesDir,
+    databaseUrl: process.env.DATABASE_URL || undefined,
+  });
+  await maybeBootstrapSampleRelease(dataDir);
   await snapshotManager.start();
 
   const root = new Hono();
@@ -60,7 +78,9 @@ async function main(): Promise<void> {
   process.once('SIGTERM', (signal) => void shutdown(signal));
 }
 
-main().catch((err: unknown) => {
-  console.error('[server] failed to start', err);
-  process.exit(1);
-});
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((err: unknown) => {
+    console.error('[server] failed to start', err);
+    process.exit(1);
+  });
+}

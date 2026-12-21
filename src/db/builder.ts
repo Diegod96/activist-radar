@@ -1,18 +1,17 @@
 /**
  * `pnpm build`: deterministic, offline release builder.
  *
- * Under the OS-held build lock it freezes the input inventory (or verifies a prior
- * manifest's inventory byte-for-byte), writes an immutable `releases/<releaseId>/radar.duckdb`
- * plus `manifest.json`, atomically swaps `releases/current.json`, then prunes to the current
- * release + 1 prior. Nothing before the swap touches `current.json` or older releases.
- * No LLM calls happen here: extraction sidecars are read as data.
+ * Under the build lock (Postgres advisory lock or local OS lockfile) it freezes the input
+ * inventory (or verifies a prior manifest's inventory byte-for-byte), writes a new release
+ * into `activist_radar.*` inside one Postgres transaction, atomically swaps
+ * `activist_radar.release_pointer`, then prunes old releases to current + 1 prior.
+ * A local `manifest.json` is also written under `releases/<releaseId>/` for `--from-manifest`
+ * replay. No LLM calls happen here: extraction sidecars are read as data.
  */
-import { DuckDBInstance, type DuckDBConnection } from '@duckdb/node-api';
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, open, readdir, readFile, rename, rm, stat } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, open, readdir, readFile, rename, rm, stat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import {
   CampaignExtractionSidecarSchema,
@@ -38,7 +37,6 @@ import {
   type Form13fOverlapEdgeSummary,
   type Form13fSecurityMappingInput,
   type Form13fSplitEventInput,
-  type Form4AttributedTrade,
   type Form4ClusterDetail,
   type Form4FilingInput,
   type Form4WithheldReason,
@@ -46,29 +44,28 @@ import {
   type ManifestInputKind,
   type OverviewItem,
   type ReleaseManifest,
+  type SnapshotSourceMode,
 } from '../shared/contracts.ts';
 import { canonicalJson, sha256Buffer, sha256File } from '../shared/hash.ts';
 import { reconstructCampaignAndCacheKey, type ReconstructCampaignInput } from '../ingest/13d/state-machine.ts';
 import { CLUSTER_WINDOWS, buildForm4Clusters, type Form4ClusterBuild } from '../ingest/form4/clusters.ts';
 import { tryParsePinnedAiProfile } from '../shared/ai-profile.ts';
-import { managerQuarterKey, run13fPipeline, type Computed13fCohort } from '../ingest/13f/index.ts';
+import { parseForm13fBundle } from '../ingest/13f/bundle-codec.ts';
+import { managerQuarterKey, run13fPipeline, type Computed13fCohort, type Evaluate13fBundleOptions } from '../ingest/13f/index.ts';
 import { parseCompanyTickersJson, type CompanyTickerEntry } from '../ingest/13f/bulk-tsv-parser.ts';
-import { acquireBuildLock } from './lock.ts';
+import { form4PriceTrades } from '../ingest/13f/form4-price-anchors.ts';
+import { acquireBuildLock, acquireInputCommitLock, BuildLockHeldError } from './lock.ts';
+import { openDatabase, PGLITE_DIR_NAME, type SqlExecutor } from './pg-client.ts';
+import { assertNoSampleInputs, assertNotSampleForm4Filing, filingDateRange, SAMPLE_INPUTS_DIR } from './snapshot-provenance.ts';
 
 export const SCHEMA_VERSION = 'phase4.0';
 export const RELEASES_DIR_NAME = 'releases';
 export const CURRENT_POINTER_FILE = 'current.json';
-export const RELEASE_DB_FILE = 'radar.duckdb';
 export const MANIFEST_FILE = 'manifest.json';
-const RELEASE_HISTORY_FILE = '.release-history.json';
-/** Releases kept on disk after a publish: current + 1 prior. */
+/** Releases retained after a publish: current + 1 prior. */
 export const RETAINED_RELEASE_COUNT = 2;
 
 const RELEASE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
-const INIT_SQL_URL = new URL('../../sql/00_staging/01_init.sql', import.meta.url);
-const CAMPAIGNS_SQL_URL = new URL('../../sql/10_13d/01_campaigns.sql', import.meta.url);
-const FORM4_SQL_URL = new URL('../../sql/20_form4/01_clusters.sql', import.meta.url);
-const FORM13F_SQL_URL = new URL('../../sql/30_13f/01_overlap.sql', import.meta.url);
 
 /** Input roots scanned under the data directory, in manifest order. */
 const INPUT_ROOTS: ReadonlyArray<{ dir: string; kind: ManifestInputKind }> = [
@@ -100,6 +97,7 @@ export const RawCampaignFilingSchema = z.object({
   formType: Schedule13dFormTypeSchema,
   amendmentNo: z.number().int().nonnegative(),
   filingDate: IsoDateSchema,
+  issuerCusipHash: z.string().regex(/^[a-f0-9]{16}$/).optional(),
   edgarAcceptanceTime: IsoDateTimeSchema,
   previouslyFiledFlag: z.boolean(),
   item4Text: z.string(),
@@ -127,12 +125,20 @@ export const RawCampaignBundleSchema = z.array(RawCampaignInputSchema);
 
 export interface BuildReleaseOptions {
   dataDir: string;
+  databaseUrl?: string;
   releaseId?: string;
   builtAt?: string;
   activeAiProfile?: string | null;
+  sourceMode?: SnapshotSourceMode;
   fromManifestPath?: string;
+  /** Optional allowlist of data-root-relative paths and their expected SHA-256 for a fresh build. */
+  inputHashes?: ReadonlyMap<string, string>;
   onLockAcquired?: () => Promise<void> | void;
   onBeforeCommit?: () => Promise<void> | void;
+}
+
+export interface DbLocationOptions {
+  databaseUrl?: string;
 }
 
 /** A `--from-manifest` input is missing, mutated, or the manifest itself is unreadable. */
@@ -152,19 +158,45 @@ export function releasesDirFor(dataDir: string): string {
   return join(dataDir, RELEASES_DIR_NAME);
 }
 
-/** Reads `current.json`; null when absent or unreadable. */
-export async function readCurrentPointer(releasesDir: string): Promise<CurrentReleasePointer | null> {
-  let text: string;
+function hasLocalPglite(releasesDir: string): boolean {
+  return existsSync(join(releasesDir, PGLITE_DIR_NAME));
+}
+
+function canOpenDb(releasesDir: string, options?: DbLocationOptions): boolean {
+  return Boolean(options?.databaseUrl?.trim()) || hasLocalPglite(releasesDir);
+}
+
+async function readPointerFromDb(conn: SqlExecutor): Promise<CurrentReleasePointer | null> {
+  const rows = await conn.query<{
+    current_release_id: string;
+    previous_release_id: string | null;
+    built_at: string;
+  }>(`
+    SELECT p.current_release_id, p.previous_release_id, r.built_at
+    FROM activist_radar.release_pointer p
+    JOIN activist_radar.releases r ON r.release_id = p.current_release_id
+    WHERE p.id = TRUE
+  `);
+  const row = rows[0];
+  if (!row) return null;
+  return CurrentReleasePointerSchema.parse({
+    releaseId: row.current_release_id,
+    builtAt: row.built_at,
+    previousReleaseId: row.previous_release_id,
+  });
+}
+
+/** Reads the active release pointer from Postgres/PGlite; null when absent or uninitialized. */
+export async function readCurrentPointer(
+  releasesDir: string,
+  options?: DbLocationOptions,
+): Promise<CurrentReleasePointer | null> {
+  if (!canOpenDb(releasesDir, options)) return null;
+  const db = await openDatabase({ databaseUrl: options?.databaseUrl, releasesDir });
   try {
-    text = await readFile(join(releasesDir, CURRENT_POINTER_FILE), 'utf8');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    throw error;
-  }
-  try {
-    return CurrentReleasePointerSchema.parse(JSON.parse(text));
-  } catch {
-    return null;
+    return await db.withConnection((conn) => readPointerFromDb(conn));
+  } finally {
+    await db.close();
   }
 }
 
@@ -174,76 +206,277 @@ export function isValidReleaseId(releaseId: string): boolean {
 
 export async function buildRelease(options: BuildReleaseOptions): Promise<ReleaseManifest> {
   const { dataDir } = options;
-  const releasesDir = releasesDirFor(dataDir);
   if (options.releaseId !== undefined && !isValidReleaseId(options.releaseId)) {
     throw new Error(`Invalid releaseId ${JSON.stringify(options.releaseId)}: use letters, digits, '.', '_' or '-'`);
   }
-  const builtAt = options.builtAt ?? new Date().toISOString();
-
-  const lock = await acquireBuildLock(releasesDir);
+  if (options.fromManifestPath && options.inputHashes) throw new Error('Cannot combine manifest replay and input hashes');
+  const releasesDir = releasesDirFor(dataDir);
+  const lock = await acquireBuildLock(releasesDir, { databaseUrl: options.databaseUrl });
   try {
     await options.onLockAcquired?.();
+    let sourceMode: SnapshotSourceMode;
+    let selection: InputSelection;
+    if (options.fromManifestPath) {
+      const manifest = await readManifestForReplay(options.fromManifestPath);
+      sourceMode = manifest.sourceMode ?? 'unknown';
+      const inputDir = sourceMode === 'sample_fixtures' ? join(dataDir, SAMPLE_INPUTS_DIR) : dataDir;
+      selection = await verifyManifestSelection(inputDir, options.fromManifestPath, manifest);
+    } else {
+      sourceMode = options.sourceMode ?? 'unknown';
+      const inputDir = sourceMode === 'sample_fixtures' ? join(dataDir, SAMPLE_INPUTS_DIR) : dataDir;
+      selection = await scanInputs(inputDir, options.activeAiProfile ?? null, options.inputHashes);
+    }
+    assertNoSampleInputs(selection.inputs, selection.contents, sourceMode);
+    return await publishRelease(releasesDir, options, selection, sourceMode);
+  } finally {
+    await lock.release();
+  }
+}
 
-    const selection = options.fromManifestPath
-      ? await verifyManifestSelection(dataDir, options.fromManifestPath)
-      : await scanInputs(dataDir, options.activeAiProfile ?? null);
-    const campaigns = deriveCampaigns(selection);
-    const form4 = buildForm4Clusters(mergeForm4Filings(selection));
-    const companyTickers = mergeCompanyTickers(selection.inputs, selection.contents);
-    const form13f = run13fPipeline(mergeForm13fBundles(selection.inputs, selection.contents, form4.trades), {
-      companyTickers,
-    }).cohort;
-    const items = deriveOverviewItems(selection, campaigns, form4, form13f);
+function deriveFilingAnalytics(selection: InputSelection, sourceMode: SnapshotSourceMode) {
+  const campaignInputs = mergeCampaignInputs(selection);
+  const campaigns = deriveCampaigns(selection, campaignInputs);
+  const form4Filings = mergeForm4Filings(selection, sourceMode);
+  const form4 = buildForm4Clusters(form4Filings);
+  const mappingInputs: Evaluate13fBundleOptions = {
+    companyTickers: mergeCompanyTickers(selection.inputs, selection.contents),
+    form4Issuers: form4Filings,
+    form4PriceTrades: form4PriceTrades(form4Filings),
+    issuerCusips: campaignInputs.flatMap((campaign) => campaign.filings.flatMap((filing) =>
+      filing.issuerCusipHash === undefined ? [] : [{
+        cusipHash: filing.issuerCusipHash,
+        issuerCik: campaign.issuerCik,
+        issuerName: campaign.issuerName,
+        effectiveDate: filing.filingDate,
+      }],
+    )),
+  };
+  const form13fInput = mergeForm13fBundles(selection.inputs, selection.contents);
+  const form13f = run13fPipeline(form13fInput, mappingInputs).cohort;
+  return { campaigns, form4, form13f, form4Filings, form13fInput };
+}
 
-    const releaseId = options.releaseId ?? defaultReleaseId(builtAt, selection);
-    await reserveReleaseId(releasesDir, releaseId);
-    const releaseDir = join(releasesDir, releaseId);
-    await mkdir(releaseDir); // fails if the release already exists: releases are immutable
+class BootstrapSupersededError extends Error {}
 
-    let committed = false;
-    let previous: CurrentReleasePointer | null = null;
-    let manifest: ReleaseManifest;
+async function hasExistingReleases(releasesDir: string, options?: DbLocationOptions): Promise<boolean> {
+  if (!canOpenDb(releasesDir, options)) return false;
+  const db = await openDatabase({ databaseUrl: options?.databaseUrl, releasesDir });
+  try {
+    return await db.withConnection(async (conn) => {
+      const pointer = await readPointerFromDb(conn);
+      if (pointer) return true;
+      const rows = await conn.query<{ release_id: string }>('SELECT release_id FROM activist_radar.releases LIMIT 1');
+      return rows.length > 0;
+    });
+  } finally {
+    await db.close();
+  }
+}
+
+/** Publishes only to an empty target, with separately stored, replayable fixture inputs. */
+export async function bootstrapSampleRelease(
+  dataDir: string,
+  activeAiProfile: string,
+  seedInputs: (inputDir: string) => Promise<void>,
+  options?: DbLocationOptions,
+): Promise<boolean> {
+  const releasesDir = releasesDirFor(dataDir);
+  let lock;
+  try {
+    lock = await acquireBuildLock(releasesDir, { databaseUrl: options?.databaseUrl });
+  } catch (error) {
+    if (error instanceof BuildLockHeldError) return false;
+    throw error;
+  }
+  try {
+    // Also leave malformed local pointers or orphan release directories alone.
+    if (await pathExists(join(releasesDir, CURRENT_POINTER_FILE))) return false;
+    const releaseEntries = await readdir(releasesDir, { withFileTypes: true }).catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      throw error;
+    });
+    if (releaseEntries.some((entry) => entry.isDirectory() && entry.name !== PGLITE_DIR_NAME && isValidReleaseId(entry.name))) {
+      return false;
+    }
+    if ((await discoverInputs(dataDir)).length > 0) return false;
+    if (await hasExistingReleases(releasesDir, options)) return false;
+
+    const sampleDir = join(dataDir, SAMPLE_INPUTS_DIR);
+    const stagingDir = await mkdtemp(join(dataDir, '.sample-inputs-'));
     try {
-      const stats = await writeReleaseDatabase(join(releaseDir, RELEASE_DB_FILE), {
+      await seedInputs(stagingDir);
+      const selection = await scanInputs(stagingDir, activeAiProfile);
+      const sampleInputsInstalled = await pathExists(sampleDir);
+      if (sampleInputsInstalled) {
+        // A prior interrupted bootstrap may already have installed exactly these inputs.
+        const installed = await scanInputs(sampleDir, activeAiProfile);
+        if (canonicalJson(installed.inputs) !== canonicalJson(selection.inputs)) {
+          throw new Error(`Existing sample inputs in ${sampleDir} differ from the fixture seed. See docs/snapshot-provenance.md.`);
+        }
+      }
+      const releaseId = `sample-${randomBytes(12).toString('hex')}`;
+      await publishRelease(
+        releasesDir,
+        { releaseId, databaseUrl: options?.databaseUrl },
+        selection,
+        'sample_fixtures',
+        async (publish) => {
+          const commitLock = await acquireInputCommitLock(releasesDir).catch((error: unknown) => {
+            if (error instanceof BuildLockHeldError) throw new BootstrapSupersededError();
+            throw error;
+          });
+          try {
+            if (await pathExists(join(releasesDir, CURRENT_POINTER_FILE)) || (await discoverInputs(dataDir)).length > 0) {
+              throw new BootstrapSupersededError();
+            }
+            if (!sampleInputsInstalled) await rename(stagingDir, sampleDir);
+            await publish();
+          } finally {
+            await commitLock.release();
+          }
+        },
+      );
+      return true;
+    } catch (error) {
+      if (error instanceof BootstrapSupersededError) return false;
+      throw error;
+    } finally {
+      await rm(stagingDir, { recursive: true, force: true });
+    }
+  } finally {
+    await lock.release();
+  }
+}
+
+async function pathExists(path: string): Promise<boolean> {
+  try {
+    await lstat(path);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+function computeOverviewStats(items: ReadonlyArray<OverviewItem>): ReleaseManifest['stats'] {
+  return {
+    watchlistCount: new Set(items.map((item) => item.issuerCik)).size,
+    withheldCount: items.filter((item) => item.status === 'withheld').length,
+    filingCount: items.length,
+  };
+}
+
+async function publishRelease(
+  releasesDir: string,
+  options: Pick<BuildReleaseOptions, 'builtAt' | 'releaseId' | 'onBeforeCommit' | 'databaseUrl'>,
+  selection: InputSelection,
+  sourceMode: SnapshotSourceMode,
+  commitPointer: (publish: () => Promise<void>) => Promise<void> = (publish) => publish(),
+): Promise<ReleaseManifest> {
+  const builtAt = options.builtAt ?? new Date().toISOString();
+  const { campaigns, form4, form13f, form4Filings, form13fInput } = deriveFilingAnalytics(selection, sourceMode);
+  const items = deriveOverviewItems(selection, campaigns, form4, form13f);
+  const filingCoverage = {
+    schedule13d: filingDateRange(campaigns.flatMap(({ filings }) => filings)) ?? overviewFilingDateRange(items, '13d'),
+    form4: filingDateRange(form4Filings) ?? overviewFilingDateRange(items, 'form4'),
+    form13f: filingDateRange(form13fInput.filings) ?? overviewFilingDateRange(items, '13f'),
+  };
+
+  const releaseId = options.releaseId ?? defaultReleaseId(builtAt, selection);
+  const stats = computeOverviewStats(items);
+  const manifest = ReleaseManifestSchema.parse({
+    releaseId,
+    builtAt,
+    schemaVersion: SCHEMA_VERSION,
+    sourceMode,
+    filingCoverage,
+    activeAiProfile: selection.activeAiProfile,
+    inputs: selection.inputs,
+    stats,
+  });
+
+  const db = await openDatabase({ databaseUrl: options.databaseUrl, releasesDir });
+  let previousReleaseId: string | null = null;
+  try {
+    await db.withWriteTransaction(async (conn) => {
+      const existing = await conn.query<{ release_id: string }>(
+        'SELECT release_id FROM activist_radar.release_reservations WHERE release_id = $1',
+        [releaseId],
+      );
+      if (existing.length > 0) {
+        throw new Error(`Release ID ${JSON.stringify(releaseId)} has already been used and cannot be reused`);
+      }
+
+      await conn.query('INSERT INTO activist_radar.release_reservations (release_id) VALUES ($1)', [releaseId]);
+      await conn.query(
+        `INSERT INTO activist_radar.releases
+          (release_id, built_at, schema_version, source_mode, active_ai_profile, manifest_json)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [
+          releaseId,
+          builtAt,
+          SCHEMA_VERSION,
+          sourceMode,
+          selection.activeAiProfile,
+          JSON.stringify(manifest),
+        ],
+      );
+
+      await writeReleaseRows(conn, {
         releaseId,
-        builtAt,
-        activeAiProfile: selection.activeAiProfile,
         items,
         campaigns,
         form4,
         form13f,
       });
-      manifest = ReleaseManifestSchema.parse({
-        releaseId,
-        builtAt,
-        schemaVersion: SCHEMA_VERSION,
-        activeAiProfile: selection.activeAiProfile,
-        inputs: selection.inputs,
-        stats,
-      });
-      await writeFileDurable(join(releaseDir, MANIFEST_FILE), `${JSON.stringify(manifest, null, 2)}\n`);
 
       await options.onBeforeCommit?.();
 
-      previous = await readCurrentPointer(releasesDir);
-      const pointer = CurrentReleasePointerSchema.parse({
-        releaseId,
-        builtAt,
-        previousReleaseId: previous?.releaseId ?? null,
-      });
-      await writeFileAtomic(join(releasesDir, CURRENT_POINTER_FILE), `${JSON.stringify(pointer, null, 2)}\n`);
-      committed = true;
-    } finally {
-      if (!committed) await rm(releaseDir, { recursive: true, force: true }).catch(() => undefined);
-    }
+      const pointerRows = await conn.query<{ current_release_id: string }>(
+        'SELECT current_release_id FROM activist_radar.release_pointer WHERE id = TRUE FOR UPDATE',
+      );
+      previousReleaseId = pointerRows[0]?.current_release_id ?? null;
 
-    await pruneReleases(releasesDir, [releaseId, previous?.releaseId]).catch((error: unknown) => {
-      console.warn(`[build] pruning old releases failed: ${(error as Error).message}`);
+      await commitPointer(async () => {
+        await conn.query(
+          `INSERT INTO activist_radar.release_pointer (id, current_release_id, previous_release_id, updated_at)
+           VALUES (TRUE, $1, $2, now())
+           ON CONFLICT (id) DO UPDATE SET
+             current_release_id = EXCLUDED.current_release_id,
+             previous_release_id = EXCLUDED.previous_release_id,
+             updated_at = now()`,
+          [releaseId, previousReleaseId],
+        );
+      });
     });
-    return manifest;
+
+    await db
+      .withConnection(async (conn) => {
+        if (previousReleaseId && previousReleaseId !== releaseId) {
+          await conn.query(
+            'DELETE FROM activist_radar.releases WHERE release_id NOT IN ($1, $2)',
+            [releaseId, previousReleaseId],
+          );
+        } else {
+          await conn.query('DELETE FROM activist_radar.releases WHERE release_id <> $1', [releaseId]);
+        }
+      })
+      .catch((error: unknown) => {
+        console.warn(`[build] pruning old releases failed: ${(error as Error).message}`);
+      });
   } finally {
-    await lock.release();
+    await db.close();
   }
+
+  // Persist a local manifest copy for `--from-manifest` replay.
+  const releaseDir = join(releasesDir, releaseId);
+  await mkdir(releaseDir, { recursive: true });
+  await writeFileAtomic(join(releaseDir, MANIFEST_FILE), `${JSON.stringify(manifest, null, 2)}\n`);
+
+  await pruneReleases(releasesDir, [releaseId, previousReleaseId ?? undefined]).catch((error: unknown) => {
+    console.warn(`[build] pruning old release directories failed: ${(error as Error).message}`);
+  });
+  return manifest;
 }
 
 // ---------------------------------------------------------------------------
@@ -279,13 +512,11 @@ export function isForm4Input(input: Pick<ManifestInput, 'path' | 'kind'>): boole
   );
 }
 
-/** SEC `company_tickers[-<sha256>].json` snapshots parsed (and replay-verified) for 13F resolution. */
+const COMPANY_TICKERS_FILE_RE = /^company_tickers(?:-(\d{4}-\d{2}-\d{2}))?(?:-[0-9a-f]{64})?\.json$/;
+
+/** SEC ticker snapshots parsed and replay-verified for 13F resolution. */
 export function isCompanyTickersInput(input: Pick<ManifestInput, 'path' | 'kind'>): boolean {
-  return (
-    input.kind === 'raw' &&
-    input.path.endsWith('.json') &&
-    /^company_tickers(?:-[0-9a-f]{64})?\.json$/.test(basename(input.path))
-  );
+  return input.kind === 'raw' && COMPANY_TICKERS_FILE_RE.test(basename(input.path));
 }
 
 /**
@@ -361,16 +592,25 @@ function isCampaignSidecarPath(path: string): boolean {
   return CAMPAIGN_SIDECAR_PATH_RE.test(path);
 }
 
-async function scanInputs(dataDir: string, activeAiProfile: string | null): Promise<InputSelection> {
+async function discoverInputs(dataDir: string): Promise<Array<{ path: string; kind: ManifestInputKind }>> {
   const candidates: Array<{ path: string; kind: ManifestInputKind }> = [];
   for (const root of INPUT_ROOTS) {
     for (const path of await listFiles(join(dataDir, ...root.dir.split('/')), root.dir)) {
       candidates.push({ path, kind: root.kind });
     }
   }
-  candidates.sort((a, b) => comparePaths(a.path, b.path));
+  return candidates.sort((a, b) => comparePaths(a.path, b.path));
+}
 
+async function scanInputs(dataDir: string, activeAiProfile: string | null, inputHashes?: ReadonlyMap<string, string>): Promise<InputSelection> {
+  const discovered = await discoverInputs(dataDir);
+  const candidates = inputHashes ? discovered.filter(({ path }) => inputHashes.has(path)) : discovered;
+  if (inputHashes && candidates.length !== inputHashes.size) throw new Error('A selected build input is missing');
   const scanned = new Map<string, ManifestInput>();
+  const addInput = (candidate: Pick<ManifestInput, 'path' | 'kind'>, sha256: string, bytes: number) => {
+    if (inputHashes && inputHashes.get(candidate.path) !== sha256) throw new Error('A selected build input changed');
+    scanned.set(candidate.path, { ...candidate, sha256, bytes });
+  };
   const contents = new Map<string, Buffer>();
   const extractionCandidates: Array<{ path: string; kind: ManifestInputKind }> = [];
   for (const candidate of candidates) {
@@ -386,10 +626,10 @@ async function scanInputs(dataDir: string, activeAiProfile: string | null): Prom
     ) {
       const data = await readFile(absPath);
       contents.set(candidate.path, data);
-      scanned.set(candidate.path, { ...candidate, sha256: sha256Buffer(data), bytes: data.length });
+      addInput(candidate, sha256Buffer(data), data.length);
     } else {
       const [sha256, info] = await Promise.all([sha256File(absPath), stat(absPath)]);
-      scanned.set(candidate.path, { ...candidate, sha256, bytes: info.size });
+      addInput(candidate, sha256, info.size);
     }
   }
 
@@ -409,7 +649,7 @@ async function scanInputs(dataDir: string, activeAiProfile: string | null): Prom
       const data = await readFile(join(dataDir, ...candidate.path.split('/')));
       if (!isCampaignSidecar && !sidecarMatchesProfile(candidate.path, data, activeAiProfile)) continue;
       contents.set(candidate.path, data);
-      scanned.set(candidate.path, { ...candidate, sha256: sha256Buffer(data), bytes: data.length });
+      addInput(candidate, sha256Buffer(data), data.length);
     }
   }
 
@@ -422,15 +662,16 @@ function isSafeRelativePath(path: string): boolean {
   return path.split('/').every((segment) => segment !== '' && segment !== '.' && segment !== '..');
 }
 
-/** Verifies every manifest input (existence, size, SHA-256) before any SQL runs. */
-async function verifyManifestSelection(dataDir: string, manifestPath: string): Promise<InputSelection> {
-  let manifest: ReleaseManifest;
+async function readManifestForReplay(manifestPath: string): Promise<ReleaseManifest> {
   try {
-    manifest = ReleaseManifestSchema.parse(JSON.parse(await readFile(manifestPath, 'utf8')));
+    return ReleaseManifestSchema.parse(JSON.parse(await readFile(manifestPath, 'utf8')));
   } catch (error) {
     throw new ManifestVerificationError(manifestPath, [`cannot read manifest: ${(error as Error).message}`]);
   }
+}
 
+/** Verifies every manifest input (existence, size, SHA-256) before any SQL runs. */
+async function verifyManifestSelection(dataDir: string, manifestPath: string, manifest: ReleaseManifest): Promise<InputSelection> {
   const problems: string[] = [];
   for (const input of manifest.inputs) {
     if (!isSafeRelativePath(input.path)) {
@@ -503,6 +744,15 @@ function compareItems(a: OverviewItem, b: OverviewItem): number {
   return comparePaths(a.id, b.id);
 }
 
+function overviewFilingDateRange(items: OverviewItem[], pillar: OverviewItem['pillar']) {
+  return filingDateRange(items.flatMap((item) => {
+    if (item.pillar !== pillar) return [];
+    if (IsoDateSchema.safeParse(item.filedAt).success) return [{ filingDate: item.filedAt }];
+    if (IsoDateTimeSchema.safeParse(item.filedAt).success) return [{ filingDate: item.filedAt.slice(0, 10) }];
+    return [];
+  }));
+}
+
 /** Exhibit qualities that keep a campaign's overview row withheld (nothing citable from them). */
 const BLOCKING_EXHIBIT_QUALITIES: ReadonlySet<ExhibitParseQuality> = new Set<ExhibitParseQuality>([
   'unresolved_scanned_page',
@@ -554,7 +804,9 @@ function mergeCampaignInputs(selection: InputSelection): ReconstructCampaignInpu
       const filings = entry?.filings ?? new Map();
       for (const filing of campaign.filings) {
         const prev = filings.get(filing.accession);
-        if (!prev || compareFilingHealth(prev, filing) >= 0) filings.set(filing.accession, filing);
+        const chosen = !prev || compareFilingHealth(prev, filing) >= 0 ? filing : prev;
+        const issuerCusipHash = chosen.issuerCusipHash ?? prev?.issuerCusipHash ?? filing.issuerCusipHash;
+        filings.set(filing.accession, issuerCusipHash === undefined ? chosen : { ...chosen, issuerCusipHash });
       }
       const has13gSwitch = (entry?.campaign.has13gSwitch ?? false) || (campaign.has13gSwitch ?? false);
       const ticker = campaign.ticker ?? entry?.campaign.ticker ?? null;
@@ -569,13 +821,14 @@ function mergeCampaignInputs(selection: InputSelection): ReconstructCampaignInpu
  * (exact acceptance time) beats a bulk TSV copy of the same accession; otherwise the later bundle
  * wins. A non-null `ticker` is never wiped by `null`.
  */
-function mergeForm4Filings(selection: InputSelection): Form4FilingInput[] {
+function mergeForm4Filings(selection: InputSelection, sourceMode: SnapshotSourceMode): Form4FilingInput[] {
   const byAccession = new Map<string, Form4FilingInput>();
   for (const input of selection.inputs) {
     if (!isForm4Input(input)) continue;
     const data = selection.contents.get(input.path);
     if (!data) throw new Error(`Build input ${input.path} was not loaded`);
     for (const filing of parseJsonInput(input.path, data, z.array(Form4FilingInputSchema))) {
+      if (sourceMode !== 'sample_fixtures') assertNotSampleForm4Filing(input.path, filing.accession);
       const prev = byAccession.get(filing.accession);
       if (prev && prev.sourceKind === 'daily_xml' && filing.sourceKind === 'bulk_tsv') {
         if (prev.ticker === null && filing.ticker !== null) byAccession.set(filing.accession, { ...prev, ticker: filing.ticker });
@@ -614,8 +867,10 @@ function mergeCompanyTickers(
     } catch (error) {
       throw new Error(`Invalid JSON in ${input.path}: ${(error as Error).message}`);
     }
-    for (const entry of parseCompanyTickersJson(parsed)) {
-      byKey.set(`${entry.cik}|${entry.ticker}`, entry);
+    const date = COMPANY_TICKERS_FILE_RE.exec(basename(input.path))?.[1];
+    if (date !== undefined && !IsoDateSchema.safeParse(date).success) throw new Error(`Invalid ticker snapshot date in ${input.path}`);
+    for (const entry of parseCompanyTickersJson(parsed, date)) {
+      byKey.set(canonicalJson([entry.cik, entry.ticker, entry.title, entry.observedOn ?? null]), entry);
     }
   }
   return [...byKey.keys()].sort(comparePaths).map((k) => byKey.get(k)!);
@@ -624,16 +879,14 @@ function mergeCompanyTickers(
 /**
  * Unions every raw 13F bundle (path order) into one deterministic `Form13fBundleInput`:
  * filings by `accessionNumber` (later bundle wins), security mappings by
- * `(cusip|cusipHash, securityId, source, effectiveDate)`, split events by
+ * exact declaration, split events by
  * `(securityId, fromQuarter, toQuarter)` and price anchors preserving distinct same-day/same-price
- * observations within a bundle while deduplicating identical bundle copies. Open-market `P`/`S`
- * trades from this release's Form 4 filings (not superseded, positive price) are added as
- * extra anchors when their issuer maps to exactly one common-stock `securityId`.
+ * observations within a bundle while deduplicating identical bundle copies. The valuation
+ * pipeline compares this source with the reconciled Form 4 prices under period-specific IDs.
  */
 export function mergeForm13fBundles(
   inputs: ReadonlyArray<ManifestInput>,
   contents: ReadonlyMap<string, Buffer>,
-  form4AttributedTrades: ReadonlyArray<Form4AttributedTrade> = [],
 ): Form13fBundleInput {
   const filings = new Map<string, Form13fFilingRawInput>();
   const mappings = new Map<string, Form13fSecurityMappingInput>();
@@ -643,10 +896,10 @@ export function mergeForm13fBundles(
     if (!isForm13fInput(input)) continue;
     const data = contents.get(input.path);
     if (!data) throw new Error(`Build input ${input.path} was not loaded`);
-    const bundle = parseJsonInput(input.path, data, Form13fBundleInputSchema);
+    const bundle = parseForm13fBundle(input.path, data);
     for (const filing of bundle.filings) filings.set(filing.accessionNumber, filing);
     for (const m of bundle.securityMappings ?? []) {
-      mappings.set(canonicalJson([m.cusip ?? null, m.cusipHash ?? null, m.securityId, m.source, m.effectiveDate]), m);
+      mappings.set(canonicalJson(m), m);
     }
     for (const e of bundle.splitEvents ?? []) splits.set(`${e.securityId}|${e.fromQuarter}|${e.toQuarter}`, e);
     const seenInBundle = new Map<string, number>();
@@ -655,33 +908,6 @@ export function mergeForm13fBundles(
       const count = seenInBundle.get(base) ?? 0;
       seenInBundle.set(base, count + 1);
       anchors.set(`${base}#${count}`, a);
-    }
-  }
-
-  if (filings.size > 0 && form4AttributedTrades.length > 0) {
-    const commonByIssuer = new Map<string, Set<string>>();
-    for (const m of mappings.values()) {
-      if (!m.issuerCik || m.securityType !== 'common_stock') continue;
-      const set = commonByIssuer.get(m.issuerCik) ?? new Set<string>();
-      set.add(m.securityId);
-      commonByIssuer.set(m.issuerCik, set);
-    }
-    const harvested = [...form4AttributedTrades].sort((a, b) => comparePaths(a.tradeId, b.tradeId));
-    for (const t of harvested) {
-      if ((t.transCode !== 'P' && t.transCode !== 'S') || t.supersededByAccession !== null) continue;
-      if (t.pricePerShare === null || !(t.pricePerShare > 0)) continue;
-      const ids = commonByIssuer.get(t.issuerCik);
-      if (!ids || ids.size !== 1) continue;
-      const anchor: Form13fForm4PriceAnchorInput = {
-        securityId: [...ids][0]!,
-        issuerCik: t.issuerCik,
-        transDate: t.transDate,
-        transCode: t.transCode,
-        pricePerShare: t.pricePerShare,
-      };
-      const key = anchorKey(anchor);
-      // A bundle anchor with identical content already represents this trade.
-      if (!anchors.has(`${key}#0`)) anchors.set(`form4:${t.tradeId}`, anchor);
     }
   }
 
@@ -700,8 +926,8 @@ export function mergeForm13fBundles(
  * network) and joins the active profile's extraction sidecar, if the selection holds one, by
  * the same cache key `pnpm extract` writes it under.
  */
-function deriveCampaigns(selection: InputSelection): CampaignDetail[] {
-  return mergeCampaignInputs(selection)
+function deriveCampaigns(selection: InputSelection, campaignInputs: ReadonlyArray<ReconstructCampaignInput>): CampaignDetail[] {
+  return campaignInputs
     .map((input) => {
       const { detail, extractionCacheKey } = reconstructCampaignAndCacheKey(input, selection.activeAiProfile);
       const extraction = resolveCampaignExtraction(selection, detail, extractionCacheKey);
@@ -971,209 +1197,333 @@ function deriveOverviewItems(
 }
 
 // ---------------------------------------------------------------------------
-// DuckDB release file
+// Postgres / PGlite batched release writer
 // ---------------------------------------------------------------------------
 
-interface ReleaseDbContent {
+type SqlRowValue = string | number | boolean | null;
+
+interface ReleaseRowsContent {
   releaseId: string;
-  builtAt: string;
-  activeAiProfile: string | null;
   items: OverviewItem[];
   campaigns: CampaignDetail[];
   form4: Form4ClusterBuild;
   form13f: Computed13fCohort;
 }
 
-async function insertRow(conn: DuckDBConnection, table: string, values: Array<string | number | boolean | null>): Promise<void> {
-  await conn.run(`INSERT INTO ${table} VALUES (${values.map(() => '?').join(', ')})`, values);
-}
+const INSERT_CHUNK_SIZE = 200;
 
-async function insertCampaign(conn: DuckDBConnection, detail: CampaignDetail): Promise<void> {
-  const c = detail.campaign;
-  const key = c.campaignKey;
-  await insertRow(conn, 'campaigns_13d', [
-    key,
-    c.issuerCik,
-    c.ticker,
-    c.issuerName,
-    c.leadReportingGroupKey,
-    c.leadActivistName,
-    c.latestFormType,
-    c.latestAmendmentNo,
-    c.latestFilingDate,
-    c.latestAcceptanceTime,
-    c.filingCount,
-    c.exhibitCount,
-    c.has13gSwitch,
-    c.preXmlLegacyBase,
-    c.uncertaintyState,
-    c.extractionScope,
-    JSON.stringify(c.exhibitWarnings),
-    detail.resolvedExhibitsDigest,
-    c.latestEdgarUrl,
-    c.extractionStatus,
-    c.catalystCount,
-  ]);
-  const x = detail.extraction;
-  await insertRow(conn, 'campaign_extractions_13d', [
-    key,
-    x.status,
-    x.cacheKey,
-    x.aiProfile,
-    x.provider,
-    x.modelId,
-    x.extractedAt,
-    JSON.stringify(x.catalysts),
-    x.withheldReason,
-  ]);
-  for (const [filingOrder, f] of detail.filings.entries()) {
-    await insertRow(conn, 'campaign_filings_13d', [
-      key,
-      f.accession,
-      filingOrder,
-      f.formType,
-      f.amendmentNo,
-      f.filingDate,
-      f.edgarAcceptanceTime,
-      f.previouslyFiledFlag,
-      f.item4Text,
-      f.classificationBranch,
-      f.classificationReason,
-      f.resolvedTargetParagraphId,
-      f.uncertaintyStateAfter,
-      f.extractionScopeAfter,
-      f.edgarUrl,
-    ]);
-    for (const [rowIndex, p] of f.reportingPersons.entries()) {
-      await insertRow(conn, 'campaign_reporting_persons_13d', [
-        key,
-        f.accession,
-        rowIndex,
-        p.name,
-        p.cik,
-        p.aggregateAmountBeneficiallyOwned,
-        p.percentOfClass,
-        p.soleVotingPower,
-        p.sharedVotingPower,
-        p.soleDispositivePower,
-        p.sharedDispositivePower,
-        JSON.stringify(p.typeOfReportingPerson),
-      ]);
+async function insertBatch(
+  conn: SqlExecutor,
+  table: string,
+  columns: ReadonlyArray<string>,
+  rows: ReadonlyArray<ReadonlyArray<SqlRowValue>>,
+): Promise<void> {
+  if (rows.length === 0) return;
+  const colCount = columns.length;
+  const maxRows = Math.max(1, Math.min(INSERT_CHUNK_SIZE, Math.floor(60_000 / colCount)));
+  const colList = columns.join(', ');
+  for (let offset = 0; offset < rows.length; offset += maxRows) {
+    const chunk = rows.slice(offset, offset + maxRows);
+    const params: SqlRowValue[] = [];
+    const valueTuples: string[] = [];
+    let paramIndex = 1;
+    for (const row of chunk) {
+      const placeholders: string[] = [];
+      for (const value of row) {
+        placeholders.push(`$${paramIndex++}`);
+        params.push(value);
+      }
+      valueTuples.push(`(${placeholders.join(', ')})`);
     }
-    for (const [exhibitIndex, e] of f.exhibits.entries()) {
-      await insertRow(conn, 'campaign_exhibits_13d', [
-        key,
-        f.accession,
-        exhibitIndex,
-        e.sequence,
-        e.docType,
-        e.filename,
-        e.description,
-        e.edgarUrl,
-        e.kind,
-        e.parseQuality,
-        e.parseState,
-        e.totalPages,
-        JSON.stringify(e.unresolvedScannedPages),
-        JSON.stringify(e.complexFallbackPages),
-        e.blockCount,
-        e.errorMessage,
-      ]);
-    }
-  }
-  for (const [historyOrder, p] of detail.historyParagraphs.entries()) {
-    await insertRow(conn, 'campaign_paragraphs_13d', [
-      p.id,
-      key,
-      p.filingAccession,
-      historyOrder,
-      p.exhibitSeq,
-      p.pageNum,
-      p.blockIndex,
-      p.sourceKind,
-      p.text,
-      p.textSha256,
-      p.state,
-      p.supersededByAccession,
-      p.parseQuality,
-      p.edgarUrl,
-    ]);
-  }
-  for (const [transitionOrder, t] of detail.transitions.entries()) {
-    await insertRow(conn, 'campaign_transitions_13d', [
-      key,
-      transitionOrder,
-      t.accession,
-      t.formType,
-      t.amendmentNo,
-      t.filingDate,
-      t.edgarAcceptanceTime,
-      t.classificationBranch,
-      t.classificationReason,
-      t.resolvedTargetParagraphId,
-      t.uncertaintyStateBefore,
-      t.uncertaintyStateAfter,
-      t.extractionScopeAfter,
-      JSON.stringify(t.addedParagraphIds),
-      JSON.stringify(t.supersededParagraphIds),
-    ]);
+    await conn.query(
+      `INSERT INTO activist_radar.${table} (${colList}) VALUES ${valueTuples.join(', ')}`,
+      params,
+    );
   }
 }
 
-async function insertForm4(conn: DuckDBConnection, form4: Form4ClusterBuild): Promise<void> {
-  for (const t of form4.trades) {
-    await insertRow(conn, 'form4_trades', [
-      t.tradeId,
-      t.accession,
-      t.formType,
-      t.issuerCik,
-      t.issuerName,
-      t.ticker,
-      t.filingDate,
-      t.edgarAcceptanceTime,
-      t.timestampPrecision,
-      t.transDate,
-      t.transCode,
-      t.shares,
-      t.pricePerShare,
-      t.totalUsd,
-      t.planStatus,
-      t.tradeStatus,
-      t.statusReason,
-      t.officerCik,
-      t.officerName,
-      JSON.stringify(t.officerRelationships),
-      t.officerTitle,
-      t.isJointFiling,
-      t.directOrIndirect,
-      t.natureOfOwnership,
-      t.footnoteVerifiedOpenMarket,
-      t.openMarketEvidence,
-      t.reconciliationAction,
-      t.reconciliationNote,
-      t.supersededByAccession,
-      t.edgarUrl,
+async function writeReleaseRows(conn: SqlExecutor, content: ReleaseRowsContent): Promise<void> {
+  const { releaseId } = content;
+
+  const campaignRows: SqlRowValue[][] = [];
+  const extractionRows: SqlRowValue[][] = [];
+  const filingRows: SqlRowValue[][] = [];
+  const personRows: SqlRowValue[][] = [];
+  const exhibitRows: SqlRowValue[][] = [];
+  const paragraphRows: SqlRowValue[][] = [];
+  const transitionRows: SqlRowValue[][] = [];
+
+  for (const detail of content.campaigns) {
+    const c = detail.campaign;
+    const key = c.campaignKey;
+    campaignRows.push([
+      releaseId,
+      key,
+      c.issuerCik,
+      c.ticker,
+      c.issuerName,
+      c.leadReportingGroupKey,
+      c.leadActivistName,
+      c.latestFormType,
+      c.latestAmendmentNo,
+      c.latestFilingDate,
+      c.latestAcceptanceTime,
+      c.filingCount,
+      c.exhibitCount,
+      c.has13gSwitch,
+      c.preXmlLegacyBase,
+      c.uncertaintyState,
+      c.extractionScope,
+      JSON.stringify(c.exhibitWarnings),
+      detail.resolvedExhibitsDigest,
+      c.latestEdgarUrl,
+      c.extractionStatus,
+      c.catalystCount,
     ]);
-  }
-  for (const r of form4.reconciliations) {
-    await insertRow(conn, 'form4_reconciliations', [
-      r.id,
-      r.amendmentAccession,
-      r.originalAccession,
-      r.issuerCik,
-      r.dateOfOrigSub,
-      r.ownerSetKey,
-      r.amendmentLineId,
-      r.targetLineId,
-      r.action,
-      r.evidenceText,
-      r.reason,
+    const x = detail.extraction;
+    extractionRows.push([
+      releaseId,
+      key,
+      x.status,
+      x.cacheKey,
+      x.aiProfile,
+      x.provider,
+      x.modelId,
+      x.extractedAt,
+      JSON.stringify(x.catalysts),
+      x.withheldReason,
     ]);
+    for (const [filingOrder, f] of detail.filings.entries()) {
+      filingRows.push([
+        releaseId,
+        key,
+        f.accession,
+        filingOrder,
+        f.formType,
+        f.amendmentNo,
+        f.filingDate,
+        f.edgarAcceptanceTime,
+        f.previouslyFiledFlag,
+        f.item4Text,
+        f.classificationBranch,
+        f.classificationReason,
+        f.resolvedTargetParagraphId,
+        f.uncertaintyStateAfter,
+        f.extractionScopeAfter,
+        f.edgarUrl,
+      ]);
+      for (const [rowIndex, p] of f.reportingPersons.entries()) {
+        personRows.push([
+          releaseId,
+          key,
+          f.accession,
+          rowIndex,
+          p.name,
+          p.cik,
+          p.aggregateAmountBeneficiallyOwned,
+          p.percentOfClass,
+          p.soleVotingPower,
+          p.sharedVotingPower,
+          p.soleDispositivePower,
+          p.sharedDispositivePower,
+          JSON.stringify(p.typeOfReportingPerson),
+        ]);
+      }
+      for (const [exhibitIndex, e] of f.exhibits.entries()) {
+        exhibitRows.push([
+          releaseId,
+          key,
+          f.accession,
+          exhibitIndex,
+          e.sequence,
+          e.docType,
+          e.filename,
+          e.description,
+          e.edgarUrl,
+          e.kind,
+          e.parseQuality,
+          e.parseState,
+          e.totalPages,
+          JSON.stringify(e.unresolvedScannedPages),
+          JSON.stringify(e.complexFallbackPages),
+          e.blockCount,
+          e.errorMessage,
+        ]);
+      }
+    }
+    for (const [historyOrder, p] of detail.historyParagraphs.entries()) {
+      paragraphRows.push([
+        releaseId,
+        p.id,
+        key,
+        p.filingAccession,
+        historyOrder,
+        p.exhibitSeq,
+        p.pageNum,
+        p.blockIndex,
+        p.sourceKind,
+        p.text,
+        p.textSha256,
+        p.state,
+        p.supersededByAccession,
+        p.parseQuality,
+        p.edgarUrl,
+      ]);
+    }
+    for (const [transitionOrder, t] of detail.transitions.entries()) {
+      transitionRows.push([
+        releaseId,
+        key,
+        transitionOrder,
+        t.accession,
+        t.formType,
+        t.amendmentNo,
+        t.filingDate,
+        t.edgarAcceptanceTime,
+        t.classificationBranch,
+        t.classificationReason,
+        t.resolvedTargetParagraphId,
+        t.uncertaintyStateBefore,
+        t.uncertaintyStateAfter,
+        t.extractionScopeAfter,
+        JSON.stringify(t.addedParagraphIds),
+        JSON.stringify(t.supersededParagraphIds),
+      ]);
+    }
   }
+
+  await insertBatch(
+    conn,
+    'campaigns_13d',
+    [
+      'release_id', 'campaign_key', 'issuer_cik', 'ticker', 'issuer_name', 'lead_reporting_group_key',
+      'lead_activist_name', 'latest_form_type', 'latest_amendment_no', 'latest_filing_date',
+      'latest_acceptance_time', 'filing_count', 'exhibit_count', 'has_13g_switch', 'pre_xml_legacy_base',
+      'uncertainty_state', 'extraction_scope', 'exhibit_warnings_json', 'resolved_exhibits_digest',
+      'latest_edgar_url', 'extraction_status', 'catalyst_count',
+    ],
+    campaignRows,
+  );
+  await insertBatch(
+    conn,
+    'campaign_extractions_13d',
+    [
+      'release_id', 'campaign_key', 'status', 'cache_key', 'ai_profile', 'provider', 'model_id',
+      'extracted_at', 'catalysts_json', 'withheld_reason',
+    ],
+    extractionRows,
+  );
+  await insertBatch(
+    conn,
+    'campaign_filings_13d',
+    [
+      'release_id', 'campaign_key', 'accession', 'filing_order', 'form_type', 'amendment_no',
+      'filing_date', 'edgar_acceptance_time', 'previously_filed_flag', 'item4_text',
+      'classification_branch', 'classification_reason', 'resolved_target_paragraph_id',
+      'uncertainty_state_after', 'extraction_scope_after', 'edgar_url',
+    ],
+    filingRows,
+  );
+  await insertBatch(
+    conn,
+    'campaign_reporting_persons_13d',
+    [
+      'release_id', 'campaign_key', 'accession', 'row_index', 'name', 'cik',
+      'aggregate_amount_beneficially_owned', 'percent_of_class', 'sole_voting_power',
+      'shared_voting_power', 'sole_dispositive_power', 'shared_dispositive_power',
+      'type_of_reporting_person_json',
+    ],
+    personRows,
+  );
+  await insertBatch(
+    conn,
+    'campaign_exhibits_13d',
+    [
+      'release_id', 'campaign_key', 'accession', 'exhibit_index', 'sequence', 'doc_type', 'filename',
+      'description', 'edgar_url', 'kind', 'parse_quality', 'parse_state', 'total_pages',
+      'unresolved_scanned_pages_json', 'complex_fallback_pages_json', 'block_count', 'error_message',
+    ],
+    exhibitRows,
+  );
+  await insertBatch(
+    conn,
+    'campaign_paragraphs_13d',
+    [
+      'release_id', 'id', 'campaign_key', 'filing_accession', 'history_order', 'exhibit_seq',
+      'page_num', 'block_index', 'source_kind', 'text', 'text_sha256', 'state',
+      'superseded_by_accession', 'parse_quality', 'edgar_url',
+    ],
+    paragraphRows,
+  );
+  await insertBatch(
+    conn,
+    'campaign_transitions_13d',
+    [
+      'release_id', 'campaign_key', 'transition_order', 'accession', 'form_type', 'amendment_no',
+      'filing_date', 'edgar_acceptance_time', 'classification_branch', 'classification_reason',
+      'resolved_target_paragraph_id', 'uncertainty_state_before', 'uncertainty_state_after',
+      'extraction_scope_after', 'added_paragraph_ids_json', 'superseded_paragraph_ids_json',
+    ],
+    transitionRows,
+  );
+
+  // Form 4
+  const form4TradeRows: SqlRowValue[][] = content.form4.trades.map((t) => [
+    releaseId,
+    t.tradeId,
+    t.accession,
+    t.formType,
+    t.issuerCik,
+    t.issuerName,
+    t.ticker,
+    t.filingDate,
+    t.edgarAcceptanceTime,
+    t.timestampPrecision,
+    t.transDate,
+    t.transCode,
+    t.shares,
+    t.pricePerShare,
+    t.totalUsd,
+    t.planStatus,
+    t.tradeStatus,
+    t.statusReason,
+    t.officerCik,
+    t.officerName,
+    JSON.stringify(t.officerRelationships),
+    t.officerTitle,
+    t.isJointFiling,
+    t.directOrIndirect,
+    t.natureOfOwnership,
+    t.footnoteVerifiedOpenMarket,
+    t.openMarketEvidence,
+    t.reconciliationAction,
+    t.reconciliationNote,
+    t.supersededByAccession,
+    t.edgarUrl,
+  ]);
+  const form4RecRows: SqlRowValue[][] = content.form4.reconciliations.map((r) => [
+    releaseId,
+    r.id,
+    r.amendmentAccession,
+    r.originalAccession,
+    r.issuerCik,
+    r.dateOfOrigSub,
+    r.ownerSetKey,
+    r.amendmentLineId,
+    r.targetLineId,
+    r.action,
+    r.evidenceText,
+    r.reason,
+  ]);
+  const clusterRows: SqlRowValue[][] = [];
+  const clusterOfficerRows: SqlRowValue[][] = [];
+  const clusterTradeRows: SqlRowValue[][] = [];
+  const clusterRecRows: SqlRowValue[][] = [];
   for (const window of CLUSTER_WINDOWS) {
-    for (const detail of form4.clustersByWindow[window]) {
+    for (const detail of content.form4.clustersByWindow[window]) {
       const c = detail.cluster;
-      await insertRow(conn, 'form4_clusters', [
+      clusterRows.push([
+        releaseId,
         c.clusterId,
         c.issuerCik,
         c.ticker,
@@ -1198,7 +1548,8 @@ async function insertForm4(conn: DuckDBConnection, form4: Form4ClusterBuild): Pr
         c.latestEdgarUrl,
       ]);
       for (const [officerOrder, o] of detail.officers.entries()) {
-        await insertRow(conn, 'form4_cluster_officers', [
+        clusterOfficerRows.push([
+          releaseId,
           c.clusterId,
           officerOrder,
           o.officerCik,
@@ -1217,19 +1568,83 @@ async function insertForm4(conn: DuckDBConnection, form4: Form4ClusterBuild): Pr
         ]);
       }
       for (const [tradeOrder, t] of detail.trades.entries()) {
-        await insertRow(conn, 'form4_cluster_trades', [c.clusterId, tradeOrder, t.tradeId]);
+        clusterTradeRows.push([releaseId, c.clusterId, tradeOrder, t.tradeId]);
       }
       for (const [recOrder, r] of detail.reconciliations.entries()) {
-        await insertRow(conn, 'form4_cluster_reconciliations', [c.clusterId, recOrder, r.id]);
+        clusterRecRows.push([releaseId, c.clusterId, recOrder, r.id]);
       }
     }
   }
-}
 
-async function insertForm13f(conn: DuckDBConnection, cohort: Computed13fCohort): Promise<void> {
-  for (const m of cohort.managers) {
+  await insertBatch(
+    conn,
+    'form4_trades',
+    [
+      'release_id', 'trade_id', 'accession', 'form_type', 'issuer_cik', 'issuer_name', 'ticker',
+      'filing_date', 'edgar_acceptance_time', 'timestamp_precision', 'trans_date', 'trans_code',
+      'shares', 'price_per_share', 'total_usd', 'plan_status', 'trade_status', 'status_reason',
+      'officer_cik', 'officer_name', 'officer_relationships_json', 'officer_title', 'is_joint_filing',
+      'direct_or_indirect', 'nature_of_ownership', 'footnote_verified_open_market',
+      'open_market_evidence', 'reconciliation_action', 'reconciliation_note',
+      'superseded_by_accession', 'edgar_url',
+    ],
+    form4TradeRows,
+  );
+  await insertBatch(
+    conn,
+    'form4_reconciliations',
+    [
+      'release_id', 'id', 'amendment_accession', 'original_accession', 'issuer_cik',
+      'date_of_orig_sub', 'owner_set_key', 'amendment_line_id', 'target_line_id', 'action',
+      'evidence_text', 'reason',
+    ],
+    form4RecRows,
+  );
+  await insertBatch(
+    conn,
+    'form4_clusters',
+    [
+      'release_id', 'cluster_id', 'issuer_cik', 'ticker', 'issuer_name', 'window_key',
+      'window_start_date', 'window_end_date', 'as_of_acceptance_time', 'status',
+      'distinct_officer_count', 'total_purchase_count', 'total_shares', 'total_usd',
+      'officer_titles_json', 'footnote_verified_open_market', 'open_market_verified_count',
+      'withheld_trade_count', 'withheld_reasons_json', 'amendment_reconciled_count',
+      'latest_filing_date', 'latest_acceptance_time', 'latest_edgar_url',
+    ],
+    clusterRows,
+  );
+  await insertBatch(
+    conn,
+    'form4_cluster_officers',
+    [
+      'release_id', 'cluster_id', 'officer_order', 'officer_cik', 'officer_name',
+      'officer_relationships_json', 'officer_title', 'trade_count', 'total_shares', 'total_usd',
+      'avg_price_per_share', 'first_trans_date', 'last_trans_date', 'meets_buyer_threshold',
+      'footnote_verified_open_market', 'latest_edgar_url',
+    ],
+    clusterOfficerRows,
+  );
+  await insertBatch(
+    conn,
+    'form4_cluster_trades',
+    ['release_id', 'cluster_id', 'trade_order', 'trade_id'],
+    clusterTradeRows,
+  );
+  await insertBatch(
+    conn,
+    'form4_cluster_reconciliations',
+    ['release_id', 'cluster_id', 'rec_order', 'reconciliation_id'],
+    clusterRecRows,
+  );
+
+  // Form 13F
+  const managerRows: SqlRowValue[][] = [];
+  const f13FilingRows: SqlRowValue[][] = [];
+  const positionRows: SqlRowValue[][] = [];
+  for (const m of content.form13f.managers) {
     const key = managerQuarterKey(m.managerCik, m.quarterLabel);
-    await insertRow(conn, 'form13f_managers', [
+    managerRows.push([
+      releaseId,
       m.managerCik,
       m.quarterLabel,
       m.managerName,
@@ -1247,8 +1662,9 @@ async function insertForm13f(conn: DuckDBConnection, cohort: Computed13fCohort):
       m.priorStatus,
       m.withheldReason,
     ]);
-    for (const [filingOrder, f] of (cohort.filingsByManagerQuarter.get(key) ?? []).entries()) {
-      await insertRow(conn, 'form13f_filings', [
+    for (const [filingOrder, f] of (content.form13f.filingsByManagerQuarter.get(key) ?? []).entries()) {
+      f13FilingRows.push([
+        releaseId,
         m.managerCik,
         m.quarterLabel,
         f.accessionNumber,
@@ -1270,8 +1686,9 @@ async function insertForm13f(conn: DuckDBConnection, cohort: Computed13fCohort):
         f.sourceUrl,
       ]);
     }
-    for (const [positionOrder, p] of (cohort.positionsByManagerQuarter.get(key) ?? []).entries()) {
-      await insertRow(conn, 'form13f_positions', [
+    for (const [positionOrder, p] of (content.form13f.positionsByManagerQuarter.get(key) ?? []).entries()) {
+      positionRows.push([
+        releaseId,
         m.managerCik,
         m.quarterLabel,
         p.positionKey,
@@ -1298,12 +1715,14 @@ async function insertForm13f(conn: DuckDBConnection, cohort: Computed13fCohort):
       ]);
     }
   }
+  const edgeRows: SqlRowValue[][] = [];
   for (const [commonStockOnly, edges] of [
-    [false, cohort.edgesAll],
-    [true, cohort.edgesCommonStock],
+    [false, content.form13f.edgesAll],
+    [true, content.form13f.edgesCommonStock],
   ] as const) {
     for (const [edgeOrder, e] of edges.entries()) {
-      await insertRow(conn, 'form13f_overlap_edges', [
+      edgeRows.push([
+        releaseId,
         e.edgeId,
         commonStockOnly,
         edgeOrder,
@@ -1325,68 +1744,78 @@ async function insertForm13f(conn: DuckDBConnection, cohort: Computed13fCohort):
       ]);
     }
   }
-}
 
-async function writeReleaseDatabase(dbPath: string, content: ReleaseDbContent): Promise<ReleaseManifest['stats']> {
-  const initSql = await readFile(fileURLToPath(INIT_SQL_URL), 'utf8');
-  const campaignsSql = await readFile(fileURLToPath(CAMPAIGNS_SQL_URL), 'utf8');
-  const form4Sql = await readFile(fileURLToPath(FORM4_SQL_URL), 'utf8');
-  const form13fSql = await readFile(fileURLToPath(FORM13F_SQL_URL), 'utf8');
-  const instance = await DuckDBInstance.create(dbPath);
-  let stats: ReleaseManifest['stats'];
-  try {
-    const conn = await instance.connect();
-    try {
-      await conn.run(initSql);
-      await conn.run(campaignsSql);
-      await conn.run(form4Sql);
-      await conn.run(form13fSql);
-      await conn.run('BEGIN TRANSACTION');
-      for (const detail of content.campaigns) await insertCampaign(conn, detail);
-      await insertForm4(conn, content.form4);
-      await insertForm13f(conn, content.form13f);
-      for (const item of content.items) {
-        await conn.run('INSERT INTO overview_items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [
-          item.id,
-          item.issuerCik,
-          item.ticker,
-          item.issuerName,
-          item.pillar,
-          item.headline,
-          item.filedAt,
-          item.status,
-          item.withheldReason,
-          item.edgarUrl,
-        ]);
-      }
-      await conn.run('INSERT INTO release_meta VALUES (?, ?, ?, ?)', [
-        content.releaseId,
-        content.builtAt,
-        SCHEMA_VERSION,
-        content.activeAiProfile,
-      ]);
-      await conn.run('COMMIT');
-      const reader = await conn.runAndReadAll(`
-        SELECT
-          CAST(COUNT(DISTINCT issuer_cik) AS INTEGER) AS watchlist_count,
-          CAST(COUNT(*) FILTER (WHERE status = 'withheld') AS INTEGER) AS withheld_count,
-          CAST(COUNT(*) AS INTEGER) AS filing_count
-        FROM overview_items`);
-      const row = reader.getRowObjectsJson()[0];
-      stats = {
-        watchlistCount: Number(row?.watchlist_count ?? 0),
-        withheldCount: Number(row?.withheld_count ?? 0),
-        filingCount: Number(row?.filing_count ?? 0),
-      };
-      await conn.run('CHECKPOINT');
-    } finally {
-      conn.closeSync();
-    }
-  } finally {
-    instance.closeSync();
-  }
-  if (existsSync(`${dbPath}.wal`)) throw new Error(`Release database left a WAL file behind: ${dbPath}.wal`);
-  return stats;
+  await insertBatch(
+    conn,
+    'form13f_managers',
+    [
+      'release_id', 'manager_cik', 'quarter_label', 'manager_name', 'period_of_report', 'status',
+      'coverage_status', 'sequence_status', 'reported_non_option_share_value', 'position_count_n',
+      'mapped_position_count', 'unmapped_weight_pct', 'latest_acceptance_time', 'latest_source_url',
+      'prior_quarter_label', 'prior_status', 'withheld_reason',
+    ],
+    managerRows,
+  );
+  await insertBatch(
+    conn,
+    'form13f_filings',
+    [
+      'release_id', 'manager_cik', 'quarter_label', 'accession_number', 'filing_order', 'form_type',
+      'report_type', 'amendment_no', 'amendment_type', 'is_confidential_omitted',
+      'edgar_acceptance_time', 'timestamp_precision', 'unit_status', 'unit_multiplier',
+      'denominator_status', 'table_entry_total', 'table_value_total', 'row_count', 'contributing',
+      'source_url',
+    ],
+    f13FilingRows,
+  );
+  await insertBatch(
+    conn,
+    'form13f_positions',
+    [
+      'release_id', 'manager_cik', 'quarter_label', 'position_key', 'position_order', 'security_id',
+      'mapped', 'issuer_cik', 'ticker', 'issuer_name', 'security_type', 'shares',
+      'normalized_value_usd', 'weight_pct', 'pinned_denominator_usd', 'pinned_position_count_n',
+      'conviction_score_raw', 'conviction_rank', 'delta_status', 'share_delta_pct',
+      'weight_delta_bps', 'split_factor_applied', 'comparison_prior_quarter', 'latest_source_url',
+    ],
+    positionRows,
+  );
+  await insertBatch(
+    conn,
+    'form13f_overlap_edges',
+    [
+      'release_id', 'edge_id', 'common_stock_only', 'edge_order', 'period_of_report',
+      'quarter_label', 'manager_a_cik', 'manager_a_name', 'manager_b_cik', 'manager_b_name',
+      'overlap_pct', 'shared_holding_count', 'shared_holdings_json', 'manager_a_denominator_usd',
+      'manager_b_denominator_usd', 'manager_a_position_count_n', 'manager_b_position_count_n',
+      'manager_a_source_url', 'manager_b_source_url',
+    ],
+    edgeRows,
+  );
+
+  // Overview
+  const overviewRows: SqlRowValue[][] = content.items.map((item) => [
+    releaseId,
+    item.id,
+    item.issuerCik,
+    item.ticker,
+    item.issuerName,
+    item.pillar,
+    item.headline,
+    item.filedAt,
+    item.status,
+    item.withheldReason,
+    item.edgarUrl,
+  ]);
+  await insertBatch(
+    conn,
+    'overview_items',
+    [
+      'release_id', 'id', 'issuer_cik', 'ticker', 'issuer_name', 'pillar', 'headline', 'filed_at',
+      'status', 'withheld_reason', 'edgar_url',
+    ],
+    overviewRows,
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -1430,40 +1859,54 @@ async function writeFileAtomic(path: string, data: string): Promise<void> {
   await fsyncDir(dir);
 }
 
-/** Removes every release directory except `keep` (current + previous current). */
+/** Removes every local release directory except `keep` (current + previous current) and `pglite`. */
 async function pruneReleases(releasesDir: string, keep: Array<string | undefined>): Promise<void> {
   const keepSet = new Set(keep.filter((id): id is string => id !== undefined).slice(0, RETAINED_RELEASE_COUNT));
-  const entries = await readdir(releasesDir, { withFileTypes: true });
+  const entries = await readdir(releasesDir, { withFileTypes: true }).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  });
   for (const entry of entries) {
-    if (!entry.isDirectory() || entry.name.startsWith('.') || keepSet.has(entry.name)) continue;
+    if (!entry.isDirectory() || entry.name.startsWith('.') || entry.name === PGLITE_DIR_NAME || keepSet.has(entry.name)) {
+      continue;
+    }
     if (!isValidReleaseId(entry.name)) continue;
     await rm(join(releasesDir, entry.name), { recursive: true, force: true });
   }
 }
 
-/**
- * Permanently reserves `releaseId` under the writer lock so pruned release IDs can never be
- * reused and silently alias an older cached snapshot in readers.
- */
-async function reserveReleaseId(releasesDir: string, releaseId: string): Promise<void> {
-  const historyPath = join(releasesDir, RELEASE_HISTORY_FILE);
+async function readReservedReleaseIds(releasesDir: string, options?: DbLocationOptions): Promise<Set<string>> {
   const reserved = new Set<string>();
-  try {
-    const raw = await readFile(historyPath, 'utf8');
-    const parsed = z.array(z.string()).parse(JSON.parse(raw));
-    for (const id of parsed) reserved.add(id);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  if (canOpenDb(releasesDir, options)) {
+    const db = await openDatabase({ databaseUrl: options?.databaseUrl, releasesDir });
+    try {
+      const rows = await db.withConnection((conn) =>
+        conn.query<{ release_id: string }>('SELECT release_id FROM activist_radar.release_reservations'),
+      );
+      for (const row of rows) reserved.add(row.release_id);
+    } finally {
+      await db.close();
+    }
   }
-  const entries = await readdir(releasesDir, { withFileTypes: true });
+  const entries = await readdir(releasesDir, { withFileTypes: true }).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  });
   for (const entry of entries) {
-    if (entry.isDirectory() && !entry.name.startsWith('.') && isValidReleaseId(entry.name)) {
+    if (entry.isDirectory() && !entry.name.startsWith('.') && entry.name !== PGLITE_DIR_NAME && isValidReleaseId(entry.name)) {
       reserved.add(entry.name);
     }
   }
-  if (reserved.has(releaseId)) {
-    throw new Error(`Release ID ${JSON.stringify(releaseId)} has already been used and cannot be reused`);
-  }
-  reserved.add(releaseId);
-  await writeFileAtomic(historyPath, `${JSON.stringify([...reserved].sort(), null, 2)}\n`);
+  return reserved;
+}
+
+/** A change indicates possible intervening publication. Reservations do not establish a commit. */
+export async function releaseReservationFingerprint(
+  releasesDir: string,
+  attemptId: string,
+  options?: DbLocationOptions,
+): Promise<string> {
+  const reserved = await readReservedReleaseIds(releasesDir, options);
+  reserved.delete(attemptId);
+  return sha256Buffer(Buffer.from(JSON.stringify([...reserved].sort())));
 }

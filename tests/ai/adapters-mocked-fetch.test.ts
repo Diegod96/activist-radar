@@ -250,7 +250,7 @@ describe('ChatGoogle (real adapter, mocked fetch)', () => {
 
   it('functionCalling generateContent response', async () => {
     const stub = mockFetch(() => json(geminiResponse([{ functionCall: { name: EXTRACTION_TOOL_NAME, args: VALID_OUTPUT } }])));
-    const extract = createLangChainExtractor(profile, { apiKey: API_KEY, fetch: stub.fetch });
+    const extract = createLangChainExtractor(profile, { apiKey: API_KEY, fetch: stub.fetch, maxOutputTokens: 4096 });
     const result = await extract({ system: 'Extract catalysts.', user: '[p] text', profile });
 
     expect(result).toEqual({ parsedOutput: VALID_OUTPUT, refusalReason: null });
@@ -259,6 +259,7 @@ describe('ChatGoogle (real adapter, mocked fetch)', () => {
     expect(call!.url).toBe('https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro-002:generateContent');
     expect(call!.headers.get('x-goog-api-key')).toBe(API_KEY);
     expect(call!.body).toHaveProperty('generationConfig.temperature', 0);
+    expect(call!.body).toHaveProperty('generationConfig.maxOutputTokens', 4096);
     expect(JSON.stringify(call!.body.tools)).toContain(EXTRACTION_TOOL_NAME);
   });
 

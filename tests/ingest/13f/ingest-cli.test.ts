@@ -159,12 +159,26 @@ describe('ingest13fFilings (online through SecFetcher)', () => {
     expect(result).toMatchObject({ discoveredSeedFilings: 1, filingCount: 2, seedFilingCount: 1, failures: [] });
     expect(result.path).toMatch(/raw\/13f\/form13f-2026q4-[0-9a-f]{64}\.json$/);
     expect(result.submissionsSnapshots[0]).toMatch(/raw\/13f\/submissions\/CIK0001791786-[0-9a-f]{64}\.json$/);
-    expect(result.companyTickersSnapshot).toMatch(/raw\/13f\/company_tickers-[0-9a-f]{64}\.json$/);
+    expect(result.companyTickersSnapshot).toMatch(/raw\/13f\/company_tickers-\d{4}-\d{2}-\d{2}-[0-9a-f]{64}\.json$/);
 
     const bundle = Form13fBundleInputSchema.parse(JSON.parse(await readFile(result.path, 'utf8')));
     expect(bundle.filings.map((f) => [f.managerCik, f.edgarAcceptanceTime, f.timestampPrecision])).toEqual([
       [SEED, '2026-11-14T21:05:44.000Z', 'acceptance_datetime'],
       ['0001900099', '2026-11-13T23:59:59.000Z', 'filing_date'],
     ]);
+
+    const sampled = await ingest13fFilings({
+      fetcher,
+      dataDir: dir,
+      seedConfig: { schemaVersion: '1', updatedAt: '2026-12-06', activists: [{ cik: SEED, name: 'Elliott' }] },
+      year: 2026,
+      quarter: 4,
+      indexUrls: [idxUrl],
+      sample: { reportPeriod: '2026-09-30', maxFilings: 1, maxHoldings: 1, maxUncompressedBytes: 4096 },
+    });
+    const sampledBundle = Form13fBundleInputSchema.parse(JSON.parse(await readFile(sampled.path, 'utf8')));
+    expect(sampledBundle.filings).toEqual([bundle.filings[0]]);
+    expect(sampledBundle.securityMappings).toBeUndefined();
+    expect(sampledBundle.form4PriceAnchors).toBeUndefined();
   });
 });

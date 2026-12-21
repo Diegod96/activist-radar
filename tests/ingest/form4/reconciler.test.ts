@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { form4PriceTrades } from '../../../src/ingest/13f/form4-price-anchors.ts';
+import { buildForm4Clusters } from '../../../src/ingest/form4/clusters.ts';
 import {
   classifyAmendmentWording,
   ownerSetKey,
@@ -30,6 +32,19 @@ function amendment(lines: LineSpec[], footnotes: Array<{ id: string; text: strin
 
 const CORRECT_NOTE = { id: 'F1', text: 'This amendment corrects the share count originally reported.' };
 const ADD_NOTE = { id: 'F2', text: 'This purchase was inadvertently omitted from the original Form 4.' };
+
+it('keeps sales in pricing, preserves titles and omits superseded or ambiguous sale lines', () => {
+  const purchase = { date: '2026-11-12', shares: 2500, price: 51, title: 'Common Stock' };
+  const sale = { ...purchase, code: 'S', title: 'Class A Common Stock' };
+  const base = original([purchase, sale]);
+  const correct = amendment([{ ...sale, price: 53, fn: ['F1'] }], [CORRECT_NOTE]);
+  const ambiguous = amendment([{ ...sale, price: 99 }], [], { accession: '0001910001-26-000300', filingDate: '2026-11-17' });
+  expect(form4PriceTrades([ambiguous, correct, base])).toEqual([
+    expect.objectContaining({ tradeId: `${AMEND_ACC}:ND:1`, transCode: 'S', pricePerShare: 53, securityTitle: sale.title }),
+    expect.objectContaining({ tradeId: `${ORIGINAL_ACC}:ND:1`, transCode: 'P', pricePerShare: 51, securityTitle: purchase.title }),
+  ]);
+  expect(buildForm4Clusters([base, correct, ambiguous]).trades.map((row) => row.transCode)).toEqual(['P']);
+});
 
 describe('classifyAmendmentWording', () => {
   it.each([

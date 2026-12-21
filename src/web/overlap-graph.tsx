@@ -84,12 +84,12 @@ export function buildOverlapElements(
 }
 
 // Concrete colors mirror the editorial tokens in styles.css (canvas styles cannot read CSS variables).
-const INK = '#0f172a';
-const INK_3 = '#64748b';
-const ACCENT = '#1e3a5f';
-const HAIRLINE = '#cbd5e1';
+const INK = '#11283c';
+const INK_3 = '#536679';
+const ACCENT = '#08685e';
+const HAIRLINE = '#b9c7d3';
 const PAPER = '#ffffff';
-const VERIFIED = '#166534';
+const VERIFIED = '#116546';
 
 const STYLE: StylesheetJson = [
   {

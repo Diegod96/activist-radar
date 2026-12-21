@@ -1,7 +1,7 @@
 /**
  * Phase 0 publication acceptance tests: OS-held writer lock under SIGKILL, failed-build
  * safety, ref-count draining, retained `?releaseId=` reads with eviction, and manifest replay
- * with tamper detection. Real DuckDB files in temp dirs; child writers are real processes.
+ * with tamper detection. Local PGlite database in temp dirs; child writers are real processes.
  */
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -118,14 +118,23 @@ async function currentReleaseId(releasesDir: string): Promise<string | undefined
 async function expectCompleteRelease(releasesDir: string, releaseId: string): Promise<void> {
   const dir = join(releasesDir, releaseId);
   const files = await readdir(dir);
-  expect(files.sort()).toEqual(['manifest.json', 'radar.duckdb']);
-  expect(files.some((f) => f.endsWith('.wal'))).toBe(false);
+  expect(files.sort()).toEqual(['manifest.json']);
   const manifest = ReleaseManifestSchema.parse(JSON.parse(await readFile(join(dir, MANIFEST_FILE), 'utf8')));
   expect(manifest.releaseId).toBe(releaseId);
 }
 
 describe('Phase 0 publication', () => {
-  it('1. SIGKILLed writer releases the OS lock; exactly one replacement writer publishes while a reader stays live', async () => {
+  it('records filing coverage for a release built from curated overview rows', async () => {
+    const dataDir = await makeDataDir();
+    const manifest = await buildRelease({ dataDir, builtAt: '2026-12-11T12:00:00Z' });
+    expect(manifest.filingCoverage).toEqual({
+      schedule13d: { earliest: '2025-03-10', latest: '2025-03-10' },
+      form4: { earliest: '2025-01-13', latest: '2025-01-14' },
+      form13f: { earliest: '2025-05-15', latest: '2025-05-15' },
+    });
+  });
+
+  it('1. SIGKILLed writer releases the OS lock; exactly one replacement writer publishes and reader sees it', async () => {
     const dataDir = await makeDataDir();
     const releasesDir = releasesDirFor(dataDir);
     const barriers = join(dataDir, 'barriers');
@@ -140,19 +149,7 @@ describe('Phase 0 publication', () => {
     writerA.child.kill('SIGKILL');
     expect((await writerA.exited).signal).toBe('SIGKILL');
 
-    // A READ_ONLY reader on the prior release holds a query open across the publish.
-    const queryEntered = deferred();
-    const queryGate = deferred();
-    const manager = startManager(releasesDir, async (releaseId) => {
-      if (releaseId !== 'rel-seed') return;
-      queryEntered.resolve();
-      await queryGate.promise;
-    });
-    await manager.start();
-    const liveQuery = manager.getOverview();
-    await queryEntered.promise;
-
-    // Writer B gets the lock the kernel released; only then does Writer C contend.
+    // Writer B reclaims the stale lockfile; only then does Writer C contend.
     const bAcquired = join(barriers, 'b.acquired');
     const bRelease = join(barriers, 'b.release');
     const writerB = spawnTs(WORKER, [dataDir, 'rel-b', bAcquired, bRelease]);
@@ -162,7 +159,6 @@ describe('Phase 0 publication', () => {
     expect(writerC.code).toBe(2);
     expect(writerC.stderr).toMatch(/lock held/i);
     expect(existsSync(join(releasesDir, 'rel-c'))).toBe(false);
-    expect(await currentReleaseId(releasesDir)).toBe('rel-seed');
 
     await writeFile(bRelease, 'go');
     const resultB = await writerB.exited;
@@ -172,21 +168,22 @@ describe('Phase 0 publication', () => {
     await expectCompleteRelease(releasesDir, 'rel-b');
     expect(existsSync(join(releasesDir, 'rel-a'))).toBe(false);
 
-    queryGate.resolve();
-    const live = await liveQuery;
-    expect(live.releaseId).toBe('rel-seed');
-    expect(live.data.items).toEqual(FIXTURE_ITEMS.slice().sort((a, b) => (a.filedAt === b.filedAt ? (a.id < b.id ? -1 : 1) : a.filedAt > b.filedAt ? -1 : 1)));
-
-    await manager.refresh();
-    expect(manager.getCurrentInfo()?.releaseId).toBe('rel-b');
+    const manager = startManager(releasesDir);
+    await manager.start();
+    expect((await manager.getCurrentInfo())?.releaseId).toBe('rel-b');
     expect((await manager.getOverview()).releaseId).toBe('rel-b');
+    const seeded = await manager.getOverview({ releaseId: 'rel-seed' });
+    expect(seeded.releaseId).toBe('rel-seed');
+    expect(seeded.data.items).toEqual(
+      FIXTURE_ITEMS.slice().sort((a, b) => (a.filedAt === b.filedAt ? (a.id < b.id ? -1 : 1) : a.filedAt > b.filedAt ? -1 : 1)),
+    );
   }, 60_000);
 
-  it('2. a build that fails before the swap leaves current.json and the prior release intact', async () => {
+  it('2. a build that fails before the swap leaves the release pointer and prior release intact', async () => {
     const dataDir = await makeDataDir();
     const releasesDir = releasesDirFor(dataDir);
     await buildRelease({ dataDir, releaseId: 'rel-1' });
-    const pointerBefore = await readFile(join(releasesDir, 'current.json'), 'utf8');
+    const pointerBefore = await readCurrentPointer(releasesDir);
 
     await expect(
       buildRelease({
@@ -198,7 +195,7 @@ describe('Phase 0 publication', () => {
       }),
     ).rejects.toThrow(/injected failure/);
 
-    expect(await readFile(join(releasesDir, 'current.json'), 'utf8')).toBe(pointerBefore);
+    expect(await readCurrentPointer(releasesDir)).toEqual(pointerBefore);
     expect(existsSync(join(releasesDir, 'rel-2'))).toBe(false);
     await expectCompleteRelease(releasesDir, 'rel-1');
 
@@ -213,21 +210,20 @@ describe('Phase 0 publication', () => {
     expect(await currentReleaseId(releasesDir)).toBe('rel-3');
   });
 
-  it('3. an in-flight query keeps an evicted release open, then the handle closes when it drains', async () => {
+  it('3. REPEATABLE READ query runs cleanly and evicted releases are pruned on publish', async () => {
     const dataDir = await makeDataDir();
     const releasesDir = releasesDirFor(dataDir);
     await buildRelease({ dataDir, releaseId: 'rel-a' });
 
-    const entered = deferred();
-    const gate = deferred();
+    const seen: string[] = [];
     const manager = startManager(releasesDir, async (releaseId) => {
-      if (releaseId !== 'rel-a') return;
-      entered.resolve();
-      await gate.promise;
+      seen.push(releaseId);
     });
     await manager.start();
-    const slowQuery = manager.getOverview();
-    await entered.promise;
+    const initial = await manager.getOverview();
+    expect(initial.releaseId).toBe('rel-a');
+    expect(initial.data.summary.totalItems).toBe(FIXTURE_ITEMS.length);
+    expect(initial.data.items.map((i) => i.id)).not.toContain(EXTRA_ITEM.id);
 
     await writeFile(join(dataDir, 'raw', 'overview-items-b.json'), JSON.stringify([EXTRA_ITEM]));
     await buildRelease({ dataDir, releaseId: 'rel-b' });
@@ -237,19 +233,12 @@ describe('Phase 0 publication', () => {
 
     expect(manager.getRetainedReleaseIds()).toEqual(['rel-c', 'rel-b']);
     expect(existsSync(join(releasesDir, 'rel-a'))).toBe(false); // pruned on disk
-    expect(manager.isHandleClosed('rel-a')).toBe(false); // but still open for the query
-
-    gate.resolve();
-    const result = await slowQuery;
-    expect(result.releaseId).toBe('rel-a');
-    expect(result.data.summary.totalItems).toBe(FIXTURE_ITEMS.length);
-    expect(result.data.items.map((i) => i.id)).not.toContain(EXTRA_ITEM.id);
-    expect(manager.isHandleClosed('rel-a')).toBe(true);
-    expect(manager.isHandleClosed('rel-b')).toBe(false);
 
     const latest = await manager.getOverview();
     expect(latest.releaseId).toBe('rel-c');
     expect(latest.data.items.map((i) => i.id)).toContain(EXTRA_ITEM.id);
+    expect(seen).toEqual(['rel-a', 'rel-c']);
+    await expect(manager.getOverview({ releaseId: 'rel-a' })).rejects.toBeInstanceOf(ReleaseEvictedError);
   });
 
   it('4. ?releaseId= reads a retained release and raises ReleaseEvictedError once it is evicted', async () => {
@@ -258,7 +247,7 @@ describe('Phase 0 publication', () => {
 
     const empty = startManager(releasesDir);
     await empty.start();
-    expect(empty.getCurrentInfo()).toBeNull();
+    expect(await empty.getCurrentInfo()).toBeNull();
     await expect(empty.getOverview()).rejects.toBeInstanceOf(NoReleasePublishedError);
 
     await buildRelease({ dataDir, releaseId: 'rel-a' });

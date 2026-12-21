@@ -258,6 +258,8 @@ export interface ReconstructFilingInput {
   amendmentNo: number;
   /** ISO date (YYYY-MM-DD). */
   filingDate: string;
+  /** Private issuer identity evidence from the structured XML. */
+  issuerCusipHash?: string;
   /** ISO date-time with offset; the primary replay ordering key. */
   edgarAcceptanceTime: string;
   previouslyFiledFlag: boolean;

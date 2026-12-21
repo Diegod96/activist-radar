@@ -87,8 +87,8 @@ function json(body: unknown, status = 200): Response {
 
 type Handler = (url: URL, init?: RequestInit) => Response | Promise<Response>;
 
-/** Stubs fetch for the two endpoints the workspace calls and records every request URL. */
-function stubApi(handlers: { overview: Handler; current: Handler }) {
+/** Stubs fetch for the workspace routes and records every request URL. */
+function stubApi(handlers: { overview: Handler; current: Handler; retained?: Handler }) {
   const calls: URL[] = [];
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : String(input), 'http://localhost');
@@ -96,6 +96,7 @@ function stubApi(handlers: { overview: Handler; current: Handler }) {
     const effectiveInit = input instanceof Request ? { ...init, signal: init?.signal ?? input.signal } : init;
     if (url.pathname === '/api/overview') return handlers.overview(url, effectiveInit);
     if (url.pathname === '/api/releases/current') return handlers.current(url, effectiveInit);
+    if (url.pathname.startsWith('/api/releases/by-id/') && handlers.retained) return handlers.retained(url, effectiveInit);
     return json({ error: 'not_found' }, 404);
   });
   vi.stubGlobal('fetch', fetchMock);
@@ -124,6 +125,79 @@ afterEach(() => {
 // ---------------------------------------------------------------------------
 
 describe('analyst workspace edge states', () => {
+  it('shows the retained snapshot source and filing dates on a pinned URL', async () => {
+    stubApi({
+      overview: () => json(overview('sample', [ACME])),
+      current: () => json({ releaseId: 'current', builtAt: BUILT_AT, manifest: { ...manifest('current'), sourceMode: 'edgar_release' } }),
+      retained: () => json({
+        releaseId: 'sample',
+        builtAt: BUILT_AT,
+        manifest: {
+          ...manifest('sample'),
+          sourceMode: 'sample_fixtures',
+          filingCoverage: { schedule13d: { earliest: '2026-11-30', latest: '2026-11-30' }, form4: null, form13f: null },
+        },
+      }),
+    });
+    renderWorkspace('/?releaseId=sample');
+    const status = await screen.findByTestId('snapshot-pill');
+    await within(status).findByText('Sample data');
+    expect(status.textContent).toContain('Latest filings');
+    expect(status.querySelector('time[datetime="2026-11-30"]')).not.toBeNull();
+    expect(status.querySelector(`time[datetime="${BUILT_AT}"]`)).not.toBeNull();
+    expect(within(status).queryByText('SEC EDGAR snapshot')).toBeNull();
+    const summary = await screen.findByRole('region', { name: 'Snapshot summary' });
+    const latest = summary.querySelector('time[datetime="2026-11-30"]');
+    expect(latest).not.toBeNull();
+    expect(latest?.closest('details')).toBeNull();
+    expect(summary.querySelectorAll('time')).toHaveLength(1);
+  });
+
+  it('clears sample rows and their drawer while Return to latest waits for EDGAR data', async () => {
+    let resolveLatest!: (response: Response) => void;
+    const latest = new Promise<Response>((resolve) => { resolveLatest = resolve; });
+    const api = stubApi({
+      overview: (url) => url.searchParams.get('releaseId') === 'sample' ? json(overview('sample', [ACME])) : latest,
+      current: () => json({ releaseId: 'edgar', builtAt: BUILT_AT, manifest: { ...manifest('edgar'), sourceMode: 'edgar_release' } }),
+      retained: () => json({ releaseId: 'sample', builtAt: BUILT_AT, manifest: { ...manifest('sample'), sourceMode: 'sample_fixtures' } }),
+    });
+    renderWorkspace(`/?releaseId=sample&selected=${ACME.id}`);
+    const status = await screen.findByTestId('snapshot-pill');
+    await within(status).findByText('Sample data');
+    expect((await screen.findByTestId('evidence-row')).textContent).toContain('Acme Corp');
+    expect((await screen.findByTestId('evidence-drawer')).textContent).toContain('Acme Corp');
+
+    const dialog = screen.getByRole('dialog', { name: 'Filing detail' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Return to latest' }));
+    await screen.findByText('Loading filings…');
+    expect(api.overviewCalls().at(-1)!.searchParams.get('releaseId')).toBeNull();
+    expect(screen.queryByTestId('evidence-row')).toBeNull();
+    expect(screen.queryByTestId('evidence-drawer')).toBeNull();
+    expect(within(status).queryByText('SEC EDGAR snapshot')).toBeNull();
+
+    resolveLatest(json(overview('edgar', [GLOBEX])));
+    await within(status).findByText('SEC EDGAR snapshot');
+    expect((await screen.findByTestId('evidence-row')).textContent).toContain('Globex Holdings');
+    expect(screen.queryByText('Acme Corp')).toBeNull();
+  });
+
+  it('updates a pinned filing in the open detail and keeps the selection and filters', async () => {
+    const updated = { ...ACME, headline: 'Latest filing evidence' };
+    stubApi({
+      overview: (url) => url.searchParams.has('releaseId') ? json(overview('old', [ACME])) : json(overview('new', [updated])),
+      current: () => json({ releaseId: 'new', builtAt: BUILT_AT, manifest: manifest('new') }),
+      retained: () => json({ releaseId: 'old', builtAt: BUILT_AT, manifest: manifest('old') }),
+    });
+    const { router } = renderWorkspace(`/?releaseId=old&selected=${ACME.id}&status=verified&q=Acme`);
+    const dialog = await screen.findByRole('dialog', { name: 'Filing detail' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Return to latest' }));
+    await screen.findByText(updated.headline, { selector: 'dialog p' });
+    const refreshed = screen.getByRole('dialog', { name: 'Filing detail' });
+    expect(refreshed.textContent).not.toContain(ACME.headline);
+    expect(within(refreshed).queryByRole('button', { name: 'Return to latest' })).toBeNull();
+    expect(router.state.location.search).toEqual({ selected: ACME.id, status: 'verified', q: 'Acme' });
+  });
+
   it('shows onboarding when no release has been published (503)', async () => {
     stubApi({ overview: () => json(NO_RELEASE, 503), current: () => json(NO_RELEASE, 503) });
     renderWorkspace('/');
@@ -191,6 +265,27 @@ describe('analyst workspace edge states', () => {
     expect(within(drawer).getByRole('link', { name: 'View on SEC EDGAR ↗' }).getAttribute('href')).toBe(GLOBEX.edgarUrl);
 
     expect(document.body.textContent).not.toContain('0*');
+  });
+
+  it('closes filing detail with Escape while keeping filters, selection context, and row focus', async () => {
+    stubApi({
+      overview: () => json(overview('rel-a', [ACME, GLOBEX])),
+      current: () => json({ releaseId: 'rel-a', builtAt: BUILT_AT, manifest: manifest('rel-a') }),
+    });
+    const { router } = renderWorkspace('/?q=acme');
+    const row = (await screen.findAllByTestId('evidence-row')).find((item) => item.textContent?.includes('Acme Corp'))!;
+    row.focus();
+    fireEvent.keyDown(row, { key: 'Enter' });
+
+    const drawer = await screen.findByTestId('evidence-drawer');
+    expect(document.activeElement).toBe(within(drawer).getByRole('button', { name: 'Close filing detail' }));
+    expect(router.state.location.search).toMatchObject({ q: 'acme', selected: ACME.id });
+    fireEvent.keyDown(drawer, { key: 'Escape' });
+
+    await waitFor(() => expect(screen.queryByTestId('evidence-drawer')).toBeNull());
+    expect(router.state.location.search).toMatchObject({ q: 'acme' });
+    expect(router.state.location.search.selected).toBeUndefined();
+    expect(document.activeElement).toBe(row);
   });
 
   it('shows a refresh banner on 409 that keeps search and selection, then loads the latest snapshot', async () => {

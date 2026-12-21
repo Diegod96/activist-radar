@@ -1,5 +1,5 @@
 /**
- * `pnpm build [--data-dir <path>] [--from-manifest <path>] [--ai-profile <id>] [--release-id <id>]`
+ * `pnpm build [--data-dir <path>] [--from-manifest <path>] [--source edgar_release|unknown] [--ai-profile <id>] [--release-id <id>]`
  *
  * Exit codes: 0 published, 1 build failed, 2 another build holds the lock,
  * 3 `--from-manifest` verification failed (missing or mutated input).
@@ -22,6 +22,7 @@ async function main(): Promise<number> {
         'from-manifest': { type: 'string' },
         'ai-profile': { type: 'string' },
         'release-id': { type: 'string' },
+        source: { type: 'string' },
       },
       strict: true,
       allowPositionals: false,
@@ -33,17 +34,28 @@ async function main(): Promise<number> {
   const dataDir = values['data-dir'] ?? (process.env.ACTIVIST_DATA_DIR || 'data');
 
   try {
+    const source = values.source;
+    if (source !== undefined && source !== 'edgar_release' && source !== 'unknown') {
+      throw new Error('--source must be edgar_release or unknown');
+    }
+    if (source !== undefined && values['from-manifest']) {
+      throw new Error('--from-manifest preserves the source in the manifest and cannot be combined with --source');
+    }
     const manifest = await buildRelease({
       dataDir,
+      databaseUrl: process.env.DIRECT_URL || process.env.DATABASE_URL || undefined,
       fromManifestPath: values['from-manifest'],
       activeAiProfile: values['ai-profile'] ?? (process.env.ACTIVIST_AI_PROFILE || null),
       releaseId: values['release-id'],
+      sourceMode: source,
     });
     console.log(
       JSON.stringify(
         {
           releaseId: manifest.releaseId,
           builtAt: manifest.builtAt,
+          sourceMode: manifest.sourceMode,
+          filingCoverage: manifest.filingCoverage,
           releaseDir: resolve(join(releasesDirFor(dataDir), manifest.releaseId)),
           activeAiProfile: manifest.activeAiProfile,
           inputCount: manifest.inputs.length,

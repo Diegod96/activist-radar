@@ -1,7 +1,7 @@
 /**
  * SEC quarterly Insider Transactions data sets (`<year>q<n>_form345.zip`): a dependency-free
  * ZIP reader (stored + deflate via `node:zlib`), a pure TSV → `Form4FilingInput[]` parser, and
- * a DuckDB multi-quarter `SUBMISSION.tsv` loader that unions pre- and post-2023-04-01 schemas
+ * a multi-quarter `SUBMISSION.tsv` loader that unions pre- and post-2023-04-01 schemas
  * (`AFF10B5ONE` was added for filings from 2023-04-01) by column name.
  *
  * Bulk rows only carry a filing date, so `edgarAcceptanceTime` is the deterministic baseline
@@ -9,8 +9,8 @@
  *
  * Officer status comes only from `RPTOWNER_RELATIONSHIP`; `RPTOWNER_TITLE` is display text.
  */
+import { readFile } from 'node:fs/promises';
 import { crc32, inflateRawSync } from 'node:zlib';
-import { DuckDBInstance } from '@duckdb/node-api';
 import {
   Form4FilingInputSchema,
   type Form4FilingInput,
@@ -67,13 +67,22 @@ export function parseSecDate(raw: string | null | undefined): string | null {
 export type TsvRow = Record<string, string | null>;
 
 /** Header-keyed rows (upper-cased column names); empty cells become null. No quoting in SEC TSVs. */
-export function parseTsv(content: string): TsvRow[] {
-  const lines = content.replace(/^﻿/, '').split(/\r?\n/);
-  const header = (lines[0] ?? '').split('\t').map((name) => name.trim().toUpperCase());
+export function parseTsv(content: string, accessions?: ReadonlySet<string>, maxSelectedRows?: number): TsvRow[] {
+  const lines = content.matchAll(/[^\r\n]+|^/g);
+  const header = (lines.next().value?.[0] ?? '').replace(/^﻿/, '').split('\t').map((name) => name.trim().toUpperCase());
+  const accessionColumn = header.indexOf('ACCESSION_NUMBER');
   const rows: TsvRow[] = [];
-  for (const line of lines.slice(1)) {
+  for (const [line] of lines) {
+    if (accessions && accessionColumn === 0) {
+      const tab = line.indexOf('\t');
+      if (!accessions.has((tab < 0 ? line : line.slice(0, tab)).trim())) continue;
+    }
     if (line.trim() === '') continue;
     const cells = line.split('\t');
+    if (accessions && accessionColumn !== 0 && !accessions.has(cells[accessionColumn]?.trim() ?? '')) continue;
+    if (maxSelectedRows !== undefined && rows.length >= maxSelectedRows) {
+      throw new Error(`Selected 13F holdings exceed the limit of ${maxSelectedRows} rows. Choose smaller managers.`);
+    }
     const row: TsvRow = {};
     header.forEach((name, i) => {
       const cell = cells[i]?.trim() ?? '';
@@ -230,7 +239,7 @@ const CEN_SIG = 0x02014b50;
 const LOC_SIG = 0x04034b50;
 
 /** Extracts every file entry of a (non-ZIP64) ZIP archive keyed by its stored path. */
-export function extractZipEntries(zip: Buffer): Map<string, Buffer> {
+export function extractZipEntries(zip: Buffer, maxUncompressedBytes?: number): Map<string, Buffer> {
   let eocd = -1;
   for (let i = zip.length - 22; i >= Math.max(0, zip.length - 22 - 0xffff); i--) {
     if (zip.readUInt32LE(i) === EOCD_SIG) {
@@ -244,6 +253,7 @@ export function extractZipEntries(zip: Buffer): Map<string, Buffer> {
   if (count === 0xffff || offset === 0xffffffff) throw new Error('ZIP64 archives are not supported');
 
   const entries = new Map<string, Buffer>();
+  let uncompressedBytes = 0;
   for (let n = 0; n < count; n++) {
     if (zip.readUInt32LE(offset) !== CEN_SIG) throw new Error(`Corrupt ZIP central directory at ${offset}`);
     const method = zip.readUInt16LE(offset + 10);
@@ -258,13 +268,17 @@ export function extractZipEntries(zip: Buffer): Map<string, Buffer> {
     offset += 46 + nameLen + extraLen + commentLen;
     if (name.endsWith('/')) continue;
     if (compressedSize === 0xffffffff || size === 0xffffffff) throw new Error('ZIP64 entries are not supported');
+    uncompressedBytes += size;
+    if (maxUncompressedBytes !== undefined && uncompressedBytes > maxUncompressedBytes) {
+      throw new Error(`ZIP declared contents exceed the ${maxUncompressedBytes} byte expansion limit.`);
+    }
 
     if (zip.readUInt32LE(localOffset) !== LOC_SIG) throw new Error(`Corrupt ZIP local header for ${name}`);
     const dataStart = localOffset + 30 + zip.readUInt16LE(localOffset + 26) + zip.readUInt16LE(localOffset + 28);
     const raw = zip.subarray(dataStart, dataStart + compressedSize);
     let data: Buffer;
     if (method === 0) data = Buffer.from(raw);
-    else if (method === 8) data = inflateRawSync(raw);
+    else if (method === 8) data = inflateRawSync(raw, maxUncompressedBytes === undefined ? undefined : { maxOutputLength: size + 1 });
     else throw new Error(`Unsupported ZIP compression method ${method} for ${name}`);
     if (data.length !== size || crc32(data) >>> 0 !== crc) throw new Error(`ZIP entry ${name} failed its size/CRC check`);
     entries.set(name, data);
@@ -299,39 +313,34 @@ export function parseForm345Zip(zipBuffer: Buffer): Form4FilingInput[] {
 }
 
 // ---------------------------------------------------------------------------
-// DuckDB multi-quarter SUBMISSION.tsv loader
+// Multi-quarter SUBMISSION.tsv loader
 // ---------------------------------------------------------------------------
 
-function sqlString(value: string): string {
-  return `'${value.replace(/'/g, "''")}'`;
-}
-
 /**
- * Reads several quarters of `SUBMISSION.tsv` in one DuckDB `read_csv(..., union_by_name=true)`
- * scan, so files from before 2023-04-01 (no `AFF10B5ONE` column) union with later ones; the
- * missing column reads as null. All values are read as text; rows are ordered by accession.
+ * Reads several quarters of `SUBMISSION.tsv` and unions columns by name, so files from before
+ * 2023-04-01 (no `AFF10B5ONE` column) merge with later ones; missing or empty values read as null.
+ * Rows are ordered ascending by `ACCESSION_NUMBER`.
  */
 export async function loadForm345SubmissionsWithUnionByName(tsvPaths: string[]): Promise<TsvRow[]> {
   if (tsvPaths.length === 0) return [];
-  const instance = await DuckDBInstance.create(':memory:');
-  try {
-    const conn = await instance.connect();
-    try {
-      const reader = await conn.runAndReadAll(
-        `SELECT * FROM read_csv([${tsvPaths.map(sqlString).join(', ')}], delim='\\t', header=true, ` +
-          `union_by_name=true, all_varchar=true, quote='', escape='') ORDER BY ACCESSION_NUMBER`,
-      );
-      return reader.getRowObjectsJson().map((row) => {
-        const out: TsvRow = {};
-        for (const [key, value] of Object.entries(row)) {
-          out[key.toUpperCase()] = value === null || value === undefined || value === '' ? null : String(value);
-        }
-        return out;
-      });
-    } finally {
-      conn.closeSync();
+  const columns = new Set<string>();
+  const rawRows: TsvRow[] = [];
+  for (const path of tsvPaths) {
+    for (const row of parseTsv(await readFile(path, 'utf8'))) {
+      for (const key of Object.keys(row)) columns.add(key);
+      rawRows.push(row);
     }
-  } finally {
-    instance.closeSync();
   }
+  const allColumns = [...columns];
+  return rawRows
+    .map((row) => {
+      const out: TsvRow = {};
+      for (const col of allColumns) out[col] = row[col] ?? null;
+      return out;
+    })
+    .sort((a, b) => {
+      const ka = a.ACCESSION_NUMBER ?? '';
+      const kb = b.ACCESSION_NUMBER ?? '';
+      return ka < kb ? -1 : ka > kb ? 1 : 0;
+    });
 }

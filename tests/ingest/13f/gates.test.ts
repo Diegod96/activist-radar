@@ -294,6 +294,24 @@ describe('evaluate13fBundle', () => {
     expect(result.managerQuarters[0]!.contributingHoldings).toEqual([]);
   });
 
+  it('does not use anchored prices from holdings that peer restatements superseded', () => {
+    const originals = peers(5);
+    const restatements = originals.map((peer) => filing(peer.holdings.slice(0, 3), {
+      managerCik: peer.managerCik,
+      isSeedCohort: false,
+      formType: '13F-HR/A',
+      amendmentNo: 1,
+      amendmentType: 'RESTATEMENT',
+      edgarAcceptanceTime: '2026-11-20T21:00:00.000Z',
+    }));
+    const result = evaluate13fBundle({
+      filings: [...originals, ...restatements, seedFiling()],
+      form4PriceAnchors: anchors,
+    });
+    expect(result.referencePrices.filter((p) => p.source === 'peer_13f_anchored')).toEqual([]);
+    expect(result.managerQuarters[0]!.filings[0]!.unitStatus).toBe('withheld_scale_conflict_or_unanchored');
+  });
+
   it('keeps Gates A and B decoupled ($120 of rows vs a $1,200 summary)', () => {
     const holdings = [row('A', 40, 4), row('B', 40, 2), row('C', 40, 4 / 3)];
     const f = filing(holdings, { managerCik: SEED_CIK, tableValueTotal: 1_200 });

@@ -1,0 +1,137 @@
+.detail-sheet {
+  position: fixed;
+  inset: 0 0 0 auto;
+  width: min(780px, 90vw);
+  max-width: none;
+  height: 100vh;
+  height: 100dvh;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  color: var(--ink);
+  background: var(--paper);
+  border: 0;
+  border-left: 1px solid var(--hairline);
+  box-shadow: -18px 0 48px rgb(15 23 42 / 0.16);
+}
+
+.detail-sheet--wide {
+  width: min(980px, 92vw);
+}
+
+.detail-sheet::backdrop {
+  background: rgb(15 23 42 / 0.48);
+}
+
+.detail-sheet[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.detail-sheet__topbar {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex: none;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  min-height: 60px;
+  padding: 10px 24px;
+  border-bottom: 1px solid var(--hairline);
+  background: var(--paper);
+}
+
+.detail-sheet__label {
+  color: var(--ink-3);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.detail-sheet__close {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 38px;
+  height: 38px;
+  color: var(--ink);
+  background: var(--paper);
+  border: 1px solid var(--hairline);
+  border-radius: 6px;
+  font-size: 27px;
+  line-height: 1;
+}
+
+.detail-sheet__close:hover {
+  background: var(--canvas);
+  border-color: var(--accent);
+}
+
+.detail-sheet__source {
+  flex: none;
+  padding: 8px 32px;
+  color: var(--ink-3);
+  background: var(--canvas);
+  border-bottom: 1px solid var(--hairline);
+  font-size: 12px;
+}
+
+.detail-sheet__scroll {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.detail-sheet__content {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-width: 0;
+  padding: 28px 32px 48px;
+}
+
+.detail-sheet__content > *,
+.detail-sheet__content .table-frame {
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* Audit columns stay legible and scroll inside their own focusable table frame. */
+.detail-sheet__content table {
+  min-width: 620px;
+  overflow-wrap: normal;
+}
+
+.detail-sheet__content p,
+.detail-sheet__content dd,
+.detail-sheet__content a,
+.detail-sheet__content h2,
+.detail-sheet__content h3 {
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 640px) {
+  .detail-sheet,
+  .detail-sheet--wide {
+    width: 100vw;
+    border-left: 0;
+  }
+
+  .detail-sheet__topbar {
+    min-height: 56px;
+    padding: 8px 16px;
+  }
+
+  .detail-sheet__content {
+    padding: 20px 16px 32px;
+  }
+
+  .detail-sheet__source {
+    padding: 8px 16px;
+  }
+}

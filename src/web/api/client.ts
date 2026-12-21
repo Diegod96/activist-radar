@@ -23,8 +23,17 @@ import type {
   TickerPivotQueryOptions,
 } from '../../shared/contracts.ts';
 
+let customApiFetch: typeof fetch | undefined;
+
+/** Routes API calls through a custom fetch (the in-browser demo app); `undefined` restores global fetch. */
+export function setApiFetch(fn: typeof fetch | undefined): void {
+  customApiFetch = fn;
+}
+
 /** Same-origin RPC client: Vite proxies /api in dev, the Node server serves both in prod. */
-export const api = hc<AppType>('/');
+export const api = hc<AppType>('/', {
+  fetch: (input: RequestInfo | URL, init?: RequestInit) => (customApiFetch ?? globalThis.fetch)(input, init),
+});
 
 export type OverviewResult =
   | { kind: 'ok'; envelope: ApiEnvelope<OverviewData> }
@@ -102,6 +111,16 @@ export async function fetchCurrentRelease(signal?: AbortSignal): Promise<Current
   if (res.status === 503) return { kind: 'no_release', message: (await res.json()).message };
   const status: number = (res as Response).status;
   throw new ApiRequestError(status, `Snapshot status is unavailable (HTTP ${status}).`);
+}
+
+export async function fetchRelease(releaseId: string, signal?: AbortSignal): Promise<CurrentReleaseResponse | null> {
+  const res = await api.api.releases['by-id'][':releaseId'].$get(
+    { param: { releaseId: encodeURIComponent(releaseId) } },
+    { init: { signal } },
+  );
+  if (res.status === 200) return await res.json();
+  if (res.status === 404) return null;
+  throw new ApiRequestError((res as Response).status, 'Snapshot status is unavailable.');
 }
 
 export async function fetchCampaigns(query: CampaignsQueryOptions, signal?: AbortSignal): Promise<CampaignsResult> {

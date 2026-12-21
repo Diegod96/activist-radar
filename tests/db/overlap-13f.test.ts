@@ -1,10 +1,9 @@
 /**
  * Phase 4 Form 13F overlap end to end: raw 13F bundle (+ 13D campaigns and Form 4 filings) →
- * run13fPipeline → immutable radar.duckdb (`sql/30_13f/`) → SnapshotManager overlap, edge detail,
+ * run13fPipeline → Postgres/PGlite (`activist_radar.*`) → SnapshotManager overlap, edge detail,
  * manager holdings and three-pillar ticker pivot, plus `--from-manifest` replay. Offline: every
  * fixture is committed, no SEC or LLM calls.
  */
-import { DuckDBInstance } from '@duckdb/node-api';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -14,7 +13,6 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   MANIFEST_FILE,
   ManifestVerificationError,
-  RELEASE_DB_FILE,
   SCHEMA_VERSION,
   buildRelease,
   isCompanyTickersInput,
@@ -22,6 +20,8 @@ import {
   mergeForm13fBundles,
   releasesDirFor,
 } from '../../src/db/builder.ts';
+import { openDatabase } from '../../src/db/pg-client.ts';
+import { SAMPLE_INPUTS_DIR } from '../../src/db/snapshot-provenance.ts';
 import { SnapshotManager } from '../../src/db/snapshot-manager.ts';
 import { run13fPipeline } from '../../src/ingest/13f/index.ts';
 import {
@@ -39,10 +39,10 @@ const BUNDLE: Form13fBundleInput = JSON.parse(await readFile(F13_PATH, 'utf8'));
 const EXPECTED = run13fPipeline(BUNDLE).cohort;
 const RAW_CUSIPS = [...new Set(BUNDLE.filings.flatMap((f) => f.holdings.map((h) => h.cusip!)))];
 
-const F13_REL = 'raw/13f/phase4-13f.json';
+const F13_REL = 'raw/13f/cohort-fixture.json';
 const INPUTS: Array<[string, string]> = [
-  ['raw/13d/phase1-campaigns.json', fixture('phase1-campaigns.json')],
-  ['raw/form4/phase3-form4.json', fixture('phase3-form4.json')],
+  ['raw/13d/campaigns-fixture.json', fixture('phase1-campaigns.json')],
+  ['raw/form4/form4-fixture.json', fixture('phase3-form4.json')],
   [F13_REL, F13_PATH],
 ];
 
@@ -62,7 +62,7 @@ async function makeDataDir(): Promise<string> {
   const dataDir = await mkdtemp(join(tmpdir(), 'ar-13f-'));
   cleanups.push(() => rm(dataDir, { recursive: true, force: true }));
   for (const [rel, src] of INPUTS) {
-    const dest = join(dataDir, ...rel.split('/'));
+    const dest = join(dataDir, SAMPLE_INPUTS_DIR, ...rel.split('/'));
     await mkdir(join(dest, '..'), { recursive: true });
     await writeFile(dest, await readFile(src));
   }
@@ -78,7 +78,7 @@ async function startManager(dataDir: string): Promise<SnapshotManager> {
 
 async function buildAndStart() {
   const dataDir = await makeDataDir();
-  const manifest = await buildRelease({ dataDir, releaseId: 'rel-1', builtAt: '2026-12-07T12:00:00.000Z' });
+  const manifest = await buildRelease({ dataDir, sourceMode: 'sample_fixtures', releaseId: 'rel-1', builtAt: '2026-12-07T12:00:00.000Z' });
   return { dataDir, manifest, manager: await startManager(dataDir) };
 }
 
@@ -120,48 +120,52 @@ describe('Phase 4 13F overlap release', () => {
     }
   });
 
-  it('persists 13F tables with no raw CUSIP column and no BIGINT/DECIMAL types', async () => {
+  it('persists 13F tables with no raw CUSIP column and no BIGINT/NUMERIC/DECIMAL types', async () => {
     const { dataDir, manifest } = await buildAndStart();
     expect(SCHEMA_VERSION).toBe('phase4.0');
     expect(manifest.schemaVersion).toBe('phase4.0');
     expect(manifest.inputs.map((i) => i.path)).toEqual(INPUTS.map(([rel]) => rel).sort());
-    const dbPath = join(releasesDirFor(dataDir), 'rel-1', RELEASE_DB_FILE);
-    expect(existsSync(`${dbPath}.wal`)).toBe(false);
 
-    const instance = await DuckDBInstance.create(dbPath, { access_mode: 'READ_ONLY' });
+    const db = await openDatabase({ releasesDir: releasesDirFor(dataDir) });
     try {
-      const conn = await instance.connect();
-      try {
-        const columns = (
-          await conn.runAndReadAll(
-            `SELECT table_name, column_name, data_type FROM duckdb_columns() WHERE table_name LIKE 'form13f_%'`,
-          )
-        ).getRowObjectsJson();
+      await db.withReadTransaction(async (conn) => {
+        const columns = await conn.query<{ table_name: string; column_name: string; data_type: string }>(
+          `SELECT table_name, column_name, data_type
+           FROM information_schema.columns
+           WHERE table_schema = 'activist_radar' AND table_name LIKE 'form13f_%'`,
+        );
         expect(new Set(columns.map((c) => c.table_name))).toEqual(
           new Set(['form13f_managers', 'form13f_filings', 'form13f_positions', 'form13f_overlap_edges']),
         );
-        const allColumns = (await conn.runAndReadAll('SELECT column_name FROM duckdb_columns()')).getRowObjectsJson();
-        expect(allColumns.filter((c) => String(c.column_name).toLowerCase().includes('cusip'))).toEqual([]);
-        expect(columns.filter((c) => /BIGINT|DECIMAL|HUGEINT/.test(String(c.data_type)))).toEqual([]);
-        const counts = (
-          await conn.runAndReadAll(`
-            SELECT
-              (SELECT CAST(COUNT(*) AS INTEGER) FROM form13f_managers) AS managers,
-              (SELECT CAST(COUNT(*) AS INTEGER) FROM form13f_filings) AS filings,
-              (SELECT CAST(COUNT(*) FILTER (WHERE NOT common_stock_only) AS INTEGER) FROM form13f_overlap_edges) AS edges_all,
-              (SELECT CAST(COUNT(*) FILTER (WHERE common_stock_only) AS INTEGER) FROM form13f_overlap_edges) AS edges_common`)
-        ).getRowObjectsJson()[0]!;
+        const allColumns = await conn.query<{ column_name: string }>(
+          `SELECT column_name
+           FROM information_schema.columns
+           WHERE table_schema = 'activist_radar'`,
+        );
+        expect(allColumns.filter((c) => c.column_name.toLowerCase().includes('cusip'))).toEqual([]);
+        expect(columns.filter((c) => /bigint|numeric|decimal/i.test(c.data_type))).toEqual([]);
+        const [counts] = await conn.query<{
+          managers: number;
+          filings: number;
+          edges_all: number;
+          edges_common: number;
+        }>(
+          `SELECT
+             (SELECT COUNT(*)::INTEGER FROM activist_radar.form13f_managers WHERE release_id = $1) AS managers,
+             (SELECT COUNT(*)::INTEGER FROM activist_radar.form13f_filings WHERE release_id = $1) AS filings,
+             (SELECT (COUNT(*) FILTER (WHERE NOT common_stock_only))::INTEGER FROM activist_radar.form13f_overlap_edges WHERE release_id = $1) AS edges_all,
+             (SELECT (COUNT(*) FILTER (WHERE common_stock_only))::INTEGER FROM activist_radar.form13f_overlap_edges WHERE release_id = $1) AS edges_common`,
+          ['rel-1'],
+        );
         expect(counts).toEqual({
           managers: EXPECTED.managers.length,
           filings: 6,
           edges_all: EXPECTED.edgesAll.length,
           edges_common: EXPECTED.edgesCommonStock.length,
         });
-      } finally {
-        conn.closeSync();
-      }
+      });
     } finally {
-      instance.closeSync();
+      await db.close();
     }
   });
 
@@ -398,9 +402,9 @@ describe('Phase 4 13F overlap release', () => {
     };
 
     // A later 13F bundle must not leak into the replay.
-    await writeFile(join(dataDir, 'raw', '13f', 'later.json'), JSON.stringify({ filings: [] }));
+    await writeFile(join(dataDir, SAMPLE_INPUTS_DIR, 'raw', '13f', 'later.json'), JSON.stringify({ filings: [] }));
     const manifestPath = join(releasesDir, 'rel-1', MANIFEST_FILE);
-    const replay = await buildRelease({ dataDir, releaseId: 'rel-replay', fromManifestPath: manifestPath });
+    const replay = await buildRelease({ dataDir, sourceMode: 'sample_fixtures', releaseId: 'rel-replay', fromManifestPath: manifestPath });
     expect(replay.inputs).toEqual(release1.inputs);
     expect(replay.stats).toEqual(release1.stats);
     await manager.refresh();
@@ -413,15 +417,15 @@ describe('Phase 4 13F overlap release', () => {
       pivot: (await manager.getTickerPivot(ISSUER.ACMI))!.data,
     }).toEqual(original);
 
-    const bundlePath = join(dataDir, ...F13_REL.split('/'));
+    const bundlePath = join(dataDir, SAMPLE_INPUTS_DIR, ...F13_REL.split('/'));
     const bytes = await readFile(bundlePath);
     bytes[bytes.indexOf('KENVUE')] = 'Q'.charCodeAt(0);
     await writeFile(bundlePath, bytes);
-    const tampered = await buildRelease({ dataDir, releaseId: 'rel-tampered', fromManifestPath: manifestPath }).catch(
+    const tampered = await buildRelease({ dataDir, sourceMode: 'sample_fixtures', releaseId: 'rel-tampered', fromManifestPath: manifestPath }).catch(
       (error: unknown) => error,
     );
     expect(tampered).toBeInstanceOf(ManifestVerificationError);
-    expect((tampered as ManifestVerificationError).problems).toEqual([expect.stringMatching(/^raw\/13f\/phase4-13f\.json: sha256 /)]);
+    expect((tampered as ManifestVerificationError).problems).toEqual([expect.stringMatching(/^raw\/13f\/cohort-fixture\.json: sha256 /)]);
     expect(existsSync(join(releasesDir, 'rel-tampered'))).toBe(false);
   });
 
@@ -432,17 +436,17 @@ describe('Phase 4 13F overlap release', () => {
     expect(isCompanyTickersInput({ path: `raw/13f/company_tickers-${'a'.repeat(64)}.json`, kind: 'raw' })).toBe(true);
 
     const dataDir = await makeDataDir();
-    await mkdir(join(dataDir, 'raw', '13f', 'submissions'), { recursive: true });
+    await mkdir(join(dataDir, SAMPLE_INPUTS_DIR, 'raw', '13f', 'submissions'), { recursive: true });
     await writeFile(
-      join(dataDir, 'raw', '13f', 'submissions', `CIK${ELLIOTT}-${'b'.repeat(64)}.json`),
+      join(dataDir, SAMPLE_INPUTS_DIR, 'raw', '13f', 'submissions', `CIK${ELLIOTT}-${'b'.repeat(64)}.json`),
       JSON.stringify({ cik: ELLIOTT, filings: { recent: { accessionNumber: [], acceptanceDateTime: [] } } }),
     );
     await writeFile(
-      join(dataDir, 'raw', '13f', `company_tickers-${'a'.repeat(64)}.json`),
+      join(dataDir, SAMPLE_INPUTS_DIR, 'raw', '13f', `company_tickers-${'a'.repeat(64)}.json`),
       JSON.stringify({ '0': { cik_str: 1944048, ticker: 'KVUE', title: 'Kenvue Inc.' } }),
     );
 
-    const manifest = await buildRelease({ dataDir, releaseId: 'rel-ingest-layout' });
+    const manifest = await buildRelease({ dataDir, sourceMode: 'sample_fixtures', releaseId: 'rel-ingest-layout' });
     expect(manifest.inputs.some((i) => i.path.startsWith('raw/13f/submissions/'))).toBe(true);
     expect(manifest.inputs.some((i) => i.path.includes('company_tickers-'))).toBe(true);
 

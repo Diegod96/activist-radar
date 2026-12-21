@@ -212,3 +212,11 @@ export function reconcileManagerQuarterChain(filings: ReadonlyArray<Form13fFilin
   }
   return chains;
 }
+
+/** Uses the same filing scope for seed holdings and full-universe issuer and pricing evidence. */
+export function scope13fFilings(filings: ReadonlyArray<Form13fFilingRawInput>) {
+  const { included, excluded } = filterPost2023Filings(filings);
+  const chains = reconcileManagerQuarterChain(included);
+  const contributing = chains.flatMap((chain) => chain.steps.flatMap((step) => step.contributing ? [step.filing] : []));
+  return { included, excluded, chains, contributing };
+}

@@ -1,6 +1,6 @@
 /**
  * Phase 3 Form 4 clusters end to end: raw Form 4 bundle → deterministic cluster builder →
- * immutable radar.duckdb (`sql/20_form4/`) → SnapshotManager reads, filters, pinning, eviction and
+ * Postgres/PGlite (`activist_radar.*`) → SnapshotManager reads, filters, pinning, eviction and
  * `--from-manifest` replay. Offline: the fixture is committed, no SEC or LLM calls.
  */
 import { existsSync } from 'node:fs';
@@ -12,12 +12,12 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   MANIFEST_FILE,
   ManifestVerificationError,
-  RELEASE_DB_FILE,
   SCHEMA_VERSION,
   buildRelease,
   isForm4Input,
   releasesDirFor,
 } from '../../src/db/builder.ts';
+import { SAMPLE_INPUTS_DIR } from '../../src/db/snapshot-provenance.ts';
 import { SnapshotManager } from '../../src/db/snapshot-manager.ts';
 import { buildForm4Clusters } from '../../src/ingest/form4/clusters.ts';
 import {
@@ -31,7 +31,7 @@ import {
 const FIXTURE_PATH = fileURLToPath(new URL('../fixtures/phase3-form4.json', import.meta.url));
 const FIXTURE: Form4FilingInput[] = JSON.parse(await readFile(FIXTURE_PATH, 'utf8'));
 const EXPECTED = buildForm4Clusters(FIXTURE);
-const BUNDLE_REL = 'raw/form4/phase3-form4.json';
+const BUNDLE_REL = 'raw/form4/source-fixture.json';
 
 const ISSUER = { ACMI: '0001900001', VRTX: '0001900002', BLDR: '0001900003', JNTF: '0001900004', AMND: '0001900005' };
 const ACMI_14D = `${ISSUER.ACMI}:14d:2026-11-12`;
@@ -44,8 +44,8 @@ afterEach(async () => {
 async function makeDataDir(): Promise<string> {
   const dataDir = await mkdtemp(join(tmpdir(), 'ar-form4-'));
   cleanups.push(() => rm(dataDir, { recursive: true, force: true }));
-  await mkdir(join(dataDir, 'raw', 'form4'), { recursive: true });
-  await writeFile(join(dataDir, ...BUNDLE_REL.split('/')), await readFile(FIXTURE_PATH));
+  await mkdir(join(dataDir, SAMPLE_INPUTS_DIR, 'raw', 'form4'), { recursive: true });
+  await writeFile(join(dataDir, SAMPLE_INPUTS_DIR, ...BUNDLE_REL.split('/')), await readFile(FIXTURE_PATH));
   return dataDir;
 }
 
@@ -84,11 +84,10 @@ describe('isForm4Input', () => {
 describe('Phase 3 Form 4 clusters release', () => {
   it('builds every window into the release and lists clusters with summary, filters and ordering (no BigInt)', async () => {
     const dataDir = await makeDataDir();
-    const manifest = await buildRelease({ dataDir, releaseId: 'rel-1', builtAt: '2026-12-07T12:00:00.000Z' });
+    const manifest = await buildRelease({ dataDir, sourceMode: 'sample_fixtures', releaseId: 'rel-1', builtAt: '2026-12-07T12:00:00.000Z' });
     expect(SCHEMA_VERSION).toBe('phase4.0');
     expect(manifest.schemaVersion).toBe('phase4.0');
     expect(manifest.inputs.map((i) => [i.path, i.kind])).toEqual([[BUNDLE_REL, 'raw']]);
-    expect(existsSync(join(releasesDirFor(dataDir), 'rel-1', `${RELEASE_DB_FILE}.wal`))).toBe(false);
     // The four 14d clusters surface on the Overview: 2 verified, 2 withheld.
     expect(manifest.stats).toEqual({ watchlistCount: 4, withheldCount: 2, filingCount: 4 });
 
@@ -165,7 +164,7 @@ describe('Phase 3 Form 4 clusters release', () => {
 
   it('returns cluster detail with collapsed officers, every trade and 4/A reconciliations, and null for unknown ids', async () => {
     const dataDir = await makeDataDir();
-    await buildRelease({ dataDir, releaseId: 'rel-1' });
+    await buildRelease({ dataDir, sourceMode: 'sample_fixtures', releaseId: 'rel-1' });
     const manager = await startManager(dataDir);
 
     for (const window of ['7d', '14d', '30d'] as const) {
@@ -208,7 +207,7 @@ describe('Phase 3 Form 4 clusters release', () => {
 
   it('surfaces the 14d clusters on the Overview with honest headlines and withheld reasons', async () => {
     const dataDir = await makeDataDir();
-    await buildRelease({ dataDir, releaseId: 'rel-1' });
+    await buildRelease({ dataDir, sourceMode: 'sample_fixtures', releaseId: 'rel-1' });
     const manager = await startManager(dataDir);
 
     const overview = await manager.getOverview({ pillar: 'form4' });
@@ -243,8 +242,8 @@ describe('Phase 3 Form 4 clusters release', () => {
       edgarAcceptanceTime: `${daily.filingDate}T23:59:59.000Z`,
       ticker: null,
     };
-    await writeFile(join(dataDir, 'raw', 'form4', 'zz-bulk.json'), JSON.stringify([bulkCopy]));
-    await buildRelease({ dataDir, releaseId: 'rel-1' });
+    await writeFile(join(dataDir, SAMPLE_INPUTS_DIR, 'raw', 'form4', 'zz-bulk.json'), JSON.stringify([bulkCopy]));
+    await buildRelease({ dataDir, sourceMode: 'sample_fixtures', releaseId: 'rel-1' });
     const manager = await startManager(dataDir);
     expect((await manager.getClusterDetail(ACMI_14D))!.data).toEqual(
       EXPECTED.clustersByWindow['14d'].find((d) => d.cluster.clusterId === ACMI_14D),
@@ -253,16 +252,16 @@ describe('Phase 3 Form 4 clusters release', () => {
 
   it('pins ?releaseId= for list and detail and raises ReleaseEvictedError once evicted', async () => {
     const dataDir = await makeDataDir();
-    await buildRelease({ dataDir, releaseId: 'rel-a' });
+    await buildRelease({ dataDir, sourceMode: 'sample_fixtures', releaseId: 'rel-a' });
     const manager = await startManager(dataDir);
 
     // rel-b drops the VRTX filings, so its 30d cluster disappears.
     const vrtx = `${ISSUER.VRTX}:30d:2026-11-19`;
     await writeFile(
-      join(dataDir, ...BUNDLE_REL.split('/')),
+      join(dataDir, SAMPLE_INPUTS_DIR, ...BUNDLE_REL.split('/')),
       JSON.stringify(FIXTURE.filter((f) => f.issuerCik !== ISSUER.VRTX)),
     );
-    await buildRelease({ dataDir, releaseId: 'rel-b' });
+    await buildRelease({ dataDir, sourceMode: 'sample_fixtures', releaseId: 'rel-b' });
     await manager.refresh();
 
     expect((await manager.getClusters({ window: '30d' })).data.summary.totalClusters).toBe(4);
@@ -272,7 +271,7 @@ describe('Phase 3 Form 4 clusters release', () => {
     expect((await manager.getClusterDetail(vrtx, { releaseId: 'rel-a' }))?.releaseId).toBe('rel-a');
     expect(await manager.getClusterDetail(vrtx)).toBeNull();
 
-    await buildRelease({ dataDir, releaseId: 'rel-c' });
+    await buildRelease({ dataDir, sourceMode: 'sample_fixtures', releaseId: 'rel-c' });
     await manager.refresh();
     await expect(manager.getClusters({ releaseId: 'rel-a' })).rejects.toBeInstanceOf(ReleaseEvictedError);
     const evicted = await manager.getClusterDetail(vrtx, { releaseId: 'rel-a' }).catch((error: unknown) => error);
@@ -284,16 +283,16 @@ describe('Phase 3 Form 4 clusters release', () => {
   it('--from-manifest replays Form 4 inputs identically and refuses a tampered or missing bundle', async () => {
     const dataDir = await makeDataDir();
     const releasesDir = releasesDirFor(dataDir);
-    const release1 = await buildRelease({ dataDir, releaseId: 'rel-1' });
+    const release1 = await buildRelease({ dataDir, sourceMode: 'sample_fixtures', releaseId: 'rel-1' });
     const manager = await startManager(dataDir);
     const originalLists = await Promise.all((['7d', '14d', '30d'] as const).map((window) => manager.getClusters({ window })));
     const originalDetail = await manager.getClusterDetail(ACMI_14D);
     const originalOverview = await manager.getOverview();
 
     // A later ingest bundle must not leak into the replay.
-    await writeFile(join(dataDir, 'raw', 'form4', 'later.json'), JSON.stringify(laterBundle()));
+    await writeFile(join(dataDir, SAMPLE_INPUTS_DIR, 'raw', 'form4', 'later.json'), JSON.stringify(laterBundle()));
     const manifestPath = join(releasesDir, 'rel-1', MANIFEST_FILE);
-    const replay = await buildRelease({ dataDir, releaseId: 'rel-replay', fromManifestPath: manifestPath });
+    const replay = await buildRelease({ dataDir, sourceMode: 'sample_fixtures', releaseId: 'rel-replay', fromManifestPath: manifestPath });
     expect(replay.inputs).toEqual(release1.inputs);
     expect(replay.stats).toEqual(release1.stats);
     await manager.refresh();
@@ -303,27 +302,27 @@ describe('Phase 3 Form 4 clusters release', () => {
     expect((await manager.getClusterDetail(ACMI_14D))!.data).toEqual(originalDetail!.data);
     expect((await manager.getOverview()).data).toEqual(originalOverview.data);
 
-    const bundlePath = join(dataDir, ...BUNDLE_REL.split('/'));
+    const bundlePath = join(dataDir, SAMPLE_INPUTS_DIR, ...BUNDLE_REL.split('/'));
     const bytes = await readFile(bundlePath);
     bytes[bytes.indexOf('ACMI')] = 'Q'.charCodeAt(0);
     await writeFile(bundlePath, bytes);
-    const tampered = await buildRelease({ dataDir, releaseId: 'rel-tampered', fromManifestPath: manifestPath }).catch(
+    const tampered = await buildRelease({ dataDir, sourceMode: 'sample_fixtures', releaseId: 'rel-tampered', fromManifestPath: manifestPath }).catch(
       (error: unknown) => error,
     );
     expect(tampered).toBeInstanceOf(ManifestVerificationError);
-    expect((tampered as ManifestVerificationError).problems).toEqual([expect.stringMatching(/^raw\/form4\/phase3-form4\.json: sha256 /)]);
+    expect((tampered as ManifestVerificationError).problems).toEqual([expect.stringMatching(/^raw\/form4\/source-fixture\.json: sha256 /)]);
     expect(existsSync(join(releasesDir, 'rel-tampered'))).toBe(false);
 
     await rm(bundlePath);
-    const missing = await buildRelease({ dataDir, releaseId: 'rel-missing', fromManifestPath: manifestPath }).catch(
+    const missing = await buildRelease({ dataDir, sourceMode: 'sample_fixtures', releaseId: 'rel-missing', fromManifestPath: manifestPath }).catch(
       (error: unknown) => error,
     );
     expect(missing).toBeInstanceOf(ManifestVerificationError);
-    expect((missing as ManifestVerificationError).problems).toEqual(['raw/form4/phase3-form4.json: missing']);
+    expect((missing as ManifestVerificationError).problems).toEqual([`${BUNDLE_REL}: missing`]);
 
     // A normal build does read the later bundle.
     await writeFile(bundlePath, await readFile(FIXTURE_PATH));
-    const fresh = await buildRelease({ dataDir, releaseId: 'rel-fresh' });
+    const fresh = await buildRelease({ dataDir, sourceMode: 'sample_fixtures', releaseId: 'rel-fresh' });
     expect(fresh.inputs.map((i) => i.path)).toEqual(['raw/form4/later.json', BUNDLE_REL]);
     await manager.refresh();
     expect((await manager.getClusters({ q: 'latr', window: '7d' })).data.clusters.map((c) => c.status)).toEqual(['verified']);
@@ -332,7 +331,7 @@ describe('Phase 3 Form 4 clusters release', () => {
   it('excludes withheld clusters from openMarketVerifiedClusters even if a partial attributed trade is open-market', async () => {
     const dataDir = await mkdtemp(join(tmpdir(), 'ar-clusters-om-'));
     cleanups.push(() => rm(dataDir, { recursive: true, force: true }));
-    await mkdir(join(dataDir, 'raw', 'form4'), { recursive: true });
+    await mkdir(join(dataDir, SAMPLE_INPUTS_DIR, 'raw', 'form4'), { recursive: true });
     // Take only JNTF's filings and mark its single attributed CFO purchase as open-market verified.
     const jntfFilings = FIXTURE.filter((f) => f.issuerCik === '0001900004').map((f) =>
       f.reportingOwners.length === 1
@@ -343,8 +342,8 @@ describe('Phase 3 Form 4 clusters release', () => {
           }
         : f,
     );
-    await writeFile(join(dataDir, 'raw', 'form4', 'jntf.json'), JSON.stringify(jntfFilings));
-    await buildRelease({ dataDir, releaseId: 'rel-om' });
+    await writeFile(join(dataDir, SAMPLE_INPUTS_DIR, 'raw', 'form4', 'jntf.json'), JSON.stringify(jntfFilings));
+    await buildRelease({ dataDir, sourceMode: 'sample_fixtures', releaseId: 'rel-om' });
     const manager = await startManager(dataDir);
     const list = await manager.getClusters({ window: '14d' });
     expect(list.data.clusters).toHaveLength(1);

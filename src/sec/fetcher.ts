@@ -213,13 +213,14 @@ export interface ContentAddressedSnapshot {
 
 /**
  * Writes `content` to `<dir>/<baseName>-<sha256>.<ext>` atomically (dot-prefixed temp file in
- * the same directory, fsync, rename). If that exact file already exists it is left as is.
+ * the same directory, fsync, rename). Reuse an identical file only when it has no other links.
  */
 export async function writeContentAddressedSnapshot(
   dir: string,
   baseName: string,
   content: Buffer | string,
   ext = 'json',
+  commit: (renameFile: () => Promise<void>) => Promise<void> = (renameFile) => renameFile(),
 ): Promise<ContentAddressedSnapshot> {
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(baseName)) {
     throw new Error(`Invalid snapshot baseName ${JSON.stringify(baseName)}: use letters, digits, '.', '_' or '-'`);
@@ -232,7 +233,9 @@ export async function writeContentAddressedSnapshot(
   await mkdir(dir, { recursive: true });
   try {
     const existing = await stat(filePath);
-    if (existing.isFile() && existing.size === data.length && (await sha256File(filePath)) === sha256) {
+    // A hard link may belong to an interrupted refresh. A fresh rename gives this
+    // import its own inode so staging cleanup cannot remove the accepted snapshot.
+    if (existing.isFile() && existing.nlink === 1 && existing.size === data.length && (await sha256File(filePath)) === sha256) {
       return { filePath, sha256, bytes: data.length };
     }
   } catch (error) {
@@ -247,7 +250,7 @@ export async function writeContentAddressedSnapshot(
     } finally {
       await handle.close();
     }
-    await rename(tmpPath, filePath);
+    await commit(() => rename(tmpPath, filePath));
   } catch (error) {
     await rm(tmpPath, { force: true });
     throw error;

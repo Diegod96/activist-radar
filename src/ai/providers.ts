@@ -32,6 +32,7 @@ const TRANSIENT_ERROR_IDS: ReadonlySet<string> = new Set([
   'APIConnectionTimeoutError',
   'RateLimitError',
   'InternalServerError',
+  'InvalidProviderEnvelopeError',
 ]);
 /** Errors that are never worth retrying even if they carry a transient-looking name or code. */
 const PERMANENT_ERROR_NAMES: ReadonlySet<string> = new Set([
@@ -95,6 +96,9 @@ export interface ChatModelOptions {
   apiKey?: string;
   env?: NodeJS.ProcessEnv;
   fetch?: typeof globalThis.fetch;
+  /** Optional output budget for evaluation; production extraction keeps provider defaults. */
+  maxOutputTokens?: number;
+  quiet?: boolean;
 }
 
 /** Google's client contract: the injected fetch must add the API key header itself. */
@@ -114,28 +118,33 @@ export function createChatModel(profile: PinnedAiProfile, options: ChatModelOpti
   const apiKey = resolveProviderApiKey(profile.provider, options.env ?? process.env, options.apiKey);
   const { temperature } = profile.generationParams;
   const temperatureParam = temperature !== undefined ? { temperature } : {};
+  const { maxOutputTokens } = options;
+  const sdkOptions = { fetch: options.fetch, logLevel: options.quiet ? ('off' as const) : undefined };
   switch (profile.provider) {
     case 'anthropic':
       return new ChatAnthropic({
         model: profile.modelId,
         apiKey,
         maxRetries: 0,
+        maxTokens: maxOutputTokens,
         ...temperatureParam,
-        clientOptions: options.fetch ? { fetch: options.fetch } : undefined,
+        clientOptions: sdkOptions,
       });
     case 'openai':
       return new ChatOpenAI({
         model: profile.modelId,
         apiKey,
         maxRetries: 0,
+        maxTokens: maxOutputTokens,
         ...temperatureParam,
-        configuration: options.fetch ? { fetch: options.fetch } : undefined,
+        configuration: sdkOptions,
       });
     case 'google':
       return new ChatGoogle({
         model: profile.modelId,
         apiKey,
         maxRetries: 0,
+        maxOutputTokens,
         ...temperatureParam,
         apiClient: options.fetch ? googleApiClient(apiKey, options.fetch) : undefined,
       });
@@ -193,7 +202,7 @@ export function detectRefusal(raw: unknown, method: PinnedAiProfile['structuredO
   if (typeof kwargs?.refusal === 'string' && kwargs.refusal !== '') return `refusal: ${kwargs.refusal}`;
 
   const metadata = asRecord(message.response_metadata);
-  for (const key of ['stop_reason', 'finish_reason', 'finishReason']) {
+  for (const key of ['stop_reason', 'finish_reason', 'finishReason', 'normalized_finish_reason']) {
     const reason = metadata?.[key];
     if (typeof reason === 'string' && REFUSAL_FINISH_REASONS.has(reason)) {
       const text = messageText(raw).trim();

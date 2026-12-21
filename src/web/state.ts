@@ -7,6 +7,7 @@ import {
   type CampaignExtractionStatus,
   type CampaignUncertaintyState,
   type ClusterWindow,
+  type FilingCoverage,
   type Pillar,
 } from '../shared/contracts.ts';
 
@@ -128,14 +129,28 @@ export function validateWorkspaceSearch(raw: Record<string, unknown>): Workspace
 // ---------------------------------------------------------------------------
 
 export interface PinnedRelease {
+  filingCoverage: FilingCoverage | null;
   capturedReleaseId: string | null;
   setCapturedReleaseId: (releaseId: string | null) => void;
 }
 
 export const PinnedReleaseContext = createContext<PinnedRelease | null>(null);
 
+/** Preserve filter results only when the requested release is already known and unchanged. */
+export function keepSnapshotData<T extends { kind: 'ok'; envelope: { releaseId: string } } | { kind: 'no_release' | 'evicted' }>(
+  previous: T | undefined,
+  releaseId: string | undefined,
+): T | undefined {
+  // Keep expired-release recovery controls while the unpinned request runs.
+  if (previous?.kind === 'evicted' && releaseId === undefined) return previous;
+  return previous?.kind === 'ok' && previous.envelope.releaseId === releaseId ? previous : undefined;
+}
+
 export function usePinnedRelease(): PinnedRelease {
   const value = useContext(PinnedReleaseContext);
   if (!value) throw new Error('usePinnedRelease must be used inside the workspace layout');
   return value;
 }
+
+/** Source for the release that actually supplied the visible rows. */
+export const SnapshotSourceContext = createContext('Checking snapshot…');

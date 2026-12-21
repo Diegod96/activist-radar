@@ -172,7 +172,7 @@ describe('form345.zip extraction', () => {
   });
 });
 
-describe('loadForm345SubmissionsWithUnionByName (DuckDB)', () => {
+describe('loadForm345SubmissionsWithUnionByName', () => {
   let dir: string | null = null;
   afterAll(async () => {
     if (dir) await rm(dir, { recursive: true, force: true });
