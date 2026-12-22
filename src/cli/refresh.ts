@@ -12,6 +12,7 @@ import { buildSeedActivistMap, FORM4_FORMS, FORM13F_FORMS, FORM13F_POST_2023_CUT
 import { SecHttpError, type SecFetcherOptions } from '../sec/fetcher.ts';
 import { SeedActivistsConfigSchema, type CurrentReleasePointer, type SeedActivistsConfig } from '../shared/contracts.ts';
 import { canonicalJson, sha256Buffer, sha256String } from '../shared/hash.ts';
+import { hydrateExtractionRetryCache, hydrateManifestInputs, R2ObjectStore, r2ConfigFromEnv, uploadExtractionRetryCache, uploadImmutableInputs, type R2SyncConfig } from '../storage/r2-sync.ts';
 import { disableLangSmithUnlessEnabled } from './env.ts';
 import { extractCampaigns, type ExtractCampaignsOptions } from './extract.ts';
 import { DEFAULT_SEED_FILE, ingest13dFilings, ingest13fFilings, ingestForm4Filings, resolveIncludeNonSeed, type FilingFailure, type Ingest13dOptions } from './ingest.ts';
@@ -47,6 +48,9 @@ const STAGE_ERRORS: Record<Stage, string> = {
   status: 'Could not persist refresh status.',
   complete: 'Could not finish refresh.',
 };
+
+/** Each transfer holds a whole file in memory, and 13F bundles are large. */
+const R2_TRANSFERS = { concurrency: 2 };
 
 class RefreshFailure extends Error {}
 class FatalArchiveCleanupError extends Error {}
@@ -90,6 +94,18 @@ interface RefreshRuntime {
   sec?: Omit<SecFetcherOptions, 'userAgent'>;
   modelInvoker?: ExtractCampaignsOptions['modelInvoker'];
   liteParse?: Ingest13dOptions['liteParse'];
+  /** Replaces the store built from the `R2_*` variables. */
+  r2Store?: R2ObjectStore;
+}
+
+/** Runs one R2 step. Its error detail names keys and statuses, never credentials, and goes to stderr only. */
+async function r2Step<T>(failure: string, step: () => Promise<T>): Promise<T> {
+  try {
+    return await step();
+  } catch (error) {
+    console.warn(`[refresh] ${failure} ${(error as Error).message}`);
+    throw new RefreshFailure(failure);
+  }
 }
 
 function selectDailyRows(entries: MasterIdxEntry[], seen: Set<string>, limit: number): MasterIdxEntry[] {
@@ -277,6 +293,14 @@ export async function runRefresh(args: string[], runtime: RefreshRuntime = {}): 
     const summary = error instanceof RefreshDatabaseConfigError ? error.message : STAGE_ERRORS.config;
     return { status: 'failed', stage: 'config', completedAt: now().toISOString(), releaseId: null, error: summary };
   }
+  let r2Config: R2SyncConfig | null;
+  try {
+    r2Config = r2ConfigFromEnv(env);
+  } catch (error) {
+    // These messages name variables, never their values.
+    return { status: 'failed', stage: 'config', completedAt: now().toISOString(), releaseId: null, error: (error as Error).message };
+  }
+  const r2Store = runtime.r2Store ?? (r2Config && new R2ObjectStore(r2Config));
   const dataDir = resolve(values['data-dir'] || env.ACTIVIST_DATA_DIR || 'data');
   const releasesDir = releasesDirFor(dataDir);
   const refreshDir = join(releasesDir, '.refresh');
@@ -322,14 +346,22 @@ export async function runRefresh(args: string[], runtime: RefreshRuntime = {}): 
       throw new RefreshFailure('The current release manifest or a retained input is missing or changed.');
     };
     const replaceSample = values['replace-sample'] === true || env.ACTIVIST_REPLACE_SAMPLE === 'true';
-    const activeIsSample = releaseId !== null
-      && (await readReleaseManifest(releasesDir, releaseId, { databaseUrl }).catch(invalidManifest))?.sourceMode === 'sample_fixtures';
+    const currentManifest = releaseId !== null
+      ? await readReleaseManifest(releasesDir, releaseId, { databaseUrl }).catch(invalidManifest)
+      : null;
+    const activeIsSample = currentManifest?.sourceMode === 'sample_fixtures';
     if (activeIsSample && !replaceSample) {
       throw new RefreshFailure('The current release is a sample. Pass --replace-sample to replace it with EDGAR data.');
     }
     // A sample contributes nothing to the EDGAR release that replaces it, so coverage starts fresh.
     const baseId = activeIsSample ? null : releaseId;
     const previous = baseId ? await readCheckpoint(join(releasesDir, baseId), { databaseUrl }) : null;
+    // Retained inputs that were already on this disk, so R2 is not yet known to hold them.
+    let unconfirmedInputs: string[] = [];
+    if (r2Store && baseId && currentManifest) {
+      unconfirmedInputs = (await r2Step('Could not hydrate retained release inputs from R2.',
+        () => hydrateManifestInputs(r2Store, dataDir, currentManifest, R2_TRANSFERS))).skipped;
+    }
     const activeManifest = baseId
       ? await verifyRetainedManifest(dataDir, releasesDir, baseId, { databaseUrl }).catch(invalidManifest)
       : null;
@@ -459,16 +491,24 @@ export async function runRefresh(args: string[], runtime: RefreshRuntime = {}): 
     if (extract) {
       const retained = (activeManifest?.inputs ?? []).filter((input) => isCampaign13dInput(input) || input.kind === 'extraction');
       await linkFiles(dataDir, stageDir, retained.map(({ path }) => path));
+      if (r2Store) {
+        await r2Step('Could not restore saved extractions from R2.', () => hydrateExtractionRetryCache(r2Store, refreshDir));
+      }
       await linkFiles(refreshDir, stageDir, await collectFiles(refreshDir, 'cache/extractions'));
       const summary = await extractCampaigns({ dataDir: stageDir, aiProfile: activeAiProfile ?? undefined, maxCampaigns,
         maxInputTokens, env, now, modelInvoker: runtime.modelInvoker });
       const sidecars = summary.results.flatMap((r) => r.sidecarPath ? [relative(stageDir, r.sidecarPath)] : []);
-      await linkFiles(stageDir, refreshDir, sidecars);
+      const publishedExtractions = new Set(activeManifest?.inputs.filter((i) => i.kind === 'extraction').map((i) => i.path));
+      const unpublishedSidecars = sidecars.filter((path) => !publishedExtractions.has(path));
+      await linkFiles(stageDir, refreshDir, unpublishedSidecars);
+      // Saved before the checks below, so a failed attempt on an ephemeral runner keeps its paid results.
+      if (r2Store && unpublishedSidecars.length > 0) {
+        await r2Step('Could not save validated extractions to R2.', () => uploadExtractionRetryCache(r2Store, refreshDir, unpublishedSidecars));
+      }
       if (summary.erroredCampaigns.length > 0) throw new RefreshFailure('Extraction reported campaign errors.');
       if (summary.stoppedReason) throw new RefreshFailure('Extraction reached its budget. Validated results are saved for retry.');
       activeAiProfile = summary.aiProfile;
-      const publishedExtractions = new Set(activeManifest?.inputs.filter((i) => i.kind === 'extraction').map((i) => i.path));
-      newExtractions = sidecars.some((path) => !publishedExtractions.has(path));
+      newExtractions = unpublishedSidecars.length > 0;
     }
     checkpoint.activeAiProfile = activeAiProfile;
 
@@ -500,7 +540,15 @@ export async function runRefresh(args: string[], runtime: RefreshRuntime = {}): 
           if ((await readPointer(releasesDir, databaseUrl))?.releaseId !== pointer?.releaseId) {
             throw new RefreshFailure('The current release changed during refresh. Retry the attempt.');
           }
-          await promoteAttempt(stageDir, dataDir, nextId, inputs.filter((path) => inputHashes.has(path)), databaseUrl);
+          const promotedPaths = inputs.filter((path) => inputHashes.has(path));
+          await promoteAttempt(stageDir, dataDir, nextId, promotedPaths, databaseUrl);
+          // Objects first, pointer last: a failed upload aborts the build before its transaction starts.
+          // Include all unconfirmed local inputs (even displaced ones) so rollback targets stay hydratable on empty runners.
+          if (r2Store) {
+            const paths = [...new Set([...promotedPaths, ...unconfirmedInputs])];
+            await r2Step('Could not upload release inputs to R2. The current release was kept.',
+              () => uploadImmutableInputs(r2Store, dataDir, paths, R2_TRANSFERS));
+          }
         },
         onBeforeCommit: async (conn) => {
           await writeCheckpointToDb(conn, nextId, checkpoint);

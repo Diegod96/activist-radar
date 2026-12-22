@@ -136,6 +136,42 @@ describe('refresh operations check', () => {
     });
   });
 
+  it('allows a least-privilege non-owner monitor role to read status, pointer, and releases with documented RLS policies', async () => {
+    await buildRelease({ dataDir, releaseId: CURRENT, builtAt: CURRENT_BUILT_AT });
+    await writeRefreshStatus({ dataDir }, SUCCESS);
+    const db = await openDatabase({ releasesDir });
+    try {
+      await db.withConnection(async (conn) => {
+        await conn.exec(`
+          DO $$ BEGIN
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'activist_monitor') THEN
+              CREATE ROLE activist_monitor NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+            END IF;
+          END $$;
+          GRANT USAGE ON SCHEMA activist_radar TO activist_monitor;
+          GRANT SELECT ON ALL TABLES IN SCHEMA activist_radar TO activist_monitor;
+          CREATE POLICY monitor_read_refresh_status ON activist_radar.refresh_status FOR SELECT TO activist_monitor USING (true);
+          CREATE POLICY monitor_read_release_pointer ON activist_radar.release_pointer FOR SELECT TO activist_monitor USING (true);
+          CREATE POLICY monitor_read_releases ON activist_radar.releases FOR SELECT TO activist_monitor USING (true);
+        `);
+        await conn.exec('SET LOCAL ROLE activist_monitor');
+        const statusRows = await conn.query('SELECT status, release_id FROM activist_radar.refresh_status');
+        const pointerRows = await conn.query('SELECT current_release_id FROM activist_radar.release_pointer');
+        const releaseRows = await conn.query('SELECT release_id FROM activist_radar.releases');
+        const schemaRows = await conn.query(
+          `SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'activist_radar'`,
+        );
+        expect(statusRows).toEqual([{ status: 'success', release_id: CURRENT }]);
+        expect(pointerRows).toEqual([{ current_release_id: CURRENT }]);
+        expect(releaseRows).toEqual([{ release_id: CURRENT }]);
+        expect(schemaRows.length).toBeGreaterThan(25);
+        await conn.exec('RESET ROLE');
+      });
+    } finally {
+      await db.close();
+    }
+  });
+
   it('upgrades an existing v2 PGlite volume with the durable refresh tables', async () => {
     await buildRelease({ dataDir, releaseId: CURRENT, builtAt: CURRENT_BUILT_AT });
     await mutateDatabase('DROP TABLE activist_radar.release_checkpoints; DROP TABLE activist_radar.refresh_poison_filings');
