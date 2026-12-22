@@ -15,6 +15,7 @@ import {
 import { Icon } from './icons.tsx';
 import { pivotSearch } from './pivot-bar.tsx';
 import { keepSnapshotData, usePinnedRelease, type StatusFilter, type WorkspaceSearch } from './state.ts';
+import { CompactBreakdown, StatCard } from './ui/metrics.tsx';
 
 const rootApi = getRouteApi('__root__');
 const SEARCH_DEBOUNCE_MS = 250;
@@ -172,11 +173,11 @@ export function Workspace({ scope }: { scope: Pillar | null }): ReactElement {
           <div className="banner banner--warning" role="alert" data-testid="banner-release-expired">
             <div>
               <strong>This snapshot has been replaced.</strong>{' '}
-              Snapshot <span className="mono">{shortReleaseId(conflict.requestedReleaseId)}</span> is no longer
+              Snapshot {shortReleaseId(conflict.requestedReleaseId)} is no longer
               available
               {conflict.currentReleaseId ? (
                 <>
-                  ; the latest is <span className="mono">{shortReleaseId(conflict.currentReleaseId)}</span>
+                  ; the latest is {shortReleaseId(conflict.currentReleaseId)}
                 </>
               ) : null}
               . Your search, filters and selection are kept.
@@ -250,7 +251,7 @@ export function Workspace({ scope }: { scope: Pillar | null }): ReactElement {
           <div className="empty-card" data-testid="empty-release-expired">
             <h2>Snapshot no longer available</h2>
             <p>
-              Snapshot <span className="mono">{shortReleaseId(conflict.requestedReleaseId)}</span> is no longer retained.
+              Snapshot {shortReleaseId(conflict.requestedReleaseId)} is no longer retained.
               Load the latest snapshot to view current filings with your filters kept.
             </p>
             <button type="button" className="button button--primary" disabled={isRefreshingLatest} onClick={loadLatest}>
@@ -273,32 +274,37 @@ function KpiStrip({ summary }: { summary: OverviewData['summary'] }) {
   const { releaseId } = rootApi.useSearch();
   const { filingCoverage } = usePinnedRelease();
   const pillars = [
-    { label: '13D Campaigns', icon: 'campaign', value: summary.pillars.d13, to: '/campaigns', latest: filingCoverage?.schedule13d?.latest },
-    { label: 'Form 4 Clusters', icon: 'cluster', value: summary.pillars.form4, to: '/clusters', latest: filingCoverage?.form4?.latest },
-    { label: '13F results', icon: 'overlap', value: summary.pillars.f13, to: '/overlap', latest: filingCoverage?.form13f?.latest },
+    { label: '13D Campaigns', value: summary.pillars.d13, to: '/campaigns', latest: filingCoverage?.schedule13d?.latest },
+    { label: 'Form 4 Clusters', value: summary.pillars.form4, to: '/clusters', latest: filingCoverage?.form4?.latest },
+    { label: '13F results', value: summary.pillars.f13, to: '/overlap', latest: filingCoverage?.form13f?.latest },
   ] as const;
   return (
     <section className="snapshot-summary tabular" aria-label="Snapshot summary">
-      <div className="summary-total">
-        <div><strong>{formatCount(summary.totalItems)}</strong> Total filings</div>
-        <div className="summary-status">
-          <span className="verified">{formatCount(summary.verifiedCount)} verified</span>
-          <span className="withheld">{formatCount(summary.withheldCount)} withheld</span>
-        </div>
-      </div>
-      {pillars.map(({ label, icon, value, to, latest }) => (
-        <Link key={to} to={to} search={{ releaseId }} className={`summary-link type--${icon}`}>
-          <span className="summary-icon"><Icon name={icon} size={22} /></span>
-          <span className="summary-link__label">{label}</span>
-          <strong>{formatCount(value)}</strong>
-          <Icon name="arrow" />
-          {latest && (
-            <time dateTime={latest} title="Latest filing">
-              <span className="visually-hidden">Latest filing </span>{formatFiledDate(latest)}
-            </time>
-          )}
-        </Link>
-      ))}
+      <dl className="summary-total">
+        <StatCard label="Total filings" value={formatCount(summary.totalItems)}>
+          <div className="summary-status">
+            <span className="verified">Verified <b>{formatCount(summary.verifiedCount)}</b></span>
+            <span className="withheld">Withheld <b>{formatCount(summary.withheldCount)}</b></span>
+          </div>
+        </StatCard>
+      </dl>
+      <CompactBreakdown
+        title="Filings by type"
+        rows={[...pillars].sort((a, b) => b.value - a.value).map(({ label, value, to, latest }) => ({
+          id: to, value, label, display: formatCount(value),
+          detail: (
+            <>
+              {latest && (
+                <time dateTime={latest} title="Latest filing">
+                  <span className="visually-hidden">Latest filing </span>{formatFiledDate(latest)}
+                </time>
+              )}
+              <Icon name="arrow" size={15} />
+            </>
+          ),
+          link: (content) => <Link to={to} search={{ releaseId }}>{content}</Link>,
+        }))}
+      />
     </section>
   );
 }
@@ -309,7 +315,6 @@ function StatusBadge({ status }: { status: OverviewItem['status'] }) {
       className={`badge badge--${status}`}
       data-testid={status === 'withheld' ? 'badge-withheld' : undefined}
     >
-      {status !== 'pending_extraction' && <Icon name={status === 'verified' ? 'check' : 'pause'} size={14} />}
       {STATUS_LABEL[status]}
     </span>
   );

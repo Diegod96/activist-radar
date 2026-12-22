@@ -63,7 +63,7 @@ async function checkAssets(html, base) {
 }
 
 export async function waitForHealth(base, isRunning = async () => true) {
-  const { deploy: { healthcheckTimeout } } = JSON.parse(readFileSync(join(repo, 'railway.json'), 'utf8'));
+  const healthcheckTimeout = 60;
   const deadline = Date.now() + healthcheckTimeout * 1_000;
   while (Date.now() < deadline && await isRunning()) {
     const response = await fetch(new URL('/api/health', base), {

@@ -127,7 +127,7 @@ function SnapshotStatusPill({ status }: { status: ReturnType<typeof useSnapshotS
         <Disclosure summary={<strong>{label}</strong>}>
           {sourceMode === 'sample_fixtures' && <p>Includes simulated filings and thesis summaries</p>}
           <p>Built <time dateTime={release.builtAt}>{formatDateTime(release.builtAt)}</time></p>
-          <p className="mono">{release.releaseId}</p>
+          <p>{release.releaseId}</p>
           <strong>Latest filings</strong>
           {dates.length > 0 ? dates.map(({ label, earliest, latest }) => (
             <div key={label} className="coverage-date" title={`First filing ${formatFiledDate(earliest)}`}>
