@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS activist_radar.refresh_status (
   completed_at TEXT NOT NULL,
   release_id TEXT,
   error TEXT,
+  warnings_json JSONB,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 

@@ -1,20 +1,20 @@
 import { randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { lstat, mkdir, readFile, rename } from 'node:fs/promises';
-import { basename, join, relative, resolve } from 'node:path';
+import { lstat, mkdir, readFile, rename, rm } from 'node:fs/promises';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { buildRelease, CURRENT_POINTER_FILE, isCampaign13dInput, isValidReleaseId, readCurrentPointer, releasesDirFor, type BuildReleaseOptions } from '../db/builder.ts';
 import { acquireBuildLock, BuildLockHeldError } from '../db/lock.ts';
-import { buildForm13fBulkZipUrl, buildQuarterlyMasterIdxUrl, buildSeedActivistMap, FORM4_FORMS, FORM13F_FORMS, FORM13F_POST_2023_CUTOFF, parseMasterIdx, SCHEDULE_13D_FORMS, type MasterIdxEntry } from '../sec/edgar-index.ts';
+import { buildSeedActivistMap, FORM4_FORMS, FORM13F_FORMS, FORM13F_POST_2023_CUTOFF, form13fArchiveWindow, parseMasterIdx, SCHEDULE_13D_FORMS, type MasterIdxEntry } from '../sec/edgar-index.ts';
 import { SecHttpError, type SecFetcherOptions } from '../sec/fetcher.ts';
 import { SeedActivistsConfigSchema, type CurrentReleasePointer, type SeedActivistsConfig } from '../shared/contracts.ts';
 import { canonicalJson, sha256Buffer, sha256String } from '../shared/hash.ts';
 import { disableLangSmithUnlessEnabled } from './env.ts';
 import { extractCampaigns, type ExtractCampaignsOptions } from './extract.ts';
 import { DEFAULT_SEED_FILE, ingest13dFilings, ingest13fFilings, ingestForm4Filings, type Ingest13dOptions } from './ingest.ts';
-import { archiveWindow, dateWindow, isoDay, quarterNumber, quarterParts, readCheckpoint, writeCheckpoint, type Checkpoint, type DailySource } from './refresh-state.ts';
+import { archiveWindow, contiguousThroughQuarter, dateWindow, isoDay, quarterNumber, quarterParts, readCheckpoint, writeCheckpoint, type Checkpoint, type DailySource } from './refresh-state.ts';
 import { runRefreshSchedule } from './refresh-schedule.ts';
 import { checkStatusPath, cleanAttempt, collectFiles, freezeParsedExhibits, linkFiles, markPublicationIntent, optional, promoteAttempt, writeStatus } from './refresh-files.ts';
 import { IncompleteSecResponseError, RefreshFetcher } from './refresh-index.ts';
@@ -28,6 +28,7 @@ export interface RefreshResult {
   completedAt: string;
   releaseId: string | null;
   error: string | null;
+  warnings?: string[];
 }
 
 const STAGE_ERRORS: Record<Stage, string> = {
@@ -43,6 +44,7 @@ const STAGE_ERRORS: Record<Stage, string> = {
 };
 
 class RefreshFailure extends Error {}
+class FatalArchiveCleanupError extends Error {}
 
 const CLI_OPTIONS = {
   'data-dir': { type: 'string' },
@@ -124,7 +126,7 @@ async function checkSeedAccessions(path: string, expected: Set<string>): Promise
   const stream = createReadStream(path);
   try {
     for await (const line of createInterface({ input: stream, crlfDelay: Infinity })) {
-      const row = line.startsWith(',') ? line.slice(1) : line;
+      const row = line.trim().replace(/^,|,$/g, '');
       if (!row.startsWith('{') || row.startsWith('{"schemaVersion"')) continue;
       const filing = JSON.parse(row) as { isSeedCohort?: boolean; accessionNumber: string };
       if (filing.isSeedCohort && remaining.delete(filing.accessionNumber) && remaining.size === 0) break;
@@ -135,17 +137,36 @@ async function checkSeedAccessions(path: string, expected: Set<string>): Promise
   if (remaining.size > 0) throw new RefreshFailure('The Form 13F archive is missing seed accessions listed in the master index.');
 }
 
+async function moveStagedFileIfAbsent(source: string, dest: string): Promise<boolean> {
+  await mkdir(dirname(dest), { recursive: true });
+  const existing = await optional(lstat(dest));
+  if (existing?.isFile()) {
+    await rm(source, { force: true });
+    return false;
+  }
+  await rename(source, dest);
+  return true;
+}
+
 async function importArchive(
   fetcher: RefreshFetcher, dataDir: string, stageDir: string, seedConfig: SeedActivistsConfig,
   seedCiks: ReadonlySet<string>, checkpoint: Checkpoint, q: number, today: string,
 ): Promise<void> {
   const { id, year, quarter } = quarterParts(q);
-  const indexUrl = buildQuarterlyMasterIdxUrl(year, quarter);
-  const index = await fetcher.index(year, quarter);
-  const expected = new Set(parseMasterIdx(index, {
-    forms: FORM13F_FORMS, allowedCiks: seedCiks, minDateFiled: FORM13F_POST_2023_CUTOFF,
-  }).filter(({ dateFiled }) => quarterNumber(new Date(dateFiled)) === q).map(({ accession }) => accession));
-  const url = buildForm13fBulkZipUrl(year, quarter);
+  const win = form13fArchiveWindow(year, quarter);
+  const minDateFiled = win.startDate < FORM13F_POST_2023_CUTOFF ? FORM13F_POST_2023_CUTOFF : win.startDate;
+  const windowEntries = new Map<string, MasterIdxEntry>();
+  for (const idx of win.masterIndexQuarters) {
+    const idxQuarterNum = idx.year * 4 + idx.quarter - 1;
+    const index = await fetcher.index(idx.year, idx.quarter);
+    for (const entry of parseMasterIdx(index, { forms: FORM13F_FORMS, allowedCiks: seedCiks, minDateFiled })) {
+      if (entry.dateFiled < win.startDate || entry.dateFiled > win.endDate) continue;
+      if (quarterNumber(new Date(entry.dateFiled)) !== idxQuarterNum) continue;
+      if (!windowEntries.has(entry.accession)) windowEntries.set(entry.accession, entry);
+    }
+  }
+  const expected = new Set(windowEntries.keys());
+  const url = win.url;
   const data = await fetcher.fetchBuffer(url);
   const sha256 = sha256Buffer(data);
   const current = checkpoint.archives[id];
@@ -154,18 +175,48 @@ async function importArchive(
     current.checkedOn = today;
     return;
   }
+  const archiveStageDir = join(stageDir, '.13f-attempt', id);
+  await mkdir(archiveStageDir, { recursive: true });
   fetcher.archive = { url, data };
+  const movedToStage: string[] = [];
   try {
-    const result = await ingest13fFilings({ fetcher, dataDir: stageDir, seedConfig, year, quarter, indexUrls: [indexUrl] });
-    if (result.failures.length > 0 || result.filingCount === 0) {
+    const result = await ingest13fFilings({
+      fetcher,
+      dataDir: archiveStageDir,
+      seedConfig,
+      year,
+      quarter,
+      indexUrls: fetcher.select([...windowEntries.values()]),
+    });
+    if (result.filingCount === 0) {
       throw new RefreshFailure('Form 13F archive ingest was incomplete. The archive will be retried.');
     }
     await checkSeedAccessions(result.path, expected);
+    if (result.failures.length > 0) {
+      throw new RefreshFailure('Form 13F archive ingest was incomplete. The archive will be retried.');
+    }
     const bundlePath = `${archiveBundlePrefix(year, quarter)}${basename(result.path)}`;
-    await rename(result.path, join(stageDir, bundlePath));
+    try {
+      for (const snapshot of [...result.submissionsSnapshots, result.companyTickersSnapshot]) {
+        const dest = join(stageDir, relative(archiveStageDir, snapshot));
+        if (await moveStagedFileIfAbsent(snapshot, dest)) movedToStage.push(dest);
+      }
+      const bundleDest = join(stageDir, bundlePath);
+      if (await moveStagedFileIfAbsent(result.path, bundleDest)) movedToStage.push(bundleDest);
+    } catch (moveError) {
+      for (const dest of movedToStage) {
+        try {
+          await rm(dest, { force: true });
+        } catch {
+          throw new FatalArchiveCleanupError('Could not roll back partially staged Form 13F files.');
+        }
+      }
+      throw moveError;
+    }
     checkpoint.archives[id] = { sha256, checkedOn: today, bundlePath };
   } finally {
     fetcher.archive = undefined;
+    await rm(archiveStageDir, { recursive: true, force: true }).catch(() => undefined);
   }
 }
 
@@ -183,8 +234,15 @@ export async function runRefresh(args: string[], runtime: RefreshRuntime = {}): 
   const stageDir = join(refreshDir, 'attempt');
   let releaseId: string | null = null;
   let stage: Stage = 'lock';
-  const result = (status: RefreshResult['status'], error: string | null): RefreshResult =>
-    ({ status, stage, completedAt: now().toISOString(), releaseId, error });
+  const warnings: string[] = [];
+  const result = (status: RefreshResult['status'], error: string | null): RefreshResult => ({
+    status,
+    stage,
+    completedAt: now().toISOString(),
+    releaseId,
+    error,
+    ...(warnings.length > 0 ? { warnings: [...warnings] } : {}),
+  });
 
   let lock;
   try {
@@ -241,7 +299,8 @@ export async function runRefresh(args: string[], runtime: RefreshRuntime = {}): 
     if (previous && previous.seedHash !== seedHash) throw new RefreshFailure('The seed config differs from the current checkpoint. Establish fresh coverage before refresh.');
     const checkpoint: Checkpoint = {
       version: 1, seedHash, activeAiProfile: null, firstDate: days.first, throughDate: days.end,
-      seen: structuredClone(previous?.seen ?? {}), firstQuarter: quarters.first, throughQuarter: quarters.through,
+      seen: structuredClone(previous?.seen ?? {}), firstQuarter: quarters.first,
+      throughQuarter: previous?.throughQuarter ?? null,
       archives: structuredClone(previous?.archives ?? {}),
     };
     await mkdir(stageDir);
@@ -276,7 +335,26 @@ export async function runRefresh(args: string[], runtime: RefreshRuntime = {}): 
     for (const day of Object.keys(checkpoint.seen)) if (day < days.retainFrom) delete checkpoint.seen[day];
 
     stage = '13f';
-    for (const q of quarters.due) await importArchive(fetcher, dataDir, stageDir, seedConfig, seedCiks, checkpoint, q, today);
+    const pendingRetries = new Set<string>(previous?.pendingArchiveRetries ?? []);
+    for (const q of quarters.due) {
+      const { id } = quarterParts(q);
+      try {
+        await importArchive(fetcher, dataDir, stageDir, seedConfig, seedCiks, checkpoint, q, today);
+        pendingRetries.delete(id);
+      } catch (error) {
+        if (error instanceof FatalArchiveCleanupError) throw error;
+        pendingRetries.add(id);
+        let detail = STAGE_ERRORS['13f'];
+        if (error instanceof RefreshFailure || error instanceof IncompleteSecResponseError) detail = error.message;
+        else if (error instanceof SecHttpError) detail = `SEC returned HTTP ${error.status}.`;
+        const warning = `Form 13F archive ${id} skipped: ${detail}`;
+        warnings.push(warning);
+        console.warn(`[refresh] ${warning}`);
+      }
+    }
+    checkpoint.throughQuarter = contiguousThroughQuarter(quarters.first, checkpoint.archives);
+    if (pendingRetries.size > 0) checkpoint.pendingArchiveRetries = [...pendingRetries].sort();
+    else delete checkpoint.pendingArchiveRetries;
 
     stage = 'extract';
     let activeAiProfile = values['ai-profile'] ?? (env.ACTIVIST_AI_PROFILE || null);

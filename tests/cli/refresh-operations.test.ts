@@ -107,6 +107,35 @@ describe('refresh operations check', () => {
     expect(runCli('check', '--data-dir', dataDir)).toMatchObject({ code: 0, output: { status: 'healthy', releaseId: CURRENT } });
   }, CLI_TEST_TIMEOUT_MS);
 
+  it('persists and surfaces non-fatal warnings from database-backed refresh status while staying healthy', async () => {
+    await buildRelease({ dataDir, releaseId: CURRENT, builtAt: CURRENT_BUILT_AT });
+    const warnings = ['Form 13F archive 2026-Q3 skipped: SEC returned HTTP 404.'];
+    await writeRefreshStatus({ dataDir }, { ...SUCCESS, warnings });
+    expect(await checkRefresh({ dataDir, now: NOW, maxAgeHours: 1 })).toMatchObject({
+      status: 'healthy',
+      stage: 'complete',
+      releaseId: CURRENT,
+      errorSummary: null,
+      warnings,
+    });
+  });
+
+  it('upgrades an existing v1 PGlite volume lacking warnings_json so refresh status writes and checks succeed', async () => {
+    await buildRelease({ dataDir, releaseId: CURRENT, builtAt: CURRENT_BUILT_AT });
+    await mutateDatabase('ALTER TABLE activist_radar.refresh_status DROP COLUMN IF EXISTS warnings_json');
+    const pgliteDir = join(releasesDir, 'pglite');
+    await rm(join(pgliteDir, '.activist-radar-schema-v2'), { force: true });
+    await writeFile(join(pgliteDir, '.activist-radar-schema-v1'), '1\n');
+    const warnings = ['Form 13F archive 2026-Q3 skipped: SEC returned HTTP 503.'];
+    await writeRefreshStatus({ dataDir }, { ...SUCCESS, warnings });
+    expect(await checkRefresh({ dataDir, now: NOW, maxAgeHours: 1 })).toMatchObject({
+      status: 'healthy',
+      stage: 'complete',
+      releaseId: CURRENT,
+      warnings,
+    });
+  });
+
   it('preserves the safe stage and suppresses underlying failure text', async () => {
     await record({ ...SUCCESS, status: 'failed', stage: 'form4', error: 'provider payload with a private URL' });
     const { code, output } = runCli('check');

@@ -79,9 +79,11 @@ describe('ingest CLI wiring for 13F', () => {
     expect(ingestNeedsNetwork('13d', {})).toBe(true);
   });
 
-  it('resolves the 13F data set quarter', () => {
+  it('resolves the 13F data set quarter from --quarter or --date', () => {
     expect(resolve13fQuarter('2026-q3')).toEqual({ year: 2026, quarter: 3 });
     expect(resolve13fQuarter(undefined, new Date('2026-12-07T00:00:00Z'))).toEqual({ year: 2026, quarter: 4 });
+    expect(resolve13fQuarter(undefined, new Date('2026-12-07T00:00:00Z'), '2026-08-14')).toEqual({ year: 2026, quarter: 3 });
+    expect(resolve13fQuarter(undefined, new Date('2026-12-07T00:00:00Z'), '2025-12-15')).toEqual({ year: 2026, quarter: 1 });
     expect(() => resolve13fQuarter('2026Q3')).toThrow(/--quarter/);
   });
 });
@@ -180,5 +182,106 @@ describe('ingest13fFilings (online through SecFetcher)', () => {
     expect(sampledBundle.filings).toEqual([bundle.filings[0]]);
     expect(sampledBundle.securityMappings).toBeUndefined();
     expect(sampledBundle.form4PriceAnchors).toBeUndefined();
+  });
+
+  it('filters rolling-window master indexes to inclusive dates and flags missing in-window seed accessions', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'form13f-window-reconcile-'));
+    const idxQ3 = buildQuarterlyMasterIdxUrl(2026, 3);
+    const idxQ4 = buildQuarterlyMasterIdxUrl(2026, 4);
+    const OTHER_SEED = '0001517137';
+    const responses: Record<string, string | Buffer> = {
+      [idxQ3]: `CIK|Company Name|Form Type|Date Filed|Filename
+-----------------------------------------
+1517137|Starboard Value LP|13F-HR|2026-08-14|edgar/data/1517137/0001517137-26-000001.txt
+1791786|Elliott Investment Management L.P.|13F-HR/A|2026-09-15|edgar/data/1791786/0001791786-26-000099.txt
+`,
+      [idxQ4]: `CIK|Company Name|Form Type|Date Filed|Filename
+-----------------------------------------
+1791786|Elliott Investment Management L.P.|13F-HR|2026-11-14|edgar/data/1791786/0001791786-26-000010.txt
+1517137|Starboard Value LP|13F-HR|2026-12-05|edgar/data/1517137/0001517137-26-000002.txt
+`,
+      [buildForm13fBulkZipUrl(2026, 4)]: ZIP,
+      [buildSubmissionsUrl(SEED)]: JSON.stringify({
+        filings: { recent: { accessionNumber: ['0001791786-26-000010'], acceptanceDateTime: ['2026-11-14T21:05:44.000Z'] } },
+      }),
+      [buildCompanyTickersUrl()]: JSON.stringify({ '0': { cik_str: 320193, ticker: 'AAPL', title: 'Apple Inc.' } }),
+    };
+    const requested: string[] = [];
+    let now = 0;
+    const fetcher = new SecFetcher({
+      userAgent: 'ActivistRadarTest/0.1 test@example.org',
+      maxRetries: 0,
+      now: () => now,
+      sleep: async (ms) => {
+        now += ms;
+      },
+      fetchImpl: (async (input: string | URL | Request) => {
+        const url = String(input);
+        requested.push(url);
+        return url in responses ? new Response(responses[url]) : new Response('missing', { status: 404 });
+      }) as typeof fetch,
+    });
+
+    const result = await ingest13fFilings({
+      fetcher,
+      dataDir: dir,
+      seedConfig: {
+        schemaVersion: '1',
+        updatedAt: '2026-12-06',
+        activists: [
+          { cik: SEED, name: 'Elliott' },
+          { cik: OTHER_SEED, name: 'Starboard' },
+        ],
+      },
+      year: 2026,
+      quarter: 4,
+      indexUrls: [idxQ3, idxQ4],
+    });
+
+    // Out-of-window Aug (Q3) and Dec (Q4) rows are excluded, so Starboard submissions are never fetched.
+    expect(requested).not.toContain(buildSubmissionsUrl(OTHER_SEED));
+    expect(result.discoveredSeedFilings).toBe(2);
+    // Missing Sep 15 in-window seed accession is reported in failures.
+    expect(result.failures).toEqual([
+      expect.objectContaining({
+        cik: SEED,
+        message: expect.stringContaining('0001791786-26-000099'),
+      }),
+    ]);
+  });
+
+  it('rejects a wrong-window 13F archive before writing any snapshots or bundles', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'form13f-wrong-window-'));
+    const idxQ2 = buildQuarterlyMasterIdxUrl(2026, 2);
+    // ZIP contains Nov 2026 filings, which do not belong to 2026-Q2 (2026-03-01..2026-05-31).
+    const responses: Record<string, string | Buffer> = {
+      [idxQ2]: 'CIK|Company Name|Form Type|Date Filed|Filename\n-----\n',
+      [buildForm13fBulkZipUrl(2026, 2)]: ZIP,
+    };
+    let now = 0;
+    const fetcher = new SecFetcher({
+      userAgent: 'ActivistRadarTest/0.1 test@example.org',
+      maxRetries: 0,
+      now: () => now,
+      sleep: async (ms) => {
+        now += ms;
+      },
+      fetchImpl: (async (input: string | URL | Request) => {
+        const url = String(input);
+        return url in responses ? new Response(responses[url]) : new Response('missing', { status: 404 });
+      }) as typeof fetch,
+    });
+
+    await expect(
+      ingest13fFilings({
+        fetcher,
+        dataDir: dir,
+        seedConfig: { schemaVersion: '1', updatedAt: '2026-12-06', activists: [{ cik: SEED, name: 'Elliott' }] },
+        year: 2026,
+        quarter: 2,
+        indexUrls: [idxQ2],
+      }),
+    ).rejects.toThrow(/outside 2026-03-01\.\.2026-05-31/);
+    await expect(readdir(join(dir, 'raw'))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 });

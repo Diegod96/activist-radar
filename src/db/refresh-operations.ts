@@ -21,6 +21,7 @@ const RefreshResultSchema = z.object({
   completedAt: z.iso.datetime(),
   releaseId: RELEASE_ID.nullable(),
   error: z.string().nullable(),
+  warnings: z.array(z.string()).optional(),
 }).refine((run) => run.status !== 'success' || (run.stage === 'complete' && run.error === null));
 
 export type RefreshStatusRecord = z.infer<typeof RefreshResultSchema>;
@@ -64,6 +65,7 @@ export interface OperationsResult {
   completedAt: string | null;
   releaseId: string | null;
   errorSummary: string | null;
+  warnings?: string[];
   databaseSizeBytes?: number;
   databaseSizeWarning?: string;
 }
@@ -74,7 +76,7 @@ export function operationsError(
   status: OperationErrorStatus,
   stage: string,
   errorSummary: string,
-  run?: Pick<OperationsResult, 'completedAt' | 'releaseId' | 'databaseSizeBytes' | 'databaseSizeWarning'>,
+  run?: Pick<OperationsResult, 'completedAt' | 'releaseId' | 'warnings' | 'databaseSizeBytes' | 'databaseSizeWarning'>,
 ): OperationsResult {
   return {
     status,
@@ -82,6 +84,7 @@ export function operationsError(
     completedAt: run?.completedAt ?? null,
     releaseId: run?.releaseId ?? null,
     errorSummary,
+    ...(run?.warnings && run.warnings.length > 0 ? { warnings: run.warnings } : {}),
     ...(run?.databaseSizeBytes !== undefined ? { databaseSizeBytes: run.databaseSizeBytes } : {}),
     ...(run?.databaseSizeWarning !== undefined ? { databaseSizeWarning: run.databaseSizeWarning } : {}),
   };
@@ -134,19 +137,23 @@ async function readRefreshStatusFromDb(conn: SqlExecutor): Promise<RefreshStatus
     completed_at: string;
     release_id: string | null;
     error: string | null;
+    warnings_json?: unknown;
   }>(`
-    SELECT status, stage, completed_at, release_id, error
+    SELECT status, stage, completed_at, release_id, error, warnings_json
     FROM activist_radar.refresh_status
     WHERE id = TRUE
   `);
   const row = rows[0];
   if (!row) return null;
+  const rawWarnings = typeof row.warnings_json === 'string' ? JSON.parse(row.warnings_json) : row.warnings_json;
+  const warnings = Array.isArray(rawWarnings) && rawWarnings.length > 0 ? rawWarnings : undefined;
   return RefreshResultSchema.parse({
     status: row.status,
     stage: row.stage,
     completedAt: row.completed_at,
     releaseId: row.release_id,
     error: row.error,
+    ...(warnings !== undefined ? { warnings } : {}),
   });
 }
 
@@ -155,21 +162,23 @@ export async function writeRefreshStatus(
   record: RefreshStatusRecord,
 ): Promise<void> {
   const parsed = RefreshResultSchema.parse(record);
+  const warningsJson = parsed.warnings && parsed.warnings.length > 0 ? JSON.stringify(parsed.warnings) : null;
   const releasesDir = options.dataDir ? releasesDirFor(options.dataDir) : undefined;
   const db = await openDatabase({ databaseUrl: options.databaseUrl, releasesDir });
   try {
     await db.withConnection(async (conn) => {
       await conn.query(
-        `INSERT INTO activist_radar.refresh_status (id, status, stage, completed_at, release_id, error, updated_at)
-         VALUES (TRUE, $1, $2, $3, $4, $5, now())
+        `INSERT INTO activist_radar.refresh_status (id, status, stage, completed_at, release_id, error, warnings_json, updated_at)
+         VALUES (TRUE, $1, $2, $3, $4, $5, $6, now())
          ON CONFLICT (id) DO UPDATE SET
            status = EXCLUDED.status,
            stage = EXCLUDED.stage,
            completed_at = EXCLUDED.completed_at,
            release_id = EXCLUDED.release_id,
            error = EXCLUDED.error,
+           warnings_json = EXCLUDED.warnings_json,
            updated_at = now()`,
-        [parsed.status, parsed.stage, parsed.completedAt, parsed.releaseId, parsed.error],
+        [parsed.status, parsed.stage, parsed.completedAt, parsed.releaseId, parsed.error, warningsJson],
       );
     });
   } finally {
@@ -393,6 +402,7 @@ export async function checkRefresh({
         completedAt: run.completedAt,
         releaseId: run.releaseId,
         errorSummary: null,
+        ...(run.warnings && run.warnings.length > 0 ? { warnings: run.warnings } : {}),
         ...(databaseSizeBytes !== undefined ? { databaseSizeBytes } : {}),
         ...(databaseSizeWarning !== undefined ? { databaseSizeWarning } : {}),
       };

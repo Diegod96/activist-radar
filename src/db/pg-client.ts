@@ -6,12 +6,13 @@
  * and `pg` uses unnamed statements so connections work cleanly over Supavisor :6543.
  */
 import { existsSync, rmSync } from 'node:fs';
-import { cp, mkdir, mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Pool, type PoolClient } from 'pg';
 import type { PGlite } from '@electric-sql/pglite';
 
+export const MIGRATIONS_DIR_URL = new URL('../../supabase/migrations/', import.meta.url);
 export const MIGRATION_SQL_URL = new URL(
   '../../supabase/migrations/20261220000000_activist_radar_schema.sql',
   import.meta.url,
@@ -46,7 +47,11 @@ let cachedMigrationSql: string | null = null;
 
 async function loadMigrationSql(): Promise<string> {
   if (cachedMigrationSql === null) {
-    cachedMigrationSql = await readFile(MIGRATION_SQL_URL, 'utf8');
+    const entries = (await readdir(MIGRATIONS_DIR_URL))
+      .filter((name) => name.endsWith('.sql'))
+      .sort();
+    const parts = await Promise.all(entries.map((name) => readFile(new URL(name, MIGRATIONS_DIR_URL), 'utf8')));
+    cachedMigrationSql = parts.join('\n\n');
   }
   return cachedMigrationSql;
 }
@@ -136,7 +141,7 @@ interface PgliteRegistryEntry {
 }
 
 const pgliteRegistry = new Map<string, PgliteRegistryEntry>();
-const SCHEMA_MARKER = '.activist-radar-schema-v1';
+const SCHEMA_MARKER = '.activist-radar-schema-v2';
 let templateDirPromise: Promise<string> | null = null;
 
 /** Initializes one blank PGlite cluster + schema per process so fresh local dirs skip initdb. */
