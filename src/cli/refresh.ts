@@ -5,20 +5,25 @@ import { basename, dirname, join, relative, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { buildRelease, CURRENT_POINTER_FILE, isCampaign13dInput, isValidReleaseId, readCurrentPointer, releasesDirFor, type BuildReleaseOptions } from '../db/builder.ts';
+import { buildRelease, CURRENT_POINTER_FILE, DatabaseCapacityError, isCampaign13dInput, isForm13fInput, isForm4Input, isValidReleaseId, readCurrentPointer, readReleaseManifest, releasesDirFor, type BuildReleaseOptions } from '../db/builder.ts';
 import { acquireBuildLock, BuildLockHeldError } from '../db/lock.ts';
+import { openDatabase, RefreshDatabaseConfigError, resolveRefreshDatabaseUrl, type SqlExecutor } from '../db/pg-client.ts';
 import { buildSeedActivistMap, FORM4_FORMS, FORM13F_FORMS, FORM13F_POST_2023_CUTOFF, form13fArchiveWindow, parseMasterIdx, SCHEDULE_13D_FORMS, type MasterIdxEntry } from '../sec/edgar-index.ts';
 import { SecHttpError, type SecFetcherOptions } from '../sec/fetcher.ts';
 import { SeedActivistsConfigSchema, type CurrentReleasePointer, type SeedActivistsConfig } from '../shared/contracts.ts';
 import { canonicalJson, sha256Buffer, sha256String } from '../shared/hash.ts';
 import { disableLangSmithUnlessEnabled } from './env.ts';
 import { extractCampaigns, type ExtractCampaignsOptions } from './extract.ts';
-import { DEFAULT_SEED_FILE, ingest13dFilings, ingest13fFilings, ingestForm4Filings, resolveIncludeNonSeed, type Ingest13dOptions } from './ingest.ts';
-import { archiveWindow, contiguousThroughQuarter, dateWindow, isoDay, quarterNumber, quarterParts, readCheckpoint, writeCheckpoint, type ArchiveIngestMode, type Checkpoint, type DailySource } from './refresh-state.ts';
+import { DEFAULT_SEED_FILE, ingest13dFilings, ingest13fFilings, ingestForm4Filings, resolveIncludeNonSeed, type FilingFailure, type Ingest13dOptions } from './ingest.ts';
+import {
+  archiveWindow, clearPoisonFilings, contiguousThroughQuarter, dateWindow, DEFAULT_RETAINED_13F_QUARTERS, isoDay,
+  pruneCheckpointArchives, quarterNumber, quarterParts, readCheckpoint, readPoisonFilings, recordPoisonFailure,
+  writeCheckpoint, writeCheckpointToDb, type ArchiveIngestMode, type Checkpoint, type DailySource, type PoisonFiling,
+} from './refresh-state.ts';
 import { runRefreshSchedule } from './refresh-schedule.ts';
 import { checkStatusPath, cleanAttempt, collectFiles, freezeParsedExhibits, linkFiles, markPublicationIntent, optional, promoteAttempt, writeStatus } from './refresh-files.ts';
 import { IncompleteSecResponseError, RefreshFetcher } from './refresh-index.ts';
-import { archiveBundlePrefix, checkArchiveCoverage, selectRefreshInputs, verifyRetainedManifest } from './refresh-inputs.ts';
+import { archiveBundlePrefix, archiveCutoff, checkArchiveCoverage, DEFAULT_RETAINED_FORM4_DAYS, selectRefreshInputs, verifyRetainedManifest } from './refresh-inputs.ts';
 
 export { REFRESH_STATUS_FILE } from './refresh-files.ts';
 type Stage = 'config' | 'lock' | '13d' | 'form4' | '13f' | 'extract' | 'build' | 'status' | 'complete';
@@ -60,6 +65,9 @@ const CLI_OPTIONS = {
   'max-campaigns': { type: 'string' },
   'max-input-tokens': { type: 'string' },
   '13f-mode': { type: 'string' },
+  'replace-sample': { type: 'boolean' },
+  'retain-13f-quarters': { type: 'string' },
+  'retain-form4-days': { type: 'string' },
 } as const;
 
 function readArguments(args: string[]) {
@@ -97,8 +105,38 @@ function selectDailyRows(entries: MasterIdxEntry[], seen: Set<string>, limit: nu
   return [...rows.values()];
 }
 
-function checkDailyResult(result: { ingested: number; failures: unknown[] }, expected: number): void {
-  if (result.failures.length > 0 || result.ingested !== expected) {
+interface DailyIngestResult {
+  ingested: number;
+  failures: FilingFailure[];
+}
+
+function failureReason({ message, httpStatus }: FilingFailure): string {
+  return httpStatus ? `SEC returned HTTP ${httpStatus}.` : message.split('\n', 1)[0]!.slice(0, 200);
+}
+
+function poisonWarning(accession: string, { source, failureCount, lastError }: PoisonFiling): string {
+  return `Skipped poison ${source} filing ${accession} after ${failureCount} failures: ${lastError}`;
+}
+
+/** Updates per-filing failure counts. The window still fails unless every failed filing is now skipped. */
+async function settleDailyResult(
+  withDb: <T>(run: (conn: SqlExecutor) => Promise<T>) => Promise<T>,
+  poison: Map<string, PoisonFiling>, source: DailySource, rows: MasterIdxEntry[], result: DailyIngestResult, now: string,
+): Promise<void> {
+  const failed = new Set(result.failures.map(({ accession }) => accession));
+  const recovered = rows.map(({ accession }) => accession).filter((a) => poison.has(a) && !failed.has(a));
+  // An outage or throttling says nothing about the filing, so it is retried for as long as it lasts.
+  const counted = result.failures.filter(({ retryable }) => retryable === false);
+  if (recovered.length > 0 || counted.length > 0) {
+    await withDb(async (conn) => {
+      if (recovered.length > 0) await clearPoisonFilings(conn, recovered);
+      for (const failure of counted) {
+        poison.set(failure.accession, await recordPoisonFailure(conn, source, failure.accession, failureReason(failure), now));
+      }
+    });
+    for (const accession of recovered) poison.delete(accession);
+  }
+  if (result.ingested + failed.size !== rows.length || [...failed].some((accession) => !poison.get(accession)?.skipped)) {
     throw new RefreshFailure('Filing ingest was incomplete. The date window will be retried.');
   }
 }
@@ -153,7 +191,7 @@ async function moveStagedFileIfAbsent(source: string, dest: string): Promise<boo
 async function importArchive(
   fetcher: RefreshFetcher, dataDir: string, stageDir: string, seedConfig: SeedActivistsConfig,
   seedCiks: ReadonlySet<string>, checkpoint: Checkpoint, q: number, today: string, includeNonSeed: boolean,
-): Promise<void> {
+): Promise<string | null> {
   const { id, year, quarter } = quarterParts(q);
   const win = form13fArchiveWindow(year, quarter);
   const minDateFiled = win.startDate < FORM13F_POST_2023_CUTOFF ? FORM13F_POST_2023_CUTOFF : win.startDate;
@@ -176,7 +214,7 @@ async function importArchive(
   if (current?.sha256 === sha256 && (current.mode ?? 'full_universe') === mode) {
     await checkSeedAccessions(join(dataDir, current.bundlePath), expected);
     current.checkedOn = today;
-    return;
+    return null;
   }
   const archiveStageDir = join(stageDir, '.13f-attempt', id);
   await mkdir(archiveStageDir, { recursive: true });
@@ -218,6 +256,7 @@ async function importArchive(
       throw moveError;
     }
     checkpoint.archives[id] = { sha256, checkedOn: today, bundlePath, mode };
+    return result.filingCount > 0 ? bundlePath : null;
   } finally {
     fetcher.archive = undefined;
     await rm(archiveStageDir, { recursive: true, force: true }).catch(() => undefined);
@@ -226,11 +265,17 @@ async function importArchive(
 
 export async function runRefresh(args: string[], runtime: RefreshRuntime = {}): Promise<RefreshResult> {
   const env = runtime.env ?? process.env;
-  const databaseUrl = env.DIRECT_URL || env.DATABASE_URL || undefined;
   const now = runtime.now ?? (() => new Date());
   const values = (() => { try { return readArguments(args); } catch { return null; } })();
   if (!values) {
     return { status: 'failed', stage: 'config', completedAt: now().toISOString(), releaseId: null, error: 'Invalid refresh command arguments.' };
+  }
+  let databaseUrl: string | undefined;
+  try {
+    databaseUrl = resolveRefreshDatabaseUrl(env);
+  } catch (error) {
+    const summary = error instanceof RefreshDatabaseConfigError ? error.message : STAGE_ERRORS.config;
+    return { status: 'failed', stage: 'config', completedAt: now().toISOString(), releaseId: null, error: summary };
   }
   const dataDir = resolve(values['data-dir'] || env.ACTIVIST_DATA_DIR || 'data');
   const releasesDir = releasesDirFor(dataDir);
@@ -250,6 +295,8 @@ export async function runRefresh(args: string[], runtime: RefreshRuntime = {}): 
 
   let lock;
   try {
+    // An ephemeral runner starts with an empty disk, and the remote advisory lock needs no directory.
+    await mkdir(refreshDir, { recursive: true });
     lock = await acquireBuildLock(refreshDir, { databaseUrl, lockName: 'activist_radar:refresh' });
   } catch (error) {
     releaseId = (await readPointer(releasesDir, databaseUrl).catch(() => null))?.releaseId ?? null;
@@ -271,10 +318,21 @@ export async function runRefresh(args: string[], runtime: RefreshRuntime = {}): 
     await rejectLegacySample(dataDir, env, pointer);
     if (!env.SEC_USER_AGENT?.trim()) throw new RefreshFailure('Set SEC_USER_AGENT to run refresh.');
     disableLangSmithUnlessEnabled(env);
-    const previous = releaseId ? await readCheckpoint(join(releasesDir, releaseId)) : null;
-    const activeManifest = releaseId ? await verifyRetainedManifest(dataDir, releasesDir, releaseId).catch(() => {
+    const invalidManifest = () => {
       throw new RefreshFailure('The current release manifest or a retained input is missing or changed.');
-    }) : null;
+    };
+    const replaceSample = values['replace-sample'] === true || env.ACTIVIST_REPLACE_SAMPLE === 'true';
+    const activeIsSample = releaseId !== null
+      && (await readReleaseManifest(releasesDir, releaseId, { databaseUrl }).catch(invalidManifest))?.sourceMode === 'sample_fixtures';
+    if (activeIsSample && !replaceSample) {
+      throw new RefreshFailure('The current release is a sample. Pass --replace-sample to replace it with EDGAR data.');
+    }
+    // A sample contributes nothing to the EDGAR release that replaces it, so coverage starts fresh.
+    const baseId = activeIsSample ? null : releaseId;
+    const previous = baseId ? await readCheckpoint(join(releasesDir, baseId), { databaseUrl }) : null;
+    const activeManifest = baseId
+      ? await verifyRetainedManifest(dataDir, releasesDir, baseId, { databaseUrl }).catch(invalidManifest)
+      : null;
     if (previous && activeManifest) {
       try {
         checkArchiveCoverage(previous, activeManifest);
@@ -282,11 +340,11 @@ export async function runRefresh(args: string[], runtime: RefreshRuntime = {}): 
         throw new RefreshFailure('The checkpoint archives do not match the active release manifest.');
       }
     }
-    if (pointer && !previous && (!values['from-date'] || !values['from-quarter'])) {
+    if (baseId && !previous && (!values['from-date'] || !values['from-quarter'])) {
       throw new RefreshFailure('The current release has no checkpoint. Set --from-date and --from-quarter to establish coverage.');
     }
     if (previous && ((values['from-date'] && values['from-date'] !== previous.firstDate)
-      || (values['from-quarter'] && values['from-quarter'] !== previous.firstQuarter))) {
+      || (values['from-quarter'] && ![previous.firstQuarter, previous.initialQuarter].includes(values['from-quarter'])))) {
       throw new RefreshFailure('Starting dates must match the current release checkpoint.');
     }
     const startedAt = now();
@@ -304,6 +362,9 @@ export async function runRefresh(args: string[], runtime: RefreshRuntime = {}): 
     const quarters = archiveWindow(previous, today, values['from-quarter'], integer(values['max-quarters'], 2, 1, 4), archiveMode);
     const limit = integer(values.limit, 2_000, 1, 20_000);
     const extract = values.extract === true || env.ACTIVIST_REFRESH_EXTRACT === 'true';
+    const retain13fQuarters = integer(values['retain-13f-quarters'], DEFAULT_RETAINED_13F_QUARTERS, 1, 100);
+    // Never below the longest lookback: filings still marked as seen must keep their bundles.
+    const retainForm4Days = integer(values['retain-form4-days'], DEFAULT_RETAINED_FORM4_DAYS, 31, 36_500);
     const maxCampaigns = integer(values['max-campaigns'], 25, 0, Number.MAX_SAFE_INTEGER);
     const maxInputTokens = integer(values['max-input-tokens'], 500_000, 0, Number.MAX_SAFE_INTEGER);
     const seedConfig = SeedActivistsConfigSchema.parse(JSON.parse(await readFile(values['seed-file'] ?? DEFAULT_SEED_FILE, 'utf8')));
@@ -312,9 +373,19 @@ export async function runRefresh(args: string[], runtime: RefreshRuntime = {}): 
     const checkpoint: Checkpoint = {
       version: 1, seedHash, activeAiProfile: null, firstDate: days.first, throughDate: days.end,
       seen: structuredClone(previous?.seen ?? {}), firstQuarter: quarters.first,
+      ...(previous?.initialQuarter ? { initialQuarter: previous.initialQuarter } : {}),
       throughQuarter: previous?.throughQuarter ?? null,
       archives: structuredClone(previous?.archives ?? {}),
     };
+    const withDb = async <T>(run: (conn: SqlExecutor) => Promise<T>): Promise<T> => {
+      const db = await openDatabase({ databaseUrl, releasesDir });
+      try {
+        return await db.withConnection(run);
+      } finally {
+        await db.close();
+      }
+    };
+    const poison = await withDb(readPoisonFilings);
     await mkdir(stageDir);
     const fetcher = new RefreshFetcher({ userAgent: env.SEC_USER_AGENT, ...runtime.sec,
       fetchImpl: runtime.sec?.fetchImpl ?? ((input, init) => fetch(input, { ...init, signal: AbortSignal.timeout(180_000) })),
@@ -331,27 +402,40 @@ export async function runRefresh(args: string[], runtime: RefreshRuntime = {}): 
       indexEntries.push(...parseMasterIdx(index, { minDateFiled: days.start, forms: new Set([...SCHEDULE_13D_FORMS, ...FORM4_FORMS]) })
         .filter(({ dateFiled }) => dateFiled <= days.end && quarterNumber(new Date(dateFiled)) === q));
     }
-    const recent = (source: DailySource) => new Set(Object.values(checkpoint.seen).flatMap((seen) => seen[source]));
+    const skipped = new Set([...poison].filter(([, filing]) => filing.skipped).map(([accession]) => accession));
+    const recent = (source: DailySource) => new Set([
+      ...Object.values(checkpoint.seen).flatMap((seen) => seen[source]), ...skipped,
+    ]);
     const schedule13d = selectDailyRows(indexEntries.filter((e) => SCHEDULE_13D_FORMS.has(e.formType) && seedCiks.has(e.cik)), recent('13d'), limit);
     stage = 'form4';
     const ownership = selectDailyRows(indexEntries.filter((e) => FORM4_FORMS.has(e.formType)), recent('form4'), limit);
     stage = '13d';
-    checkDailyResult(await ingest13dFilings({ fetcher, dataDir: stageDir, seedConfig,
-      indexUrls: fetcher.select(schedule13d), limit: schedule13d.length, cloudClient: null, liteParse: runtime.liteParse }), schedule13d.length);
+    await settleDailyResult(withDb, poison, '13d', schedule13d, await ingest13dFilings({ fetcher, dataDir: stageDir, seedConfig,
+      indexUrls: fetcher.select(schedule13d), limit: schedule13d.length, cloudClient: null, liteParse: runtime.liteParse }), now().toISOString());
     stage = 'form4';
-    checkDailyResult(await ingestForm4Filings({ fetcher, dataDir: stageDir,
-      indexUrls: fetcher.select(ownership), limit: ownership.length }), ownership.length);
+    await settleDailyResult(withDb, poison, 'form4', ownership, await ingestForm4Filings({ fetcher, dataDir: stageDir,
+      indexUrls: fetcher.select(ownership), limit: ownership.length }), now().toISOString());
+    // Repeated for as long as the filing is in the lookback window, so a later run cannot hide the gap.
+    const listed = new Set(indexEntries.map(({ accession }) => accession));
+    for (const [accession, filing] of poison) {
+      if (!filing.skipped || !listed.has(accession)) continue;
+      const warning = poisonWarning(accession, filing);
+      warnings.push(warning);
+      console.warn(`[refresh] ${warning}`);
+    }
     for (const [source, rows] of [['13d', schedule13d], ['form4', ownership]] as const) {
-      for (const entry of rows) (checkpoint.seen[entry.dateFiled] ??= { '13d': [], form4: [] })[source].push(entry.accession);
+      for (const entry of rows) if (!poison.get(entry.accession)?.skipped) (checkpoint.seen[entry.dateFiled] ??= { '13d': [], form4: [] })[source].push(entry.accession);
     }
     for (const day of Object.keys(checkpoint.seen)) if (day < days.retainFrom) delete checkpoint.seen[day];
 
     stage = '13f';
     const pendingRetries = new Set<string>(previous?.pendingArchiveRetries ?? []);
+    const nonEmpty13fBundles = new Set<string>();
     for (const q of quarters.due) {
       const { id } = quarterParts(q);
       try {
-        await importArchive(fetcher, dataDir, stageDir, seedConfig, seedCiks, checkpoint, q, today, includeNonSeed);
+        const stagedBundle = await importArchive(fetcher, dataDir, stageDir, seedConfig, seedCiks, checkpoint, q, today, includeNonSeed);
+        if (stagedBundle) nonEmpty13fBundles.add(stagedBundle);
         pendingRetries.delete(id);
       } catch (error) {
         if (error instanceof FatalArchiveCleanupError) throw error;
@@ -364,9 +448,10 @@ export async function runRefresh(args: string[], runtime: RefreshRuntime = {}): 
         console.warn(`[refresh] ${warning}`);
       }
     }
-    checkpoint.throughQuarter = contiguousThroughQuarter(quarters.first, checkpoint.archives);
     if (pendingRetries.size > 0) checkpoint.pendingArchiveRetries = [...pendingRetries].sort();
     else delete checkpoint.pendingArchiveRetries;
+    pruneCheckpointArchives(checkpoint, archiveCutoff(activeManifest?.inputs.map(({ path }) => path) ?? [], checkpoint, retain13fQuarters));
+    checkpoint.throughQuarter = contiguousThroughQuarter(checkpoint.firstQuarter, checkpoint.archives);
 
     stage = 'extract';
     let activeAiProfile = values['ai-profile'] ?? (env.ACTIVIST_AI_PROFILE || null);
@@ -390,21 +475,42 @@ export async function runRefresh(args: string[], runtime: RefreshRuntime = {}): 
     stage = 'build';
     await freezeParsedExhibits(stageDir);
     const inputs = [...await collectFiles(stageDir, 'raw'), ...await collectFiles(stageDir, 'cache')];
-    const changed = schedule13d.length > 0 || ownership.length > 0 || canonicalJson(checkpoint) !== canonicalJson(previous);
-    if (changed || newExtractions) {
+    const inputHashes = await selectRefreshInputs(stageDir, inputs, activeManifest, checkpoint, {
+      dataDir, maxRetained13fQuarters: retain13fQuarters, maxRetainedForm4Days: retainForm4Days,
+    });
+    // Checked after retention, which can drop the only archive that was ingested, and rejects empty seed-only 13F bundles.
+    const hasLiveFilingBundle = (path: string) =>
+      isCampaign13dInput({ path, kind: 'raw' })
+      || isForm4Input({ path, kind: 'raw' })
+      || (isForm13fInput({ path, kind: 'raw' }) && nonEmpty13fBundles.has(path));
+    if (activeIsSample && ![...inputHashes.keys()].some(hasLiveFilingBundle)) {
+      throw new RefreshFailure('No EDGAR filings were ingested, so the sample release was kept.');
+    }
+    // The build drops extractions for other AI profiles, so those are compared through `newExtractions`.
+    const isExtraction = (path: string) => path.startsWith('cache/extractions/');
+    const activeHashes = new Map((activeManifest?.inputs ?? []).filter(({ path }) => !isExtraction(path)).map(({ path, sha256 }) => [path, sha256]));
+    const selectedHashes = [...inputHashes].filter(([path]) => !isExtraction(path));
+    const inputsChanged = selectedHashes.length !== activeHashes.size
+      || selectedHashes.some(([path, sha256]) => activeHashes.get(path) !== sha256);
+    if (inputsChanged || newExtractions || schedule13d.length > 0 || ownership.length > 0 || canonicalJson(checkpoint) !== canonicalJson(previous)) {
       const nextId = `refresh-${randomUUID()}`;
-      const inputHashes = await selectRefreshInputs(stageDir, inputs, activeManifest, checkpoint);
       const sourceMode = activeManifest && activeManifest.sourceMode !== 'edgar_release' ? 'unknown' : 'edgar_release';
       const options: BuildReleaseOptions = { dataDir, databaseUrl, activeAiProfile, releaseId: nextId, inputHashes, sourceMode,
         onLockAcquired: async () => {
           if ((await readPointer(releasesDir, databaseUrl))?.releaseId !== pointer?.releaseId) {
             throw new RefreshFailure('The current release changed during refresh. Retry the attempt.');
           }
-          await promoteAttempt(stageDir, dataDir, nextId, inputs, databaseUrl);
+          await promoteAttempt(stageDir, dataDir, nextId, inputs.filter((path) => inputHashes.has(path)), databaseUrl);
         },
-        onBeforeCommit: async () => {
-          await mkdir(join(releasesDir, nextId), { recursive: true });
-          await writeCheckpoint(join(releasesDir, nextId), checkpoint);
+        onBeforeCommit: async (conn) => {
+          await writeCheckpointToDb(conn, nextId, checkpoint);
+          // The committed row is authoritative. This copy only helps local inspection.
+          try {
+            await mkdir(join(releasesDir, nextId), { recursive: true });
+            await writeCheckpoint(join(releasesDir, nextId), checkpoint);
+          } catch (error) {
+            console.warn(`[refresh] writing the local checkpoint copy failed: ${(error as Error).message}`);
+          }
           await markPublicationIntent(stageDir, nextId);
         },
       };
@@ -419,7 +525,7 @@ export async function runRefresh(args: string[], runtime: RefreshRuntime = {}): 
       releaseId = current?.releaseId ?? null;
     }).catch(() => undefined);
     let summary = STAGE_ERRORS[stage];
-    if (error instanceof RefreshFailure || error instanceof IncompleteSecResponseError) summary = error.message;
+    if (error instanceof RefreshFailure || error instanceof IncompleteSecResponseError || error instanceof DatabaseCapacityError) summary = error.message;
     if (error instanceof SecHttpError) summary = `SEC returned HTTP ${error.status}.`;
     outcome = result('failed', summary);
   }

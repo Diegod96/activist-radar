@@ -55,7 +55,7 @@ import {
   resolveLeadReportingGroupKey,
   type MasterIdxEntry,
 } from '../sec/edgar-index.ts';
-import { MissingUserAgentError, SecFetcher, writeContentAddressedSnapshot } from '../sec/fetcher.ts';
+import { MissingUserAgentError, SecFetcher, SecHttpError, writeContentAddressedSnapshot } from '../sec/fetcher.ts';
 import { releasesDirFor } from '../db/builder.ts';
 import { commitLiveInput } from '../db/lock.ts';
 import {
@@ -82,6 +82,49 @@ export const DEFAULT_INGEST_LIMIT = 25;
 export const DEFAULT_SEED_FILE = 'config/seed-activists.json';
 export const PRIMARY_DOC_FILENAME = 'primary_doc.xml';
 
+export interface FilingFailure {
+  accession: string;
+  message: string;
+  /** False only when the filing itself is at fault, so another attempt would fail the same way. */
+  retryable?: boolean;
+  httpStatus?: number;
+}
+
+/** Statuses that describe the requested document. Any other status may be throttling, blocking or an outage. */
+const PERMANENT_HTTP_STATUSES = new Set([400, 404, 410, 422]);
+
+/** The filing's complete content was received but cannot be parsed. */
+class DeterministicFilingParseError extends Error {}
+
+/** Wrap only synchronous parsing of fetched content, never the fetch. */
+function parseFiling<T>(parse: () => T): T {
+  try {
+    return parse();
+  } catch (error) {
+    throw new DeterministicFilingParseError((error as Error).message, { cause: error });
+  }
+}
+
+/** Anything not known to be the filing's own fault is worth retrying. */
+function isRetryableFailure(error: unknown): boolean {
+  if (error instanceof SecHttpError) return !PERMANENT_HTTP_STATUSES.has(error.status);
+  return !(error instanceof DeterministicFilingParseError);
+}
+
+/** Reads text through `fetchBuffer`, where the refresh fetcher rejects a truncated body. */
+async function fetchText(fetcher: SecFetcher, url: string): Promise<string> {
+  return new TextDecoder().decode(await fetcher.fetchBuffer(url));
+}
+
+function filingFailure(accession: string, error: unknown): FilingFailure {
+  return {
+    accession,
+    message: (error as Error).message,
+    retryable: isRetryableFailure(error),
+    ...(error instanceof SecHttpError ? { httpStatus: error.status } : {}),
+  };
+}
+
 export interface Ingest13dOptions {
   fetcher: SecFetcher;
   dataDir: string;
@@ -98,7 +141,7 @@ export interface Ingest13dOptions {
 export interface Ingest13dResult {
   discovered: number;
   ingested: number;
-  failures: Array<{ accession: string; message: string }>;
+  failures: FilingFailure[];
   bundles: Array<{ campaignKey: string; path: string; filingCount: number }>;
 }
 
@@ -125,8 +168,10 @@ export async function ingest13dFilings(options: Ingest13dOptions): Promise<Inges
   for (const entry of entries) {
     try {
       const { filing, issuerCik, issuerName, reportingPersons } = await ingestFiling(options, entry);
-      const lead = resolveLeadReportingGroupKey(reportingPersons, seedMap);
-      const campaignKey = computeCampaignKey(issuerCik, lead.key);
+      const { lead, campaignKey } = parseFiling(() => {
+        const group = resolveLeadReportingGroupKey(reportingPersons, seedMap);
+        return { lead: group, campaignKey: computeCampaignKey(issuerCik, group.key) };
+      });
       const campaign = campaigns.get(campaignKey) ?? {
         campaignKey,
         issuerCik,
@@ -143,7 +188,7 @@ export async function ingest13dFilings(options: Ingest13dOptions): Promise<Inges
       log(`[ingest] ${entry.accession} ${entry.formType} -> ${campaignKey}`);
     } catch (error) {
       const message = (error as Error).message;
-      failures.push({ accession: entry.accession, message });
+      failures.push(filingFailure(entry.accession, error));
       log(`[ingest] ${entry.accession} failed: ${message}`);
     }
   }
@@ -161,20 +206,22 @@ export async function ingest13dFilings(options: Ingest13dOptions): Promise<Inges
 
 async function ingestFiling(options: Ingest13dOptions, entry: MasterIdxEntry) {
   const { fetcher } = options;
-  const indexHtml = await (await fetcher.fetch(entry.filingIndexUrl)).text();
-  const xml = await (await fetcher.fetch(buildFilingDocumentUrl(entry.cik, entry.accession, PRIMARY_DOC_FILENAME))).text();
+  const indexHtml = await fetchText(fetcher, entry.filingIndexUrl);
+  const xml = await fetchText(fetcher, buildFilingDocumentUrl(entry.cik, entry.accession, PRIMARY_DOC_FILENAME));
   const accepted = /Accepted<\/div>\s*<div[^>]*class="info"[^>]*>\s*([\d-]+ [\d:]+)/i.exec(indexHtml)?.[1];
-  const parsed = parsePrimaryDoc13dXml(xml, {
+  const parsed = parseFiling(() => parsePrimaryDoc13dXml(xml, {
     accession: entry.accession,
     filingDate: entry.dateFiled,
     formType: entry.formType as Schedule13dFormType,
     sgmlHeader: accepted ? `<ACCEPTANCE-DATETIME>${accepted.replace(' ', 'T')}` : undefined,
     edgarUrl: entry.filingIndexUrl,
-  });
+  }));
 
   const exhibits: FilingExhibit[] = [];
   const exhibitBlocks: ExhibitBlock[] = [];
-  for (const discovered of discoverExhibitsFromIndexHtml(indexHtml, { cik: entry.cik, accession: entry.accession })) {
+  const discoveredExhibits = parseFiling(() =>
+    discoverExhibitsFromIndexHtml(indexHtml, { cik: entry.cik, accession: entry.accession }));
+  for (const discovered of discoveredExhibits) {
     const { exhibit, blocks } = await parseExhibit(options, discovered);
     exhibits.push(exhibit);
     exhibitBlocks.push(...blocks);
@@ -217,8 +264,8 @@ async function parseExhibit(
     kind: discovered.kind,
   };
   if (discovered.kind === 'html') {
-    const html = await (await options.fetcher.fetch(discovered.edgarUrl)).text();
-    const result = extractHtmlExhibitBlocks(html, discovered);
+    const html = await fetchText(options.fetcher, discovered.edgarUrl);
+    const result = parseFiling(() => extractHtmlExhibitBlocks(html, discovered));
     return {
       exhibit: {
         ...base,
@@ -317,7 +364,7 @@ export interface IngestForm4Options {
 export interface IngestForm4Result {
   discovered: number;
   ingested: number;
-  failures: Array<{ accession: string; message: string }>;
+  failures: FilingFailure[];
   bundle: { path: string; filingCount: number } | null;
 }
 
@@ -363,19 +410,19 @@ export async function ingestForm4Filings(options: IngestForm4Options): Promise<I
   const failures: IngestForm4Result['failures'] = [];
   for (const entry of entries) {
     try {
-      const submission = await (await options.fetcher.fetch(entry.submissionTxtUrl)).text();
+      const submission = await fetchText(options.fetcher, entry.submissionTxtUrl);
       filings.push(
-        parseForm4Xml(submission, {
+        parseFiling(() => parseForm4Xml(submission, {
           accession: entry.accession,
           filingDate: entry.dateFiled,
           formType: entry.formType as Form4FormType,
           edgarUrl: entry.filingIndexUrl,
-        }),
+        })),
       );
       log(`[ingest] ${entry.accession} ${entry.formType}`);
     } catch (error) {
       const message = (error as Error).message;
-      failures.push({ accession: entry.accession, message });
+      failures.push(filingFailure(entry.accession, error));
       log(`[ingest] ${entry.accession} failed: ${message}`);
     }
   }

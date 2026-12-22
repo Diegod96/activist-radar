@@ -124,7 +124,7 @@ describe('refresh operations check', () => {
     await buildRelease({ dataDir, releaseId: CURRENT, builtAt: CURRENT_BUILT_AT });
     await mutateDatabase('ALTER TABLE activist_radar.refresh_status DROP COLUMN IF EXISTS warnings_json');
     const pgliteDir = join(releasesDir, 'pglite');
-    await rm(join(pgliteDir, '.activist-radar-schema-v2'), { force: true });
+    await rm(join(pgliteDir, '.activist-radar-schema-v3'), { force: true });
     await writeFile(join(pgliteDir, '.activist-radar-schema-v1'), '1\n');
     const warnings = ['Form 13F archive 2026-Q3 skipped: SEC returned HTTP 503.'];
     await writeRefreshStatus({ dataDir }, { ...SUCCESS, warnings });
@@ -134,6 +134,28 @@ describe('refresh operations check', () => {
       releaseId: CURRENT,
       warnings,
     });
+  });
+
+  it('upgrades an existing v2 PGlite volume with the durable refresh tables', async () => {
+    await buildRelease({ dataDir, releaseId: CURRENT, builtAt: CURRENT_BUILT_AT });
+    await mutateDatabase('DROP TABLE activist_radar.release_checkpoints; DROP TABLE activist_radar.refresh_poison_filings');
+    const pgliteDir = join(releasesDir, 'pglite');
+    await rm(join(pgliteDir, '.activist-radar-schema-v3'));
+    await writeFile(join(pgliteDir, '.activist-radar-schema-v2'), '1\n');
+    const db = await openDatabase({ releasesDir });
+    try {
+      const tables = await db.withConnection((conn) => conn.query<{ relname: string; relrowsecurity: boolean }>(
+        `SELECT relname, relrowsecurity FROM pg_class
+         WHERE relname IN ('release_checkpoints', 'refresh_poison_filings') ORDER BY relname`,
+      ));
+      expect(tables).toEqual([
+        { relname: 'refresh_poison_filings', relrowsecurity: true },
+        { relname: 'release_checkpoints', relrowsecurity: true },
+      ]);
+    } finally {
+      await db.close();
+    }
+    expect(await readCurrentPointer(releasesDir)).toMatchObject({ releaseId: CURRENT });
   });
 
   it('preserves the safe stage and suppresses underlying failure text', async () => {
