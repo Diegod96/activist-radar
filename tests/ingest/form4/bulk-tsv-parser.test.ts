@@ -170,6 +170,28 @@ describe('form345.zip extraction', () => {
     expect(() => extractZipEntries(corrupt)).toThrow(/CRC/);
     expect(() => extractZipEntries(Buffer.from('not a zip at all, just some bytes'))).toThrow(/Not a ZIP/);
   });
+
+  it('rejects duplicate entry paths', () => {
+    const entry = { name: 'SUBMISSION.tsv', data: Buffer.from('abc'), method: 0 as const };
+    expect(() => extractZipEntries(buildZip([entry, entry]))).toThrow('duplicate entry SUBMISSION.tsv');
+  });
+
+  it('reads empty entries and counts directory entries toward the expansion limit', () => {
+    const empty = { name: 'EMPTY.tsv', data: Buffer.alloc(0), method: 8 as const };
+    const zip = buildZip([{ name: 'dir/', data: Buffer.alloc(5000), method: 8 }, empty]);
+    expect([...extractZipEntries(zip, 5000)]).toEqual([['EMPTY.tsv', Buffer.alloc(0)]]);
+    expect(() => extractZipEntries(zip, 4999)).toThrow('4999 byte expansion limit');
+  });
+
+  it.each([0, 8] as const)('rejects a method %i entry larger than its declared size, with or without a limit', (method) => {
+    const zip = buildZip([{ name: 'SUBMISSION.tsv', data: Buffer.alloc(100_000, 'a'), method }]);
+    const central = zip.readUInt32LE(zip.length - 22 + 16);
+    zip.writeUInt32LE(10, central + 24);
+    // Stored: refused before copying. Deflate: zlib stops at the declared size instead of inflating it all.
+    const expected = method === 0 ? /size\/CRC/ : /larger than 10 bytes/;
+    expect(() => extractZipEntries(zip)).toThrow(expected);
+    expect(() => extractZipEntries(zip, 1_000_000)).toThrow(expected);
+  });
 });
 
 describe('loadForm345SubmissionsWithUnionByName', () => {

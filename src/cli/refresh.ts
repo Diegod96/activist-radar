@@ -13,8 +13,8 @@ import { SeedActivistsConfigSchema, type CurrentReleasePointer, type SeedActivis
 import { canonicalJson, sha256Buffer, sha256String } from '../shared/hash.ts';
 import { disableLangSmithUnlessEnabled } from './env.ts';
 import { extractCampaigns, type ExtractCampaignsOptions } from './extract.ts';
-import { DEFAULT_SEED_FILE, ingest13dFilings, ingest13fFilings, ingestForm4Filings, type Ingest13dOptions } from './ingest.ts';
-import { archiveWindow, contiguousThroughQuarter, dateWindow, isoDay, quarterNumber, quarterParts, readCheckpoint, writeCheckpoint, type Checkpoint, type DailySource } from './refresh-state.ts';
+import { DEFAULT_SEED_FILE, ingest13dFilings, ingest13fFilings, ingestForm4Filings, resolveIncludeNonSeed, type Ingest13dOptions } from './ingest.ts';
+import { archiveWindow, contiguousThroughQuarter, dateWindow, isoDay, quarterNumber, quarterParts, readCheckpoint, writeCheckpoint, type ArchiveIngestMode, type Checkpoint, type DailySource } from './refresh-state.ts';
 import { runRefreshSchedule } from './refresh-schedule.ts';
 import { checkStatusPath, cleanAttempt, collectFiles, freezeParsedExhibits, linkFiles, markPublicationIntent, optional, promoteAttempt, writeStatus } from './refresh-files.ts';
 import { IncompleteSecResponseError, RefreshFetcher } from './refresh-index.ts';
@@ -59,11 +59,13 @@ const CLI_OPTIONS = {
   'ai-profile': { type: 'string' },
   'max-campaigns': { type: 'string' },
   'max-input-tokens': { type: 'string' },
+  '13f-mode': { type: 'string' },
 } as const;
 
 function readArguments(args: string[]) {
   const values = parseArgs({ args, options: CLI_OPTIONS, allowPositionals: false }).values;
   if (values['data-dir'] === '') throw new Error('Data directory is empty');
+  resolveIncludeNonSeed(values['13f-mode']);
   return values;
 }
 
@@ -150,7 +152,7 @@ async function moveStagedFileIfAbsent(source: string, dest: string): Promise<boo
 
 async function importArchive(
   fetcher: RefreshFetcher, dataDir: string, stageDir: string, seedConfig: SeedActivistsConfig,
-  seedCiks: ReadonlySet<string>, checkpoint: Checkpoint, q: number, today: string,
+  seedCiks: ReadonlySet<string>, checkpoint: Checkpoint, q: number, today: string, includeNonSeed: boolean,
 ): Promise<void> {
   const { id, year, quarter } = quarterParts(q);
   const win = form13fArchiveWindow(year, quarter);
@@ -170,7 +172,8 @@ async function importArchive(
   const data = await fetcher.fetchBuffer(url);
   const sha256 = sha256Buffer(data);
   const current = checkpoint.archives[id];
-  if (current?.sha256 === sha256) {
+  const mode: ArchiveIngestMode = includeNonSeed ? 'full_universe' : 'seed_only';
+  if (current?.sha256 === sha256 && (current.mode ?? 'full_universe') === mode) {
     await checkSeedAccessions(join(dataDir, current.bundlePath), expected);
     current.checkedOn = today;
     return;
@@ -187,8 +190,9 @@ async function importArchive(
       year,
       quarter,
       indexUrls: fetcher.select([...windowEntries.values()]),
+      includeNonSeed,
     });
-    if (result.filingCount === 0) {
+    if (result.filingCount === 0 && (includeNonSeed || expected.size > 0)) {
       throw new RefreshFailure('Form 13F archive ingest was incomplete. The archive will be retried.');
     }
     await checkSeedAccessions(result.path, expected);
@@ -213,7 +217,7 @@ async function importArchive(
       }
       throw moveError;
     }
-    checkpoint.archives[id] = { sha256, checkedOn: today, bundlePath };
+    checkpoint.archives[id] = { sha256, checkedOn: today, bundlePath, mode };
   } finally {
     fetcher.archive = undefined;
     await rm(archiveStageDir, { recursive: true, force: true }).catch(() => undefined);
@@ -287,9 +291,17 @@ export async function runRefresh(args: string[], runtime: RefreshRuntime = {}): 
     }
     const startedAt = now();
     const today = isoDay(startedAt);
+    const raw13fMode = values['13f-mode'] ?? (env.ACTIVIST_13F_MODE || undefined);
+    let includeNonSeed = false;
+    try {
+      includeNonSeed = resolveIncludeNonSeed(raw13fMode) ?? false;
+    } catch {
+      throw new RefreshFailure('Invalid --13f-mode or ACTIVIST_13F_MODE. Use seed_only or full_universe.');
+    }
+    const archiveMode: ArchiveIngestMode = includeNonSeed ? 'full_universe' : 'seed_only';
     const overlapDays = integer(values['lookback-days'], 7, 1, 31);
     const days = dateWindow(previous, today, values['from-date'], integer(values['max-days'], 7, 1, 31), overlapDays);
-    const quarters = archiveWindow(previous, today, values['from-quarter'], integer(values['max-quarters'], 2, 1, 4));
+    const quarters = archiveWindow(previous, today, values['from-quarter'], integer(values['max-quarters'], 2, 1, 4), archiveMode);
     const limit = integer(values.limit, 2_000, 1, 20_000);
     const extract = values.extract === true || env.ACTIVIST_REFRESH_EXTRACT === 'true';
     const maxCampaigns = integer(values['max-campaigns'], 25, 0, Number.MAX_SAFE_INTEGER);
@@ -339,7 +351,7 @@ export async function runRefresh(args: string[], runtime: RefreshRuntime = {}): 
     for (const q of quarters.due) {
       const { id } = quarterParts(q);
       try {
-        await importArchive(fetcher, dataDir, stageDir, seedConfig, seedCiks, checkpoint, q, today);
+        await importArchive(fetcher, dataDir, stageDir, seedConfig, seedCiks, checkpoint, q, today, includeNonSeed);
         pendingRetries.delete(id);
       } catch (error) {
         if (error instanceof FatalArchiveCleanupError) throw error;

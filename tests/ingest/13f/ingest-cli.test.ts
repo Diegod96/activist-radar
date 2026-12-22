@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,6 +9,7 @@ import {
   ingest13fFilings,
   ingestNeedsNetwork,
   resolve13fQuarter,
+  resolveIncludeNonSeed,
 } from '../../../src/cli/ingest.ts';
 import {
   buildCompanyTickersUrl,
@@ -86,6 +88,27 @@ describe('ingest CLI wiring for 13F', () => {
     expect(resolve13fQuarter(undefined, new Date('2026-12-07T00:00:00Z'), '2025-12-15')).toEqual({ year: 2026, quarter: 1 });
     expect(() => resolve13fQuarter('2026Q3')).toThrow(/--quarter/);
   });
+
+  it('maps --13f-mode to includeNonSeed', () => {
+    expect(resolveIncludeNonSeed(undefined)).toBeUndefined();
+    expect(resolveIncludeNonSeed('seed_only')).toBe(false);
+    expect(resolveIncludeNonSeed('full_universe')).toBe(true);
+    expect(() => resolveIncludeNonSeed('everything')).toThrow(/--13f-mode must be one of seed_only, full_universe/);
+  });
+
+  it.each([
+    [['--source', '13f', '--13f-mode', 'bogus'], '--13f-mode must be one of'],
+    [['--source', '13d', '--13f-mode', 'seed_only'], '--13f-mode requires --source 13f or all'],
+  ])('reports a bad --13f-mode before a missing SEC_USER_AGENT: %j', (args, message) => {
+    const result = spawnSync('node_modules/.bin/tsx', ['src/cli/ingest.ts', ...args], {
+      encoding: 'utf8',
+      timeout: 10_000,
+      env: { ...process.env, SEC_USER_AGENT: '' },
+    });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(message);
+    expect(result.stderr).not.toContain('SEC_USER_AGENT');
+  });
 });
 
 describe('ingest13fBulkZip (local form13f.zip)', () => {
@@ -113,6 +136,21 @@ describe('ingest13fBulkZip (local form13f.zip)', () => {
     expect(evaluation.managerQuarters.map((mq) => [mq.managerCik, mq.sequenceStatus, mq.coverageStatus])).toEqual([
       [SEED, 'verified', 'full_eligible'],
     ]);
+  });
+
+  it('drops peers with includeNonSeed: false and keeps them with true', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'form13f-bulk-mode-'));
+    const zipPath = join(dir, '2026q3_form13f.zip');
+    await writeFile(zipPath, ZIP);
+    const seedCiks = new Set([SEED]);
+    const read = async (path: string) => Form13fBundleInputSchema.parse(JSON.parse(await readFile(path, 'utf8'))).filings;
+
+    const byDefault = await ingest13fBulkZip(zipPath, dir, { seedCiks });
+    const full = await ingest13fBulkZip(zipPath, dir, { seedCiks, includeNonSeed: true });
+    const seedOnly = await ingest13fBulkZip(zipPath, dir, { seedCiks, includeNonSeed: false });
+    expect(full).toEqual(byDefault);
+    expect(seedOnly).toMatchObject({ filingCount: 1, seedFilingCount: 1 });
+    expect(await read(seedOnly.path)).toEqual((await read(full.path)).filter((f) => f.isSeedCohort));
   });
 });
 
@@ -168,6 +206,21 @@ describe('ingest13fFilings (online through SecFetcher)', () => {
       [SEED, '2026-11-14T21:05:44.000Z', 'acceptance_datetime'],
       ['0001900099', '2026-11-13T23:59:59.000Z', 'filing_date'],
     ]);
+
+    const online = (includeNonSeed: boolean) =>
+      ingest13fFilings({
+        fetcher,
+        dataDir: dir!,
+        seedConfig: { schemaVersion: '1', updatedAt: '2026-12-06', activists: [{ cik: SEED, name: 'Elliott' }] },
+        year: 2026,
+        quarter: 4,
+        indexUrls: [idxUrl],
+        includeNonSeed,
+      });
+    expect((await online(true)).path).toBe(result.path);
+    const seedOnly = await online(false);
+    expect(seedOnly).toMatchObject({ discoveredSeedFilings: 1, filingCount: 1, seedFilingCount: 1, failures: [] });
+    expect(Form13fBundleInputSchema.parse(JSON.parse(await readFile(seedOnly.path, 'utf8'))).filings).toEqual([bundle.filings[0]]);
 
     const sampled = await ingest13fFilings({
       fetcher,

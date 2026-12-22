@@ -66,20 +66,58 @@ export function parseSecDate(raw: string | null | undefined): string | null {
 
 export type TsvRow = Record<string, string | null>;
 
-/** Header-keyed rows (upper-cased column names); empty cells become null. No quoting in SEC TSVs. */
-export function parseTsv(content: string, accessions?: ReadonlySet<string>, maxSelectedRows?: number): TsvRow[] {
-  const lines = content.matchAll(/[^\r\n]+|^/g);
-  const header = (lines.next().value?.[0] ?? '').replace(/^﻿/, '').split('\t').map((name) => name.trim().toUpperCase());
-  const accessionColumn = header.indexOf('ACCESSION_NUMBER');
-  const rows: TsvRow[] = [];
-  for (const [line] of lines) {
-    if (accessions && accessionColumn === 0) {
-      const tab = line.indexOf('\t');
-      if (!accessions.has((tab < 0 ? line : line.slice(0, tab)).trim())) continue;
+const TAB = 9;
+const LF = 10;
+const CR = 13;
+
+/** First index in `[from, to)` holding code `a` or `b`, else `to`. */
+function scanTo(content: string | Buffer, from: number, to: number, a: number, b: number): number {
+  let i = from;
+  if (typeof content === 'string') {
+    for (; i < to; i++) {
+      const code = content.charCodeAt(i);
+      if (code === a || code === b) break;
     }
+  } else {
+    for (; i < to; i++) {
+      const code = content[i];
+      if (code === a || code === b) break;
+    }
+  }
+  return i;
+}
+
+/**
+ * Header-keyed rows (upper-cased column names); empty cells become null. No quoting in SEC TSVs.
+ *
+ * With `accessions`, only the `ACCESSION_NUMBER` cell of a skipped line is ever decoded. Prefer a
+ * UTF-8 `Buffer` for large tables: cells cut from a string keep that whole string alive.
+ */
+export function parseTsv(content: string | Buffer, accessions?: ReadonlySet<string>, maxSelectedRows?: number): TsvRow[] {
+  const text = (from: number, to: number) =>
+    typeof content === 'string' ? content.slice(from, to) : content.toString('utf8', from, to);
+  const length = content.length;
+  let end = scanTo(content, 0, length, LF, CR);
+  const header = text(0, end).replace(/^\uFEFF/, '').split('\t').map((name) => name.trim().toUpperCase());
+  // The last duplicate column wins, as it does in the row objects below.
+  const accessionColumn = header.lastIndexOf('ACCESSION_NUMBER');
+  const rows: TsvRow[] = [];
+  while (end < length) {
+    const start = end + 1;
+    end = scanTo(content, start, length, LF, CR);
+    if (start === end) continue;
+    if (accessions) {
+      let cellStart = start;
+      for (let column = 0; column < accessionColumn && cellStart <= end; column++) {
+        cellStart = scanTo(content, cellStart, end, TAB, TAB) + 1;
+      }
+      const hasCell = accessionColumn >= 0 && cellStart < end;
+      const accession = hasCell ? text(cellStart, scanTo(content, cellStart, end, TAB, TAB)).trim() : '';
+      if (!accessions.has(accession)) continue;
+    }
+    const line = text(start, end);
     if (line.trim() === '') continue;
     const cells = line.split('\t');
-    if (accessions && accessionColumn !== 0 && !accessions.has(cells[accessionColumn]?.trim() ?? '')) continue;
     if (maxSelectedRows !== undefined && rows.length >= maxSelectedRows) {
       throw new Error(`Selected 13F holdings exceed the limit of ${maxSelectedRows} rows. Choose smaller managers.`);
     }
@@ -238,8 +276,12 @@ const EOCD_SIG = 0x06054b50;
 const CEN_SIG = 0x02014b50;
 const LOC_SIG = 0x04034b50;
 
-/** Extracts every file entry of a (non-ZIP64) ZIP archive keyed by its stored path. */
-export function extractZipEntries(zip: Buffer, maxUncompressedBytes?: number): Map<string, Buffer> {
+/**
+ * Lists the file entries of a (non-ZIP64) ZIP archive, keyed by stored path, as readers that
+ * inflate and CRC-check one entry per call. The declared-size limit covers the whole archive and
+ * is enforced here, before anything is inflated. Duplicate paths are rejected.
+ */
+export function openZipEntries(zip: Buffer, maxUncompressedBytes?: number): Map<string, () => Buffer> {
   let eocd = -1;
   for (let i = zip.length - 22; i >= Math.max(0, zip.length - 22 - 0xffff); i--) {
     if (zip.readUInt32LE(i) === EOCD_SIG) {
@@ -252,7 +294,7 @@ export function extractZipEntries(zip: Buffer, maxUncompressedBytes?: number): M
   let offset = zip.readUInt32LE(eocd + 16);
   if (count === 0xffff || offset === 0xffffffff) throw new Error('ZIP64 archives are not supported');
 
-  const entries = new Map<string, Buffer>();
+  const entries = new Map<string, () => Buffer>();
   let uncompressedBytes = 0;
   for (let n = 0; n < count; n++) {
     if (zip.readUInt32LE(offset) !== CEN_SIG) throw new Error(`Corrupt ZIP central directory at ${offset}`);
@@ -266,23 +308,37 @@ export function extractZipEntries(zip: Buffer, maxUncompressedBytes?: number): M
     const localOffset = zip.readUInt32LE(offset + 42);
     const name = zip.subarray(offset + 46, offset + 46 + nameLen).toString('utf8');
     offset += 46 + nameLen + extraLen + commentLen;
-    if (name.endsWith('/')) continue;
     if (compressedSize === 0xffffffff || size === 0xffffffff) throw new Error('ZIP64 entries are not supported');
     uncompressedBytes += size;
     if (maxUncompressedBytes !== undefined && uncompressedBytes > maxUncompressedBytes) {
       throw new Error(`ZIP declared contents exceed the ${maxUncompressedBytes} byte expansion limit.`);
     }
+    if (name.endsWith('/')) continue;
 
-    if (zip.readUInt32LE(localOffset) !== LOC_SIG) throw new Error(`Corrupt ZIP local header for ${name}`);
-    const dataStart = localOffset + 30 + zip.readUInt16LE(localOffset + 26) + zip.readUInt16LE(localOffset + 28);
-    const raw = zip.subarray(dataStart, dataStart + compressedSize);
-    let data: Buffer;
-    if (method === 0) data = Buffer.from(raw);
-    else if (method === 8) data = inflateRawSync(raw, maxUncompressedBytes === undefined ? undefined : { maxOutputLength: size + 1 });
-    else throw new Error(`Unsupported ZIP compression method ${method} for ${name}`);
-    if (data.length !== size || crc32(data) >>> 0 !== crc) throw new Error(`ZIP entry ${name} failed its size/CRC check`);
-    entries.set(name, data);
+    if (entries.has(name)) throw new Error(`ZIP archive has a duplicate entry ${name}`);
+    entries.set(name, () => {
+      if (zip.readUInt32LE(localOffset) !== LOC_SIG) throw new Error(`Corrupt ZIP local header for ${name}`);
+      const dataStart = localOffset + 30 + zip.readUInt16LE(localOffset + 26) + zip.readUInt16LE(localOffset + 28);
+      const raw = zip.subarray(dataStart, dataStart + compressedSize);
+      let data: Buffer;
+      if (method === 0) {
+        if (compressedSize !== size) throw new Error(`ZIP entry ${name} failed its size/CRC check`);
+        data = Buffer.from(raw);
+      } else if (method === 8) {
+        // Stops at the declared size, which is already within `maxUncompressedBytes` when that is set.
+        data = inflateRawSync(raw, { maxOutputLength: Math.max(1, size) });
+      } else throw new Error(`Unsupported ZIP compression method ${method} for ${name}`);
+      if (data.length !== size || crc32(data) >>> 0 !== crc) throw new Error(`ZIP entry ${name} failed its size/CRC check`);
+      return data;
+    });
   }
+  return entries;
+}
+
+/** Extracts every file entry of a (non-ZIP64) ZIP archive keyed by its stored path. */
+export function extractZipEntries(zip: Buffer, maxUncompressedBytes?: number): Map<string, Buffer> {
+  const entries = new Map<string, Buffer>();
+  for (const [name, read] of openZipEntries(zip, maxUncompressedBytes)) entries.set(name, read());
   return entries;
 }
 
