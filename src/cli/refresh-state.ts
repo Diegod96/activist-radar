@@ -12,10 +12,13 @@ const MIN_QUARTER = 2023 * 4;
 const ISO_DATE = z.iso.date();
 const QUARTER = z.string().regex(/^\d{4}-Q[1-4]$/);
 const ACCESSIONS = z.array(z.string().regex(/^\d{10}-\d{2}-\d{6}$/));
+const ArchiveModeSchema = z.enum(['seed_only', 'full_universe']);
+export type ArchiveIngestMode = z.infer<typeof ArchiveModeSchema>;
 const ArchiveSchema = z.object({
   sha256: z.string().regex(/^[0-9a-f]{64}$/),
   checkedOn: ISO_DATE,
   bundlePath: z.string(),
+  mode: ArchiveModeSchema.optional(),
 });
 const CheckpointSchema = z.object({
   version: z.literal(1),
@@ -98,6 +101,7 @@ export function contiguousThroughQuarter(firstQuarter: string, archives: Checkpo
 
 export function archiveWindow(
   checkpoint: Checkpoint | null, today: string, from: string | undefined, maxQuarters: number,
+  targetMode?: ArchiveIngestMode,
 ): { first: string; through: string; due: number[] } {
   const eligible = latestEligibleArchiveQuarter(today);
   const first = parseQuarter(checkpoint?.firstQuarter ?? from ?? quarterParts(Math.max(MIN_QUARTER, eligible - 1)).id);
@@ -110,6 +114,14 @@ export function archiveWindow(
   for (const id of checkpoint?.pendingArchiveRetries ?? []) {
     const q = parseQuarter(id);
     if (q >= first && q <= eligible) dueSet.add(q);
+  }
+  if (targetMode !== undefined && checkpoint) {
+    for (const [id, archive] of Object.entries(checkpoint.archives)) {
+      const q = parseQuarter(id);
+      if (q >= first && q <= eligible && (archive.mode ?? 'full_universe') !== targetMode) {
+        dueSet.add(q);
+      }
+    }
   }
   for (let q = first; q <= end; q++) {
     const last = checkpoint?.archives[quarterParts(q).id];

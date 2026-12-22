@@ -20,7 +20,7 @@ import {
   type Form13fSecurityType,
 } from '../../shared/contracts.ts';
 import { buildFilingIndexUrl, normalizeAccession, normalizeCik } from '../../sec/edgar-index.ts';
-import { extractZipEntries, parseSecDate, parseTsv, type TsvRow } from '../form4/bulk-tsv-parser.ts';
+import { openZipEntries, parseSecDate, parseTsv, type TsvRow } from '../form4/bulk-tsv-parser.ts';
 
 export interface Form13fTsvTables {
   submissionTsv: string;
@@ -32,10 +32,19 @@ export interface Form13fTsvTables {
 export interface Form13fParseOptions {
   /** Manager CIKs in the seed cohort. When given, other managers get `isSeedCohort: false`. */
   seedCiks?: ReadonlySet<string>;
-  /** Keep non-seed managers (for full-universe peer pricing). Default true. */
+  /**
+   * Keep non-seed managers (for full-universe peer pricing). Default true. With `seedCiks`, false
+   * scans `SUBMISSION.tsv` first to identify the seed accessions, then skips every other row of
+   * `COVERPAGE.tsv`, `SUMMARYPAGE.tsv` and `INFOTABLE.tsv` before building a row object for it.
+   */
   includeNonSeed?: boolean;
   /** Optional exact report period and safety limits for a bounded sample. Exceeding a limit fails the import. */
   sample?: { reportPeriod: string; maxFilings: number; maxHoldings: number; maxUncompressedBytes: number };
+  /**
+   * Optional inclusive filing-date window validated across ALL recognized 13F submissions (including
+   * non-seed rows skipped in seed-only mode) before peer filtering.
+   */
+  filingDateWindow?: { startDate: string; endDate: string; requireNonEmpty?: boolean };
 }
 
 const FORM_TYPES: ReadonlySet<string> = new Set<Form13fFormType>(['13F-HR', '13F-HR/A', '13F-NT', '13F-NT/A']);
@@ -132,19 +141,45 @@ function compareAccession(a: Form13fFilingRawInput, b: Form13fFilingRawInput): n
 
 /** Builds one validated `Form13fFilingRawInput` per 13F-HR / 13F-NT submission (and amendments), sorted by accession. */
 export function parseForm13fTsvTables(tables: Form13fTsvTables, options: Form13fParseOptions = {}): Form13fFilingRawInput[] {
+  return parseForm13fTables((table) => tables[table], options);
+}
+
+/**
+ * `read` is called once per table and its result is not retained, so each table can be freed once parsed.
+ * Every `SUBMISSION.tsv` row is built, to select accessions; the other three tables build selected rows only.
+ */
+function parseForm13fTables(
+  read: (table: keyof Form13fTsvTables) => string | Buffer,
+  options: Form13fParseOptions,
+): Form13fFilingRawInput[] {
   const includeNonSeed = options.includeNonSeed ?? true;
-  const submissions = parseTsv(tables.submissionTsv).flatMap((sub) => {
+  let recognizedSubmissions = 0;
+  const submissions = parseTsv(read('submissionTsv')).flatMap((sub) => {
     const formType = sub.SUBMISSIONTYPE?.trim().toUpperCase();
     if (!formType || !FORM_TYPES.has(formType)) return [];
     const rawAccession = sub.ACCESSION_NUMBER ?? '';
     const accessionNumber = normalizeAccession(rawAccession);
     const managerCik = normalizeCik(sub.CIK ?? '');
+    recognizedSubmissions++;
+    if (options.filingDateWindow) {
+      const filingDate = parseSecDate(sub.FILING_DATE);
+      if (filingDate === null) throw new Error(`Invalid FILING_DATE ${JSON.stringify(sub.FILING_DATE)} for ${accessionNumber}`);
+      if (filingDate < options.filingDateWindow.startDate || filingDate > options.filingDateWindow.endDate) {
+        throw new Error(
+          `Archive contains filing outside ${options.filingDateWindow.startDate}..${options.filingDateWindow.endDate} (${accessionNumber} filed ${filingDate})`,
+        );
+      }
+    }
     const isSeedCohort = options.seedCiks ? options.seedCiks.has(managerCik) : true;
     if (!isSeedCohort && !includeNonSeed) return [];
     return [{ sub, formType, rawAccession, accessionNumber, managerCik, isSeedCohort }];
   });
-  const coverAccessions = options.sample ? new Set(submissions.map((entry) => entry.rawAccession)) : undefined;
-  const covers = byAccession(parseTsv(tables.coverPageTsv, coverAccessions));
+  if (options.filingDateWindow?.requireNonEmpty && recognizedSubmissions === 0) {
+    throw new Error('Form 13F archive contains no recognized 13F submissions.');
+  }
+  const selective = options.sample !== undefined || (!includeNonSeed && options.seedCiks !== undefined);
+  const coverAccessions = selective ? new Set(submissions.map((entry) => entry.rawAccession)) : undefined;
+  const covers = byAccession(parseTsv(read('coverPageTsv'), coverAccessions));
   const selected = submissions.flatMap((entry) => {
     const { sub, rawAccession, accessionNumber } = entry;
     const cover = covers.get(rawAccession)?.[0] ?? {};
@@ -156,9 +191,9 @@ export function parseForm13fTsvTables(tables: Form13fTsvTables, options: Form13f
   if (options.sample && selected.length > options.sample.maxFilings) {
     throw new Error(`Selected 13F filings exceed the limit of ${options.sample.maxFilings}. Choose a different scope.`);
   }
-  const accessions = options.sample ? new Set(selected.map((entry) => entry.rawAccession)) : undefined;
-  const summaries = byAccession(parseTsv(tables.summaryPageTsv, accessions));
-  const infos = byAccession(parseTsv(tables.infoTableTsv, accessions, options.sample?.maxHoldings));
+  const accessions = selective ? new Set(selected.map((entry) => entry.rawAccession)) : undefined;
+  const summaries = byAccession(parseTsv(read('summaryPageTsv'), accessions));
+  const infos = byAccession(parseTsv(read('infoTableTsv'), accessions, options.sample?.maxHoldings));
   const filings: Form13fFilingRawInput[] = [];
   for (const { sub, formType, rawAccession, accessionNumber, managerCik, isSeedCohort, cover, periodOfReport } of selected) {
     const summary = summaries.get(rawAccession)?.[0] ?? {};
@@ -211,23 +246,46 @@ const FORM13F_FILES = {
   infoTableTsv: 'INFOTABLE.TSV',
 } as const;
 
-/** Finds the four 13F tables (case-insensitive basename) inside a `form13f.zip`. */
-export function extractForm13fZip(zipBuffer: Buffer, maxUncompressedBytes?: number): Form13fTsvTables {
-  const byBase = new Map<string, Buffer>();
-  for (const [path, data] of extractZipEntries(zipBuffer, maxUncompressedBytes)) {
-    byBase.set(path.split('/').pop()!.toUpperCase(), data);
+/**
+ * Finds the four 13F tables (case-insensitive basename) inside a `form13f.zip` without inflating them.
+ *
+ * Integrity contract: only these four tables are ever inflated and size/CRC-checked, when read; other
+ * entries (readme, metadata) are ignored even if corrupt. `maxUncompressedBytes` still counts the
+ * declared size of every entry. A table that appears twice is rejected rather than guessed at.
+ */
+function openForm13fZip(zipBuffer: Buffer, maxUncompressedBytes?: number): Record<keyof Form13fTsvTables, () => Buffer> {
+  const byBase = new Map<string, () => Buffer>();
+  for (const [path, read] of openZipEntries(zipBuffer, maxUncompressedBytes)) {
+    const base = path.split('/').pop()!.toUpperCase();
+    if (byBase.has(base) && Object.values<string>(FORM13F_FILES).includes(base)) {
+      throw new Error(`form13f.zip has more than one ${base}`);
+    }
+    byBase.set(base, read);
   }
-  const tables = {} as Form13fTsvTables;
+  const tables = {} as Record<keyof Form13fTsvTables, () => Buffer>;
   for (const [key, file] of Object.entries(FORM13F_FILES) as Array<[keyof Form13fTsvTables, string]>) {
-    const data = byBase.get(file);
-    if (!data) throw new Error(`form13f.zip is missing ${file}`);
-    tables[key] = data.toString('utf8');
+    const read = byBase.get(file);
+    if (!read) throw new Error(`form13f.zip is missing ${file}`);
+    tables[key] = read;
   }
   return tables;
 }
 
-export function parseForm13fZip(zipBuffer: Buffer, options?: Form13fParseOptions): Form13fFilingRawInput[] {
-  return parseForm13fTsvTables(extractForm13fZip(zipBuffer, options?.sample?.maxUncompressedBytes), options);
+/** Extracts the four 13F tables as strings. `parseForm13fZip` needs far less memory for full quarters. */
+export function extractForm13fZip(zipBuffer: Buffer, maxUncompressedBytes?: number): Form13fTsvTables {
+  const readers = openForm13fZip(zipBuffer, maxUncompressedBytes);
+  return {
+    submissionTsv: readers.submissionTsv().toString('utf8'),
+    coverPageTsv: readers.coverPageTsv().toString('utf8'),
+    summaryPageTsv: readers.summaryPageTsv().toString('utf8'),
+    infoTableTsv: readers.infoTableTsv().toString('utf8'),
+  };
+}
+
+/** Inflates, parses and releases one table at a time, straight from its bytes. */
+export function parseForm13fZip(zipBuffer: Buffer, options: Form13fParseOptions = {}): Form13fFilingRawInput[] {
+  const readers = openForm13fZip(zipBuffer, options.sample?.maxUncompressedBytes);
+  return parseForm13fTables((table) => readers[table](), options);
 }
 
 // ---------------------------------------------------------------------------

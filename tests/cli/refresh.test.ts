@@ -831,6 +831,101 @@ describe('incremental refresh', () => {
     expect(selected.has(manualRolling)).toBe(false);
   });
 
+  it('defaults 13F refresh to seed_only mode and allows selecting full_universe mode for peer pricing', async () => {
+    const PEER = '0001900099';
+    const PEER_ACC = '0001900099-26-000001';
+    const table = (header: string, ...rows: string[]) => Buffer.from(`${header.replaceAll('|', '\t')}\n${rows.map((r) => r.replaceAll('|', '\t')).join('\n')}\n`);
+    const mixedZip = buildZip([
+      {
+        name: 'SUBMISSION.tsv',
+        method: 8,
+        data: table(
+          'ACCESSION_NUMBER|FILING_DATE|SUBMISSIONTYPE|CIK|PERIODOFREPORT',
+          `${PEER_ACC}|13-AUG-2026|13F-HR|${PEER}|30-JUN-2026`,
+          `${ACCESSION_13F}|14-AUG-2026|13F-HR|${SEED}|30-JUN-2026`,
+        ),
+      },
+      {
+        name: 'COVERPAGE.tsv',
+        method: 8,
+        data: table(
+          'ACCESSION_NUMBER|FILINGMANAGER_NAME|REPORTTYPE',
+          `${PEER_ACC}|Peer Capital LLC|13F HOLDINGS REPORT`,
+          `${ACCESSION_13F}|Seed Capital|13F HOLDINGS REPORT`,
+        ),
+      },
+      {
+        name: 'SUMMARYPAGE.tsv',
+        method: 0,
+        data: table(
+          'ACCESSION_NUMBER|TABLEENTRYTOTAL|TABLEVALUETOTAL',
+          `${PEER_ACC}|1|1000`,
+          `${ACCESSION_13F}|1|1000`,
+        ),
+      },
+      {
+        name: 'INFOTABLE.tsv',
+        method: 8,
+        data: table(
+          'ACCESSION_NUMBER|INFOTABLE_SK|NAMEOFISSUER|TITLEOFCLASS|CUSIP|VALUE|SSHPRNAMT|SSHPRNAMTTYPE',
+          `${PEER_ACC}|1|Example Corp|COM|000111222|1000|100|SH`,
+          `${ACCESSION_13F}|1|Example Corp|COM|000111222|1000|100|SH`,
+        ),
+      },
+    ]);
+
+    const seedOnly = await fixture();
+    seedOnly.routes.set(ARCHIVE, mixedZip);
+    const seedRes = await seedOnly.run();
+    expect(seedRes.status).toBe('success');
+    const seedManifest = ReleaseManifestSchema.parse(JSON.parse(await readFile(join(seedOnly.releases, seedRes.releaseId!, MANIFEST_FILE), 'utf8')));
+    const seedRaw = await Promise.all(seedManifest.inputs.filter(isForm13fInput).map(async ({ path }) => [path, await readFile(join(seedOnly.dir, path))] as const));
+    expect(mergeForm13fBundles(seedManifest.inputs, new Map(seedRaw)).filings.map((f) => f.managerCik)).toEqual([SEED]);
+    expect((await seedOnly.checkpoint(seedRes.releaseId!))?.archives['2026-Q3']?.mode).toBe('seed_only');
+
+    // Switching the same volume from seed_only to full_universe reparses the unchanged ZIP immediately.
+    const switchedToFull = await seedOnly.run('--13f-mode', 'full_universe');
+    expect(switchedToFull.status).toBe('success');
+    expect(switchedToFull.releaseId).not.toBe(seedRes.releaseId);
+    const switchedFullManifest = ReleaseManifestSchema.parse(JSON.parse(await readFile(join(seedOnly.releases, switchedToFull.releaseId!, MANIFEST_FILE), 'utf8')));
+    const switchedFullRaw = await Promise.all(switchedFullManifest.inputs.filter(isForm13fInput).map(async ({ path }) => [path, await readFile(join(seedOnly.dir, path))] as const));
+    expect(mergeForm13fBundles(switchedFullManifest.inputs, new Map(switchedFullRaw)).filings.map((f) => f.managerCik)).toEqual([SEED, PEER]);
+    expect((await seedOnly.checkpoint(switchedToFull.releaseId!))?.archives['2026-Q3']?.mode).toBe('full_universe');
+
+    // Switching back from full_universe to seed_only reparses and drops peers again.
+    const switchedBack = await seedOnly.run('--13f-mode', 'seed_only');
+    expect(switchedBack.status).toBe('success');
+    const switchedBackManifest = ReleaseManifestSchema.parse(JSON.parse(await readFile(join(seedOnly.releases, switchedBack.releaseId!, MANIFEST_FILE), 'utf8')));
+    const switchedBackRaw = await Promise.all(switchedBackManifest.inputs.filter(isForm13fInput).map(async ({ path }) => [path, await readFile(join(seedOnly.dir, path))] as const));
+    expect(mergeForm13fBundles(switchedBackManifest.inputs, new Map(switchedBackRaw)).filings.map((f) => f.managerCik)).toEqual([SEED]);
+
+    // In seed_only mode with zero expected seed filings, reject empty 4-table ZIPs and wrong-window peer-only ZIPs.
+    const noSeed = await fixture();
+    noSeed.routes.set(INDEX_Q3, index(initial13fRow.replace('13F-HR', '10-K')));
+    noSeed.routes.set(ARCHIVE, buildZip([
+      { name: 'SUBMISSION.tsv', method: 8, data: Buffer.from('ACCESSION_NUMBER\tFILING_DATE\tSUBMISSIONTYPE\tCIK\tPERIODOFREPORT\n') },
+      { name: 'COVERPAGE.tsv', method: 8, data: Buffer.from('ACCESSION_NUMBER\tFILINGMANAGER_NAME\tREPORTTYPE\n') },
+      { name: 'SUMMARYPAGE.tsv', method: 0, data: Buffer.from('ACCESSION_NUMBER\tTABLEENTRYTOTAL\tTABLEVALUETOTAL\n') },
+      { name: 'INFOTABLE.tsv', method: 8, data: Buffer.from('ACCESSION_NUMBER\tINFOTABLE_SK\tNAMEOFISSUER\tTITLEOFCLASS\tCUSIP\tVALUE\tSSHPRNAMT\tSSHPRNAMTTYPE\n') },
+    ]));
+    const emptyZipRes = await noSeed.run();
+    expect(emptyZipRes).toMatchObject({ status: 'success', warnings: [expect.stringContaining('2026-Q3 skipped')] });
+    expect((await noSeed.checkpoint(emptyZipRes.releaseId!))?.archives['2026-Q3']).toBeUndefined();
+
+    // Peer-only ZIP with an out-of-window May filing for Q3 (Jun-Aug) is also rejected before certifying Q3.
+    noSeed.routes.set(ARCHIVE, buildZip([
+      { name: 'SUBMISSION.tsv', method: 8, data: table('ACCESSION_NUMBER|FILING_DATE|SUBMISSIONTYPE|CIK|PERIODOFREPORT', `${PEER_ACC}|15-MAY-2026|13F-HR|${PEER}|31-MAR-2026`) },
+      { name: 'COVERPAGE.tsv', method: 8, data: table('ACCESSION_NUMBER|FILINGMANAGER_NAME|REPORTTYPE', `${PEER_ACC}|Peer Capital LLC|13F HOLDINGS REPORT`) },
+      { name: 'SUMMARYPAGE.tsv', method: 0, data: table('ACCESSION_NUMBER|TABLEENTRYTOTAL|TABLEVALUETOTAL', `${PEER_ACC}|1|1000`) },
+      { name: 'INFOTABLE.tsv', method: 8, data: table('ACCESSION_NUMBER|INFOTABLE_SK|NAMEOFISSUER|TITLEOFCLASS|CUSIP|VALUE|SSHPRNAMT|SSHPRNAMTTYPE', `${PEER_ACC}|1|Example Corp|COM|000111222|1000|100|SH`) },
+    ]));
+    const wrongWindowPeerRes = await noSeed.run();
+    expect(wrongWindowPeerRes).toMatchObject({ status: 'success', warnings: [expect.stringContaining('2026-Q3 skipped')] });
+    expect((await noSeed.checkpoint(wrongWindowPeerRes.releaseId!))?.archives['2026-Q3']).toBeUndefined();
+
+    expect(await seedOnly.run('--13f-mode', 'bogus')).toMatchObject({ status: 'failed', stage: 'config' });
+  });
+
   it('advances bounded catch-up dates and defers optional extraction until enabled', async () => {
     const f = await fixture();
     const modelInvoker = vi.fn(async ({ user }: { user: string }) => ({
