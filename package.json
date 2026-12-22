@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Deterministic SEC EDGAR institutional overlap (13F), officer purchase cluster (Form 4), and Schedule 13D activist thesis diff intelligence on Supabase Postgres",
   "license": "MIT",
-  "homepage": "https://diegod96.github.io/activist-radar/",
+  "homepage": "https://activist-radar-flax.vercel.app",
   "repository": {
     "type": "git",
     "url": "https://github.com/Diegod96/activist-radar.git"
