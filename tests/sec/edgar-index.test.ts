@@ -28,6 +28,9 @@ import {
   discover13dFromMasterIdx,
   discover13fFromMasterIdx,
   discoverForm4FromMasterIdx,
+  form13fArchiveStemToQuarterKey,
+  form13fArchiveWindow,
+  form13fArchiveWindowForDate,
   normalizeCik,
   parseMasterIdx,
   resolveLeadReportingGroupKey,
@@ -253,13 +256,67 @@ describe('Form 13F discovery and snapshot URLs', () => {
     expect(buildCompanyTickersUrl()).toBe('https://www.sec.gov/files/company_tickers.json');
   });
 
-  it('builds the quarterly Form 13F bulk data set URL and rejects pre-2023 years or bad quarters', () => {
-    expect(buildForm13fBulkZipUrl(2026, 3)).toBe(
-      'https://www.sec.gov/files/structureddata/data/form-13f-data-sets/2026q3_form13f.zip',
-    );
+  it('builds Form 13F bulk data set URLs across 2023 calendar quarters and 2024+ rolling windows', () => {
     expect(buildForm13fBulkZipUrl(2023, 1)).toBe(
       'https://www.sec.gov/files/structureddata/data/form-13f-data-sets/2023q1_form13f.zip',
     );
+    expect(buildForm13fBulkZipUrl(2023, 4)).toBe(
+      'https://www.sec.gov/files/structureddata/data/form-13f-data-sets/2023q4_form13f.zip',
+    );
+    expect(buildForm13fBulkZipUrl(2024, 1)).toBe(
+      'https://www.sec.gov/files/structureddata/data/form-13f-data-sets/01jan2024-29feb2024_form13f.zip',
+    );
+    expect(buildForm13fBulkZipUrl(2024, 2)).toBe(
+      'https://www.sec.gov/files/structureddata/data/form-13f-data-sets/01mar2024-31may2024_form13f.zip',
+    );
+    expect(buildForm13fBulkZipUrl(2025, 1)).toBe(
+      'https://www.sec.gov/files/structureddata/data/form-13f-data-sets/01dec2024-28feb2025_form13f.zip',
+    );
+    expect(buildForm13fBulkZipUrl(2026, 3)).toBe(
+      'https://www.sec.gov/files/structureddata/data/form-13f-data-sets/01jun2026-31aug2026_form13f.zip',
+    );
+    expect(buildForm13fBulkZipUrl(2026, 4)).toBe(
+      'https://www.sec.gov/files/structureddata/data/form-13f-data-sets/01sep2026-30nov2026_form13f.zip',
+    );
+    expect(buildForm13fBulkZipUrl(2028, 1)).toBe(
+      'https://www.sec.gov/files/structureddata/data/form-13f-data-sets/01dec2027-29feb2028_form13f.zip',
+    );
+
+    expect(form13fArchiveWindow(2023, 3)).toMatchObject({
+      startDate: '2023-07-01',
+      endDate: '2023-09-30',
+      masterIndexQuarters: [{ year: 2023, quarter: 3 }],
+    });
+    expect(form13fArchiveWindow(2024, 1)).toMatchObject({
+      startDate: '2024-01-01',
+      endDate: '2024-02-29',
+      masterIndexQuarters: [{ year: 2024, quarter: 1 }],
+    });
+    expect(form13fArchiveWindow(2026, 1)).toMatchObject({
+      startDate: '2025-12-01',
+      endDate: '2026-02-28',
+      masterIndexQuarters: [{ year: 2025, quarter: 4 }, { year: 2026, quarter: 1 }],
+    });
+    expect(form13fArchiveWindow(2026, 4)).toMatchObject({
+      startDate: '2026-09-01',
+      endDate: '2026-11-30',
+      masterIndexQuarters: [{ year: 2026, quarter: 3 }, { year: 2026, quarter: 4 }],
+    });
+
+    expect(form13fArchiveWindowForDate('2023-08-14').filename).toBe('2023q3_form13f.zip');
+    expect(form13fArchiveWindowForDate('2024-02-14').filename).toBe('01jan2024-29feb2024_form13f.zip');
+    expect(form13fArchiveWindowForDate('2025-12-15').filename).toBe('01dec2025-28feb2026_form13f.zip');
+    expect(form13fArchiveWindowForDate('2026-08-14').filename).toBe('01jun2026-31aug2026_form13f.zip');
+    expect(() => form13fArchiveWindowForDate('2022-12-31')).toThrow(/>= 2023-01-01/);
+    expect(() => form13fArchiveWindowForDate('2026-02-30')).toThrow(/Invalid date/);
+
+    expect(form13fArchiveStemToQuarterKey('2023q3')).toBe('2023q3');
+    expect(form13fArchiveStemToQuarterKey('01jan2024-29feb2024')).toBe('2024q1');
+    expect(form13fArchiveStemToQuarterKey('01dec2025-28feb2026')).toBe('2026q1');
+    expect(form13fArchiveStemToQuarterKey('01jun2026-31aug2026')).toBe('2026q3');
+    expect(form13fArchiveStemToQuarterKey('01dec2025-29feb2026')).toBeNull();
+    expect(form13fArchiveStemToQuarterKey('01jun2026-30aug2026')).toBeNull();
+
     expect(() => buildForm13fBulkZipUrl(2022, 4)).toThrow(/>= 2023/);
     expect(() => buildForm13fBulkZipUrl(2013, 1)).toThrow();
     expect(() => buildForm13fBulkZipUrl(2024.5, 1)).toThrow();

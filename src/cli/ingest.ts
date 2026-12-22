@@ -40,7 +40,6 @@ import {
   buildCompanyTickersUrl,
   buildDailyMasterIdxUrl,
   buildFilingDocumentUrl,
-  buildForm13fBulkZipUrl,
   buildQuarterlyMasterIdxUrl,
   buildSeedActivistMap,
   buildSubmissionsUrl,
@@ -48,6 +47,9 @@ import {
   discover13dFromMasterIdx,
   discover13fFromMasterIdx,
   discoverForm4FromMasterIdx,
+  FORM13F_POST_2023_CUTOFF,
+  form13fArchiveWindow,
+  form13fArchiveWindowForDate,
   resolveLeadReportingGroupKey,
   type MasterIdxEntry,
 } from '../sec/edgar-index.ts';
@@ -491,26 +493,54 @@ export async function ingest13fFilings(options: Ingest13fOptions): Promise<Inges
   const seedCiks = new Set(buildSeedActivistMap(options.seedConfig.activists).keys());
   const rawDir = join(options.dataDir, 'raw', '13f');
 
+  const win = form13fArchiveWindow(options.year, options.quarter);
+  const minDateFiled = win.startDate < FORM13F_POST_2023_CUTOFF ? FORM13F_POST_2023_CUTOFF : win.startDate;
   const discovered = new Map<string, MasterIdxEntry>();
   for (const url of options.indexUrls) {
-    for (const entry of await discover13fFromMasterIdx(options.fetcher, url, { allowedCiks: seedCiks })) {
+    for (const entry of await discover13fFromMasterIdx(options.fetcher, url, { allowedCiks: seedCiks, minDateFiled })) {
+      if (entry.dateFiled < win.startDate || entry.dateFiled > win.endDate) continue;
       if (!discovered.has(entry.accession)) discovered.set(entry.accession, entry);
     }
   }
   log(`[ingest] ${discovered.size} seed 13F filing(s) discovered in master.idx`);
 
-  const zipUrl = buildForm13fBulkZipUrl(options.year, options.quarter);
+  const zipUrl = win.url;
   const filings = parseForm13fZip(await options.fetcher.fetchBuffer(zipUrl), {
     seedCiks, includeNonSeed: options.sample === undefined, sample: options.sample,
   });
   log(`[ingest] ${filings.length} 13F filing(s) parsed from ${zipUrl}`);
 
+  if (options.sample === undefined) {
+    const outOfWindow = filings.filter((f) => f.filingDate < win.startDate || f.filingDate > win.endDate);
+    if (outOfWindow.length > 0) {
+      const sample = outOfWindow[0]!;
+      throw new Error(
+        `Archive ${win.filename} contains ${outOfWindow.length} filing(s) outside ${win.startDate}..${win.endDate} (e.g. ${sample.accessionNumber} filed ${sample.filingDate})`,
+      );
+    }
+  }
+
   const managerCiks = new Set<string>([...discovered.values()].map((e) => e.cik).filter((cik) => seedCiks.has(cik)));
-  for (const filing of filings) if (filing.isSeedCohort) managerCiks.add(filing.managerCik);
+  const parsedSeedAccessions = new Set<string>();
+  for (const filing of filings) {
+    if (filing.isSeedCohort) {
+      managerCiks.add(filing.managerCik);
+      parsedSeedAccessions.add(filing.accessionNumber);
+    }
+  }
 
   const submissionsByCik = new Map<string, unknown>();
   const submissionsSnapshots: string[] = [];
   const failures: Ingest13fResult['failures'] = [];
+  if (options.sample === undefined) {
+    for (const entry of discovered.values()) {
+      if (!parsedSeedAccessions.has(entry.accession)) {
+        const message = `Seed 13F accession ${entry.accession} (${entry.dateFiled}) listed in master.idx is missing from ${win.filename}`;
+        failures.push({ cik: entry.cik, message });
+        log(`[ingest] ${message}`);
+      }
+    }
+  }
   for (const cik of [...managerCiks].sort()) {
     try {
       const text = await (await options.fetcher.fetch(buildSubmissionsUrl(cik))).text();
@@ -533,12 +563,20 @@ export async function ingest13fFilings(options: Ingest13fOptions): Promise<Inges
   return { ...bundle, discoveredSeedFilings: discovered.size, submissionsSnapshots, companyTickersSnapshot, failures };
 }
 
-/** `--quarter YYYY-QN` → `{ year, quarter }`; defaults to the current calendar quarter. */
-export function resolve13fQuarter(quarterArg: string | undefined, today = new Date()): { year: number; quarter: 1 | 2 | 3 | 4 } {
+/** `--quarter YYYY-QN` or `--date YYYY-MM-DD` → `{ year, quarter }`; defaults to the current window. */
+export function resolve13fQuarter(
+  quarterArg: string | undefined,
+  today = new Date(),
+  dateArg?: string,
+): { year: number; quarter: 1 | 2 | 3 | 4 } {
   if (quarterArg) {
     const match = /^(\d{4})-Q([1-4])$/i.exec(quarterArg.trim());
     if (!match) throw new Error(`--quarter must look like 2025-Q1; got ${JSON.stringify(quarterArg)}`);
     return { year: Number(match[1]), quarter: Number(match[2]) as 1 | 2 | 3 | 4 };
+  }
+  if (dateArg) {
+    const win = form13fArchiveWindowForDate(dateArg);
+    return { year: win.year, quarter: win.quarter };
   }
   return { year: today.getUTCFullYear(), quarter: (Math.floor(today.getUTCMonth() / 3) + 1) as 1 | 2 | 3 | 4 };
 }
@@ -649,8 +687,11 @@ async function main(): Promise<number> {
         const seedCiks = new Set(buildSeedActivistMap(seedConfig.activists).keys());
         output['13f'] = await ingest13fBulkZip(form13fZip, dataDir, { seedCiks, companyTickersPath, companyTickersAsOf });
       } else {
-        const { year, quarter } = resolve13fQuarter(values.quarter);
-        output['13f'] = await ingest13fFilings({ fetcher: fetcher!, dataDir, seedConfig, year, quarter, indexUrls, log });
+        const { year, quarter } = resolve13fQuarter(values.quarter, undefined, values.date);
+        const indexUrls13f = values.date
+          ? indexUrls
+          : form13fArchiveWindow(year, quarter).masterIndexQuarters.map((q) => buildQuarterlyMasterIdxUrl(q.year, q.quarter));
+        output['13f'] = await ingest13fFilings({ fetcher: fetcher!, dataDir, seedConfig, year, quarter, indexUrls: indexUrls13f, log });
       }
     }
     console.log(JSON.stringify(source === '13d' ? output['13d'] : output, null, 2));

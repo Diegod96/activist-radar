@@ -10,7 +10,8 @@ import { ingestForm4Filings } from '../../src/cli/ingest.ts';
 import { SecFetcher } from '../../src/sec/fetcher.ts';
 import { cleanAttempt, linkFiles, markPublicationIntent, promoteAttempt } from '../../src/cli/refresh-files.ts';
 import { scheduleInterval } from '../../src/cli/refresh-schedule.ts';
-import { archiveWindow, readCheckpoint } from '../../src/cli/refresh-state.ts';
+import { selectRefreshInputs } from '../../src/cli/refresh-inputs.ts';
+import { archiveWindow, contiguousThroughQuarter, readCheckpoint } from '../../src/cli/refresh-state.ts';
 import { buildRelease, isCompanyTickersInput, isForm13fInput, MANIFEST_FILE, mergeForm13fBundles, readCurrentPointer, releasesDirFor } from '../../src/db/builder.ts';
 import { sha256String } from '../../src/shared/hash.ts';
 import { ReleaseManifestSchema } from '../../src/shared/contracts.ts';
@@ -23,6 +24,7 @@ import {
 } from '../../src/sec/edgar-index.ts';
 import { buildZip } from '../ingest/form4/helpers.ts';
 
+const INDEX_Q2 = buildQuarterlyMasterIdxUrl(2026, 2);
 const INDEX_Q3 = buildQuarterlyMasterIdxUrl(2026, 3);
 const INDEX_Q4 = buildQuarterlyMasterIdxUrl(2026, 4);
 const ARCHIVE = buildForm13fBulkZipUrl(2026, 3);
@@ -30,6 +32,7 @@ const INTERRUPTED_ID = 'refresh-00000000-0000-0000-0000-000000000000';
 const SEED = '0001517137';
 const ACCESSION_13D = '0001517137-26-000001';
 const ACCESSION_13F = '0001517137-26-000002';
+const ACCESSION_13F_Q2 = '0001517137-26-000009';
 const INDEX_13D = buildFilingIndexUrl(SEED, ACCESSION_13D);
 const XML_13D = buildFilingDocumentUrl(SEED, ACCESSION_13D, 'primary_doc.xml');
 const FORM4_A = '0001900001-26-000001';
@@ -38,6 +41,7 @@ const form4Path = (accession: string) => `edgar/data/1900001/${accession}.txt`;
 const form4Url = (accession: string) => `https://www.sec.gov/Archives/${form4Path(accession)}`;
 const form4Row = (accession: string) => `1900001|Example Corp|4|2026-11-13|${form4Path(accession)}`;
 const index = (...rows: string[]) => ['CIK|Company Name|Form Type|Date Filed|Filename', '-----', ...rows].join('\n') + '\n';
+const initial13fQ2Row = `1517137|Seed|10-K|2026-06-10|edgar/data/1517137/0001517137-26-000099.txt`;
 const initial13fRow = `1517137|Seed|13F-HR|2026-08-14|edgar/data/1517137/${ACCESSION_13F}.txt`;
 const initial13dRow = `1517137|Seed|SCHEDULE 13D|2026-11-13|edgar/data/1517137/${ACCESSION_13D}.txt`;
 const schedule13dXml = `<edgarSubmission>
@@ -53,10 +57,10 @@ const form4Xml = `<SEC-HEADER><ACCEPTANCE-DATETIME>20261113161500</SEC-HEADER>
 <reportingOwnerRelationship><isOfficer>1</isOfficer><officerTitle>CEO</officerTitle></reportingOwnerRelationship></reportingOwner>
 </ownershipDocument></XML>`;
 
-function archive(managerName = 'Seed Capital') {
+function archive(managerName = 'Seed Capital', filingDate = '14-AUG-2026', periodOfReport = '30-JUN-2026') {
   const table = (header: string, cells: string) => Buffer.from(`${header.replaceAll('|', '\t')}\n${cells.replaceAll('|', '\t')}\n`);
   return buildZip([
-    { name: 'SUBMISSION.tsv', method: 8, data: table('ACCESSION_NUMBER|FILING_DATE|SUBMISSIONTYPE|CIK|PERIODOFREPORT', `${ACCESSION_13F}|14-AUG-2026|13F-HR|${SEED}|30-JUN-2026`) },
+    { name: 'SUBMISSION.tsv', method: 8, data: table('ACCESSION_NUMBER|FILING_DATE|SUBMISSIONTYPE|CIK|PERIODOFREPORT', `${ACCESSION_13F}|${filingDate}|13F-HR|${SEED}|${periodOfReport}`) },
     { name: 'COVERPAGE.tsv', method: 8, data: table('ACCESSION_NUMBER|FILINGMANAGER_NAME|REPORTTYPE', `${ACCESSION_13F}|${managerName}|13F HOLDINGS REPORT`) },
     { name: 'SUMMARYPAGE.tsv', method: 0, data: table('ACCESSION_NUMBER|TABLEENTRYTOTAL|TABLEVALUETOTAL', `${ACCESSION_13F}|1|1000`) },
     { name: 'INFOTABLE.tsv', method: 8, data: table('ACCESSION_NUMBER|INFOTABLE_SK|NAMEOFISSUER|TITLEOFCLASS|CUSIP|VALUE|SSHPRNAMT|SSHPRNAMTTYPE', `${ACCESSION_13F}|1|Example Corp|COM|000111222|1000|100|SH`) },
@@ -83,6 +87,7 @@ async function fixture() {
   let peak = 0;
   const routes = new Map<string, string | Buffer>([
     [INDEX_Q4, index(initial13dRow, form4Row(FORM4_A), form4Row(FORM4_A))],
+    [INDEX_Q2, index(initial13fQ2Row)],
     [INDEX_Q3, index(initial13fRow)],
     [INDEX_13D, 'Accepted</div><div class="info">2026-11-13 16:30:00'],
     [XML_13D, schedule13dXml],
@@ -181,7 +186,7 @@ describe('incremental refresh', () => {
     expect((await f.run('--limit', '2')).status).toBe('success');
   });
 
-  it('keeps the last good release when archive enrichment or snapshot publication fails', async () => {
+  it('publishes 13D and Form 4 with a warning when 13F enrichment fails, and keeps the last good release when snapshot publication fails', async () => {
     const f = await fixture();
     const first = await f.run();
     expect(first.status).toBe('success');
@@ -190,21 +195,32 @@ describe('incremental refresh', () => {
     f.routes.set(ARCHIVE, archive('Updated Seed Capital'));
     f.statuses.set(buildSubmissionsUrl(SEED), 403);
     f.routes.set(INDEX_Q4, index(initial13dRow, form4Row(FORM4_A), form4Row(FORM4_B)));
-    const failedArchive = await f.run();
-    expect(failedArchive).toMatchObject({ status: 'failed', stage: '13f', releaseId: first.releaseId });
-    expect(await f.checkpoint(first.releaseId!)).toEqual(checkpoint);
+    const degraded = await f.run();
+    expect(degraded).toMatchObject({
+      status: 'success',
+      stage: 'complete',
+      error: null,
+      warnings: [expect.stringContaining('Form 13F archive 2026-Q3 skipped:')],
+    });
+    expect(degraded.releaseId).not.toBe(first.releaseId);
+    // The failed 13F archive leaves the prior archive checkpoint untouched while publishing Form 4.
+    expect(await f.checkpoint(degraded.releaseId!)).toMatchObject({
+      throughDate: '2026-11-22',
+      archives: checkpoint?.archives,
+    });
+    expect((await readdir(join(f.dir, 'raw', '13f'))).filter((file) => file.startsWith('form13f-refresh-'))).toHaveLength(1);
     f.statuses.clear();
     const buildLock = await acquireBuildLock(f.releases);
     try {
-      expect(await f.run()).toMatchObject({ status: 'failed', stage: 'build', releaseId: first.releaseId });
+      expect(await f.run()).toMatchObject({ status: 'failed', stage: 'build', releaseId: degraded.releaseId });
     } finally {
       await buildLock.release();
     }
-    expect(await readCurrentPointer(f.releases)).toMatchObject({ releaseId: first.releaseId });
-    expect(await readdir(join(f.dir, 'raw', 'form4'))).toHaveLength(1);
+    expect(await readCurrentPointer(f.releases)).toMatchObject({ releaseId: degraded.releaseId });
     expect((await readdir(join(f.dir, 'raw', '13f'))).filter((file) => file.startsWith('form13f-refresh-'))).toHaveLength(1);
     const retried = await f.run();
     expect(retried.status).toBe('success');
+    expect(retried.warnings).toBeUndefined();
     expect(await f.checkpoint(retried.releaseId!)).toMatchObject({ archives: { '2026-Q3': { checkedOn: '2026-11-23' } } });
     const manifest = ReleaseManifestSchema.parse(JSON.parse(await readFile(join(f.releases, retried.releaseId!, MANIFEST_FILE), 'utf8')));
     const raw = await Promise.all(manifest.inputs.filter(isForm13fInput).map(async ({ path }) => [path, await readFile(join(f.dir, path))] as const));
@@ -218,7 +234,94 @@ describe('incremental refresh', () => {
     f.requested.length = 0;
     const unchanged = await f.run();
     expect(unchanged.status).toBe('success');
-    expect(f.requested.map(({ url }) => url)).toEqual([INDEX_Q4, INDEX_Q3, ARCHIVE]);
+    expect(f.requested.map(({ url }) => url)).toEqual([INDEX_Q4, INDEX_Q2, INDEX_Q3, ARCHIVE]);
+  }, 15_000);
+
+  it('reconciles rolling 13F windows across both spanned calendar-quarter master indexes and decouples 13F 404 outages', async () => {
+    const f = await fixture();
+    // Out-of-window May (Q2) and Sep (Q3) filings must not be required in 01jun2026-31aug2026_form13f.zip;
+    // in-window June (Q2) and August (Q3) filings must both be reconciled.
+    const mayRow = '1517137|Seed|13F-HR|2026-05-15|edgar/data/1517137/0001517137-26-000008.txt';
+    const junRow = `1517137|Seed|13F-HR/A|2026-06-15|edgar/data/1517137/${ACCESSION_13F_Q2}.txt`;
+    const sepRow = '1517137|Seed|13F-HR|2026-09-10|edgar/data/1517137/0001517137-26-000010.txt';
+    f.routes.set(INDEX_Q2, index(mayRow, junRow));
+    f.routes.set(INDEX_Q3, index(initial13fRow, sepRow));
+
+    // When the 13F archive returns 404, 13D and Form 4 still publish with a visible warning.
+    f.statuses.set(ARCHIVE, 404);
+    const without13f = await f.run();
+    expect(without13f).toMatchObject({
+      status: 'success',
+      stage: 'complete',
+      error: null,
+      warnings: ['Form 13F archive 2026-Q3 skipped: SEC returned HTTP 404.'],
+    });
+    expect(without13f.releaseId).toBeTruthy();
+    expect(await f.checkpoint(without13f.releaseId!)).toMatchObject({
+      throughDate: '2026-11-15',
+      throughQuarter: null,
+      archives: {},
+    });
+
+    // Once the ZIP appears without the June seed accession from QTR2/master.idx, reconciliation rejects it with a warning.
+    f.statuses.clear();
+    const missingJun = await f.run();
+    expect(missingJun).toMatchObject({
+      status: 'success',
+      stage: 'complete',
+      releaseId: without13f.releaseId,
+      warnings: [expect.stringContaining('missing seed accessions')],
+    });
+    expect(await f.checkpoint(without13f.releaseId!)).toMatchObject({ throughQuarter: null, archives: {} });
+
+    // Once the ZIP contains both June (Q2) and August (Q3) seed accessions, reconciliation succeeds even without May/Sep.
+    const table = (header: string, ...rows: string[]) => Buffer.from(`${header.replaceAll('|', '\t')}\n${rows.map((r) => r.replaceAll('|', '\t')).join('\n')}\n`);
+    f.routes.set(ARCHIVE, buildZip([
+      {
+        name: 'SUBMISSION.tsv',
+        method: 8,
+        data: table(
+          'ACCESSION_NUMBER|FILING_DATE|SUBMISSIONTYPE|CIK|PERIODOFREPORT',
+          `${ACCESSION_13F_Q2}|15-JUN-2026|13F-HR/A|${SEED}|31-MAR-2026`,
+          `${ACCESSION_13F}|14-AUG-2026|13F-HR|${SEED}|30-JUN-2026`,
+        ),
+      },
+      {
+        name: 'COVERPAGE.tsv',
+        method: 8,
+        data: table(
+          'ACCESSION_NUMBER|FILINGMANAGER_NAME|REPORTTYPE',
+          `${ACCESSION_13F_Q2}|Seed Capital|13F HOLDINGS REPORT`,
+          `${ACCESSION_13F}|Seed Capital|13F HOLDINGS REPORT`,
+        ),
+      },
+      {
+        name: 'SUMMARYPAGE.tsv',
+        method: 0,
+        data: table(
+          'ACCESSION_NUMBER|TABLEENTRYTOTAL|TABLEVALUETOTAL',
+          `${ACCESSION_13F_Q2}|1|1000`,
+          `${ACCESSION_13F}|1|1000`,
+        ),
+      },
+      {
+        name: 'INFOTABLE.tsv',
+        method: 8,
+        data: table(
+          'ACCESSION_NUMBER|INFOTABLE_SK|NAMEOFISSUER|TITLEOFCLASS|CUSIP|VALUE|SSHPRNAMT|SSHPRNAMTTYPE',
+          `${ACCESSION_13F_Q2}|1|Example Corp|COM|000111222|1000|100|SH`,
+          `${ACCESSION_13F}|1|Example Corp|COM|000111222|1000|100|SH`,
+        ),
+      },
+    ]));
+    const recovered = await f.run();
+    expect(recovered.status).toBe('success');
+    expect(recovered.warnings).toBeUndefined();
+    expect(recovered.releaseId).not.toBe(without13f.releaseId);
+    expect(await f.checkpoint(recovered.releaseId!)).toMatchObject({
+      throughQuarter: '2026-Q3',
+      archives: { '2026-Q3': { checkedOn: '2026-11-16' } },
+    });
   }, 15_000);
 
   it('uses the rolled-back manifest and archive digest without bringing back an inactive quarter edition', async () => {
@@ -495,9 +598,22 @@ describe('incremental refresh', () => {
     const amend = '1517137|Seed|13F-HR/A|2026-08-15|edgar/data/1517137/0001517137-26-000003.txt';
     f.routes.set(INDEX_Q3, index(initial13fRow, amend));
     f.setToday('2026-11-23');
-    expect(await f.run()).toMatchObject({ status: 'failed', stage: '13f', releaseId: first.releaseId, error: expect.stringContaining('missing seed accessions') });
+    const missingFromUnchanged = await f.run();
+    expect(missingFromUnchanged).toMatchObject({
+      status: 'success',
+      stage: 'complete',
+      warnings: [expect.stringContaining('missing seed accessions')],
+    });
+    expect((await f.checkpoint(missingFromUnchanged.releaseId!))?.archives['2026-Q3']?.checkedOn).toBe('2026-11-16');
     f.routes.set(ARCHIVE, archive('Updated copy missing amendment'));
-    expect(await f.run()).toMatchObject({ status: 'failed', stage: '13f', releaseId: first.releaseId, error: expect.stringContaining('missing seed accessions') });
+    const missingFromUpdated = await f.run();
+    expect(missingFromUpdated).toMatchObject({
+      status: 'success',
+      stage: 'complete',
+      releaseId: missingFromUnchanged.releaseId,
+      warnings: [expect.stringContaining('missing seed accessions')],
+    });
+    expect((await f.checkpoint(missingFromUpdated.releaseId!))?.archives['2026-Q3']?.checkedOn).toBe('2026-11-16');
   });
 
   it('rejects empty or wrong-quarter indexes and accepts in-quarter rows with no matching forms', async () => {
@@ -514,13 +630,19 @@ describe('incremental refresh', () => {
     for (const body of [index(), index(initial13dRow)]) {
       f.requested.length = 0;
       setIndex(INDEX_Q3, body);
-      expect(await f.run()).toMatchObject({ status: 'failed', stage: '13f', releaseId: null, error: expect.stringContaining('requested quarter') });
-      expect(f.requested.map(({ url }) => url)).toEqual([INDEX_Q4, INDEX_Q3]);
-      expect(await readCurrentPointer(f.releases)).toBeNull();
+      const warned = await f.run();
+      expect(warned).toMatchObject({
+        status: 'success',
+        stage: 'complete',
+        warnings: [expect.stringContaining('requested quarter')],
+      });
+      expect(f.requested.map(({ url }) => url)).toEqual([INDEX_Q4, INDEX_Q2, INDEX_Q3]);
+      expect(await f.checkpoint(warned.releaseId!)).toMatchObject({ throughDate: '2026-11-15', seen: {}, throughQuarter: null, archives: {} });
     }
     setIndex(INDEX_Q3, index(initial13fRow.replace('13F-HR', '10-K')));
     const attempt = await f.run();
     expect(attempt.status).toBe('success');
+    expect(attempt.warnings).toBeUndefined();
     expect(await f.checkpoint(attempt.releaseId!)).toMatchObject({ throughDate: '2026-11-15', seen: {}, throughQuarter: '2026-Q3' });
   });
 
@@ -601,9 +723,112 @@ describe('incremental refresh', () => {
     expect(await readdir(explicit.dir)).toEqual([]);
   });
 
-  it('starts quarterly eligibility on the 21st UTC day after quarter end', () => {
-    expect(() => archiveWindow(null, '2026-10-20', '2026-Q3', 1)).toThrow('Invalid refresh archive range');
-    expect(archiveWindow(null, '2026-10-21', '2026-Q3', 1)).toMatchObject({ first: '2026-Q3', through: '2026-Q3', due: [2026 * 4 + 2] });
+  it('starts archive eligibility on the 21st UTC day after each rolling window ends', () => {
+    expect(() => archiveWindow(null, '2023-10-20', '2023-Q3', 1)).toThrow('Invalid refresh archive range');
+    expect(archiveWindow(null, '2023-10-21', '2023-Q3', 1)).toMatchObject({ first: '2023-Q3', through: '2023-Q3', due: [2023 * 4 + 2] });
+    expect(() => archiveWindow(null, '2026-09-20', '2026-Q3', 1)).toThrow('Invalid refresh archive range');
+    expect(archiveWindow(null, '2026-09-21', '2026-Q3', 1)).toMatchObject({ first: '2026-Q3', through: '2026-Q3', due: [2026 * 4 + 2] });
+    expect(() => archiveWindow(null, '2026-12-20', '2026-Q4', 1)).toThrow('Invalid refresh archive range');
+    expect(archiveWindow(null, '2026-12-21', '2026-Q4', 1)).toMatchObject({ first: '2026-Q4', through: '2026-Q4', due: [2026 * 4 + 3] });
+  });
+
+  it('retains failed historical rechecks in pendingArchiveRetries even after newer quarters advance', () => {
+    const sha = 'a'.repeat(64);
+    const checkpoint = {
+      version: 1 as const,
+      seedHash: sha,
+      activeAiProfile: null,
+      firstDate: '2026-09-01',
+      throughDate: '2026-09-22',
+      seen: {},
+      firstQuarter: '2026-Q1',
+      throughQuarter: '2026-Q3',
+      archives: {
+        '2026-Q1': { sha256: sha, checkedOn: '2026-09-01', bundlePath: 'raw/13f/form13f-refresh-2026q1-a.json' },
+        '2026-Q2': { sha256: sha, checkedOn: '2026-09-22', bundlePath: 'raw/13f/form13f-refresh-2026q2-a.json' },
+        '2026-Q3': { sha256: sha, checkedOn: '2026-09-22', bundlePath: 'raw/13f/form13f-refresh-2026q3-a.json' },
+      },
+      pendingArchiveRetries: ['2026-Q1'],
+    };
+    // 2026-Q1 is outside [through - 1, end] (Q2..Q3), yet stays due because it is in pendingArchiveRetries.
+    expect(archiveWindow(checkpoint, '2026-09-23', undefined, 2).due).toEqual([2026 * 4 + 0]);
+    expect(contiguousThroughQuarter('2026-Q1', checkpoint.archives)).toBe('2026-Q3');
+    // Gap at Q2 prevents throughQuarter from jumping to Q3.
+    const gapped = { '2026-Q1': checkpoint.archives['2026-Q1'], '2026-Q3': checkpoint.archives['2026-Q3'] };
+    expect(contiguousThroughQuarter('2026-Q1', gapped)).toBe('2026-Q1');
+    expect(contiguousThroughQuarter('2026-Q2', { '2026-Q3': checkpoint.archives['2026-Q3'] })).toBeNull();
+  });
+
+  it('keeps throughQuarter contiguous on mixed-success multi-quarter ingestion and reuses later archives on recovery', async () => {
+    const f = await fixture();
+    const INDEX_Q1 = buildQuarterlyMasterIdxUrl(2026, 1);
+    const ARCHIVE_Q2 = buildForm13fBulkZipUrl(2026, 2);
+    f.routes.set(INDEX_Q1, index('1517137|Seed|10-K|2026-03-10|edgar/data/1517137/0001517137-26-000098.txt'));
+    // First serve a wrong-window ZIP (August filing) for Q2 (Mar-May) and verify refresh rejects it cleanly.
+    f.routes.set(ARCHIVE_Q2, archive('Wrong Window Seed Capital', '14-AUG-2026', '30-JUN-2026'));
+    const wrongWindow = await runRefresh(['--data-dir', f.dir, '--from-date', '2026-11-10', '--from-quarter', '2026-Q2'], f.runtime);
+    expect(wrongWindow).toMatchObject({
+      status: 'success',
+      stage: 'complete',
+      warnings: [expect.stringContaining('Form 13F archive 2026-Q2 skipped:')],
+    });
+    expect(await f.checkpoint(wrongWindow.releaseId!)).toMatchObject({
+      firstQuarter: '2026-Q2',
+      throughQuarter: null,
+      pendingArchiveRetries: ['2026-Q2'],
+    });
+    expect((await f.checkpoint(wrongWindow.releaseId!))?.archives['2026-Q2']).toBeUndefined();
+    expect((await f.checkpoint(wrongWindow.releaseId!))?.archives['2026-Q3']).toBeTruthy();
+
+    // Now serve a valid May 15 filing in Q2: refresh retries only Q2 (reusing Q3) and advances throughQuarter to 2026-Q3.
+    f.routes.set(ARCHIVE_Q2, archive('Q2 Seed Capital', '15-MAY-2026', '31-MAR-2026'));
+    f.requested.length = 0;
+    const recovered = await runRefresh(['--data-dir', f.dir, '--from-date', '2026-11-10', '--from-quarter', '2026-Q2'], f.runtime);
+    expect(recovered.status).toBe('success');
+    expect(recovered.warnings).toBeUndefined();
+    expect(f.requested.filter(({ url }) => url === ARCHIVE)).toHaveLength(0);
+    expect(f.requested.filter(({ url }) => url === ARCHIVE_Q2)).toHaveLength(1);
+    const recoveredCheckpoint = await f.checkpoint(recovered.releaseId!);
+    expect(recoveredCheckpoint).toMatchObject({
+      firstQuarter: '2026-Q2',
+      throughQuarter: '2026-Q3',
+    });
+    expect(recoveredCheckpoint?.pendingArchiveRetries).toBeUndefined();
+    expect(recoveredCheckpoint?.archives['2026-Q2']).toBeTruthy();
+    expect(recoveredCheckpoint?.archives['2026-Q3']).toBeTruthy();
+  }, 15_000);
+
+  it('replaces superseded rolling manual 13F bulk bundles when refresh adopts an authoritative window edition', async () => {
+    const f = await fixture();
+    const shaA = 'a'.repeat(64);
+    const shaB = 'b'.repeat(64);
+    const manualRolling = `raw/13f/form13f-bulk-01jun2026-31aug2026_form13f-${shaA}.json`;
+    const authoritative = `raw/13f/form13f-refresh-2026q3-form13f-2026q3-${shaB}.json`;
+    const manifest = ReleaseManifestSchema.parse({
+      releaseId: 'manual-rolling-base',
+      builtAt: '2026-11-15T00:00:00.000Z',
+      schemaVersion: 'phase4.0',
+      sourceMode: 'edgar_release',
+      activeAiProfile: null,
+      inputs: [{ path: manualRolling, kind: 'raw', sha256: shaA, bytes: 2 }],
+      stats: { watchlistCount: 0, withheldCount: 0, filingCount: 0 },
+    });
+    const checkpoint = {
+      version: 1 as const,
+      seedHash: shaA,
+      activeAiProfile: null,
+      firstDate: '2026-11-10',
+      throughDate: '2026-11-15',
+      seen: {},
+      firstQuarter: '2026-Q3',
+      throughQuarter: '2026-Q3',
+      archives: { '2026-Q3': { sha256: shaB, checkedOn: '2026-11-16', bundlePath: authoritative } },
+    };
+    await mkdir(join(f.dir, 'stage', 'raw', '13f'), { recursive: true });
+    await writeFile(join(f.dir, 'stage', authoritative), '{}');
+    const selected = await selectRefreshInputs(join(f.dir, 'stage'), [authoritative], manifest, checkpoint);
+    expect([...selected.keys()]).toEqual([authoritative]);
+    expect(selected.has(manualRolling)).toBe(false);
   });
 
   it('advances bounded catch-up dates and defers optional extraction until enabled', async () => {

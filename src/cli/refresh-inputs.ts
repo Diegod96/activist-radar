@@ -1,6 +1,7 @@
 import { lstat, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { MANIFEST_FILE } from '../db/builder.ts';
+import { form13fArchiveStemToQuarterKey } from '../sec/edgar-index.ts';
 import { ReleaseManifestSchema, type ReleaseManifest } from '../shared/contracts.ts';
 import { sha256File } from '../shared/hash.ts';
 import { quarterParts, type Checkpoint } from './refresh-state.ts';
@@ -40,6 +41,13 @@ export function checkArchiveCoverage(checkpoint: Checkpoint, manifest: ReleaseMa
   }
 }
 
+function archiveQuarterKeyFromInputPath(path: string): string | null {
+  const refresh = /^raw\/13f\/form13f-refresh-(\d{4}q[1-4])-/.exec(path);
+  if (refresh) return refresh[1]!;
+  const manual = /^raw\/13f\/form13f-(?:bulk-)?([^/]+?)(?:_form13f)?-[a-f0-9]{64}\.json$/.exec(path);
+  return manual ? form13fArchiveStemToQuarterKey(manual[1]!) : null;
+}
+
 export async function selectRefreshInputs(
   stageDir: string, staged: string[], manifest: ReleaseManifest | null, checkpoint: Checkpoint,
 ): Promise<ReadonlyMap<string, string>> {
@@ -48,9 +56,8 @@ export async function selectRefreshInputs(
   ]));
   const selected = new Map<string, string>();
   for (const input of manifest?.inputs ?? []) {
-    const archive = /^raw\/13f\/form13f-refresh-(\d{4}q[1-4])-/.exec(input.path)
-      ?? /^raw\/13f\/form13f-(?:bulk-)?(\d{4}q[1-4])(?:_form13f)?-[a-f0-9]{64}\.json$/.exec(input.path);
-    const authoritative = archive && archives.get(archive[1]!);
+    const quarterKey = archiveQuarterKeyFromInputPath(input.path);
+    const authoritative = quarterKey ? archives.get(quarterKey) : undefined;
     if (!authoritative || authoritative === input.path) selected.set(input.path, input.sha256);
   }
   for (const path of staged) {

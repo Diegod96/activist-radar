@@ -1,7 +1,7 @@
 import { open, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { XML_13D_MANDATE_DATE } from '../sec/edgar-index.ts';
+import { form13fArchiveWindow, XML_13D_MANDATE_DATE } from '../sec/edgar-index.ts';
 import { syncDirectory } from './refresh-files.ts';
 
 export const REFRESH_CHECKPOINT_FILE = 'refresh-checkpoint.json';
@@ -25,8 +25,9 @@ const CheckpointSchema = z.object({
   throughDate: ISO_DATE,
   seen: z.record(ISO_DATE, z.object({ '13d': ACCESSIONS, form4: ACCESSIONS })),
   firstQuarter: QUARTER,
-  throughQuarter: QUARTER,
+  throughQuarter: QUARTER.nullable(),
   archives: z.record(QUARTER, ArchiveSchema),
+  pendingArchiveRetries: z.array(QUARTER).optional(),
 });
 
 export type Checkpoint = z.infer<typeof CheckpointSchema>;
@@ -44,7 +45,7 @@ export function quarterNumber(date: Date): number {
   return date.getUTCFullYear() * 4 + Math.floor(date.getUTCMonth() / 3);
 }
 
-function parseQuarter(value: string): number {
+export function parseQuarter(value: string): number {
   QUARTER.parse(value);
   return Number(value.slice(0, 4)) * 4 + Number(value[6]) - 1;
 }
@@ -72,21 +73,51 @@ export function dateWindow(
   return { first, start, end, retainFrom };
 }
 
+function latestEligibleArchiveQuarter(today: string): number {
+  let q = quarterNumber(new Date(today));
+  while (q >= MIN_QUARTER) {
+    const { year, quarter } = quarterParts(q);
+    if (shiftDay(form13fArchiveWindow(year, quarter).endDate, ARCHIVE_LAG_DAYS) <= today) {
+      return q;
+    }
+    q--;
+  }
+  return MIN_QUARTER - 1;
+}
+
+/** Highest contiguous quarter covered in `archives` starting at `firstQuarter`, or `null` if `firstQuarter` is absent. */
+export function contiguousThroughQuarter(firstQuarter: string, archives: Checkpoint['archives']): string | null {
+  let q = parseQuarter(firstQuarter);
+  let last: number | null = null;
+  while (archives[quarterParts(q).id]) {
+    last = q;
+    q++;
+  }
+  return last !== null ? quarterParts(last).id : null;
+}
+
 export function archiveWindow(
   checkpoint: Checkpoint | null, today: string, from: string | undefined, maxQuarters: number,
 ): { first: string; through: string; due: number[] } {
-  const eligible = quarterNumber(new Date(shiftDay(today, 1 - ARCHIVE_LAG_DAYS))) - 1;
+  const eligible = latestEligibleArchiveQuarter(today);
   const first = parseQuarter(checkpoint?.firstQuarter ?? from ?? quarterParts(Math.max(MIN_QUARTER, eligible - 1)).id);
-  const through = checkpoint ? parseQuarter(checkpoint.throughQuarter) : first - 1;
+  const through = checkpoint?.throughQuarter ? parseQuarter(checkpoint.throughQuarter) : first - 1;
   if (first < MIN_QUARTER || first > eligible || through > eligible || through < first - 1) {
     throw new Error('Invalid refresh archive range');
   }
   const end = Math.min(eligible, through + maxQuarters);
-  const due: number[] = [];
-  for (let q = Math.max(first, through - 1); q <= end; q++) {
-    const last = checkpoint?.archives[quarterParts(q).id];
-    if (!last || last.checkedOn <= shiftDay(today, -RECHECK_13F_DAYS)) due.push(q);
+  const dueSet = new Set<number>();
+  for (const id of checkpoint?.pendingArchiveRetries ?? []) {
+    const q = parseQuarter(id);
+    if (q >= first && q <= eligible) dueSet.add(q);
   }
+  for (let q = first; q <= end; q++) {
+    const last = checkpoint?.archives[quarterParts(q).id];
+    if (!last || (q >= Math.max(first, through - 1) && last.checkedOn <= shiftDay(today, -RECHECK_13F_DAYS))) {
+      dueSet.add(q);
+    }
+  }
+  const due = [...dueSet].sort((a, b) => a - b);
   return { first: quarterParts(first).id, through: quarterParts(end).id, due };
 }
 
