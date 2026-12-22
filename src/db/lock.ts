@@ -55,12 +55,14 @@ async function acquireAdvisoryLock(databaseUrl: string, lockName: string): Promi
   if (heldInProcess.has(lockKey)) throw new BuildLockHeldError(lockKey);
   heldInProcess.add(lockKey);
 
-  const client = new Client(pgConnectionConfig(databaseUrl));
-  client.on('error', (error) => {
-    console.error('[pg] advisory lock connection error', error);
-  });
+  let client: Client;
   let connected = false;
   try {
+    // The constructor throws on a malformed URL.
+    client = new Client(pgConnectionConfig(databaseUrl));
+    client.on('error', (error) => {
+      console.error('[pg] advisory lock connection error', error);
+    });
     await client.connect();
     connected = true;
     const result = await client.query<{ acquired: boolean }>(
@@ -72,7 +74,7 @@ async function acquireAdvisoryLock(databaseUrl: string, lockName: string): Promi
     }
   } catch (error) {
     heldInProcess.delete(lockKey);
-    if (connected) await client.end().catch(() => undefined);
+    if (connected) await client!.end().catch(() => undefined);
     throw error;
   }
 
@@ -98,6 +100,9 @@ export async function acquireBuildLock(
 ): Promise<BuildLockHandle> {
   const databaseUrl = options?.databaseUrl?.trim();
   if (databaseUrl) {
+    // The advisory lock needs no disk, but its holders write here and an ephemeral runner starts empty.
+    // Best effort: callers that only touch the database must still work on a read-only filesystem.
+    await mkdir(releasesDir, { recursive: true }).catch(() => undefined);
     return acquireAdvisoryLock(databaseUrl, options?.lockName ?? DEFAULT_ADVISORY_LOCK_NAME);
   }
   return acquireFileLock(releasesDir, BUILD_LOCK_FILE);

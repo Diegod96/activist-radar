@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { promisify } from 'node:util';
@@ -7,22 +7,47 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { REFRESH_STATUS_FILE, runRefresh } from '../../src/cli/refresh.ts';
 import { buildSampleDemoRelease } from '../../src/cli/export-demo.ts';
 import { ingestForm4Filings } from '../../src/cli/ingest.ts';
-import { SecFetcher } from '../../src/sec/fetcher.ts';
+import { SecFetcher, SecHttpError } from '../../src/sec/fetcher.ts';
+import { IncompleteSecResponseError } from '../../src/cli/refresh-index.ts';
+import { reconcileForm4Amendments } from '../../src/ingest/form4/reconciler.ts';
 import { cleanAttempt, linkFiles, markPublicationIntent, promoteAttempt } from '../../src/cli/refresh-files.ts';
 import { scheduleInterval } from '../../src/cli/refresh-schedule.ts';
-import { selectRefreshInputs } from '../../src/cli/refresh-inputs.ts';
-import { archiveWindow, contiguousThroughQuarter, readCheckpoint } from '../../src/cli/refresh-state.ts';
-import { buildRelease, isCompanyTickersInput, isForm13fInput, MANIFEST_FILE, mergeForm13fBundles, readCurrentPointer, releasesDirFor } from '../../src/db/builder.ts';
+import { archiveCutoff, selectRefreshInputs, verifyRetainedManifest } from '../../src/cli/refresh-inputs.ts';
+import { archiveWindow, contiguousThroughQuarter, pruneCheckpointArchives, readCheckpoint, REFRESH_CHECKPOINT_FILE } from '../../src/cli/refresh-state.ts';
+import { buildRelease, isCompanyTickersInput, isForm13fInput, MANIFEST_FILE, mergeForm13fBundles, readCurrentPointer, readReleaseManifest, releasesDirFor } from '../../src/db/builder.ts';
 import { sha256String } from '../../src/shared/hash.ts';
-import { ReleaseManifestSchema } from '../../src/shared/contracts.ts';
+import { ReleaseManifestSchema, type Form4FilingInput } from '../../src/shared/contracts.ts';
 import { acquireBuildLock } from '../../src/db/lock.ts';
+import { openDatabase } from '../../src/db/pg-client.ts';
 import { rollbackSnapshot } from '../../src/db/refresh-operations.ts';
 import { SnapshotManager } from '../../src/db/snapshot-manager.ts';
 import {
   buildCompanyTickersUrl, buildFilingDocumentUrl, buildFilingIndexUrl, buildForm13fBulkZipUrl,
   buildQuarterlyMasterIdxUrl, buildSubmissionsUrl,
 } from '../../src/sec/edgar-index.ts';
-import { buildZip } from '../ingest/form4/helpers.ts';
+import { buildZip, CEO, CFO, makeFiling } from '../ingest/form4/helpers.ts';
+
+/** `databaseUrl` runs use one in-memory PGlite behind the `pg` API, so remote mode stays offline. */
+const remote = vi.hoisted(() => ({ db: null as null | import('@electric-sql/pglite').PGlite }));
+vi.mock('pg', () => {
+  const query = async (sql: string, params?: unknown[]) => {
+    if (params?.length) return remote.db!.query(sql, params);
+    return (await remote.db!.exec(sql)).at(-1) ?? { rows: [] };
+  };
+  class Client {
+    on() { return this; }
+    async connect() {}
+    async end() {}
+    query = query;
+  }
+  class Pool {
+    on() { return this; }
+    async connect() { return { query, release() {} }; }
+    async end() {}
+  }
+  return { Client, Pool };
+});
+const REMOTE_URL = 'postgres://user:secret@pooler.example.test:5432/postgres';
 
 const INDEX_Q2 = buildQuarterlyMasterIdxUrl(2026, 2);
 const INDEX_Q3 = buildQuarterlyMasterIdxUrl(2026, 3);
@@ -123,6 +148,23 @@ async function fixture() {
     checkpoint: async (release: string) => readCheckpoint(join(releases, release)),
     run: (...flags: string[]) => runRefresh([...args, ...flags], runtime),
   };
+}
+
+async function sql<T extends Record<string, unknown>>(releasesDir: string, text: string): Promise<T[]> {
+  const db = await openDatabase({ releasesDir });
+  try {
+    return await db.withConnection((conn) => conn.query<T>(text));
+  } finally {
+    await db.close();
+  }
+}
+
+const poisonRows = (releasesDir: string) => sql<{ accession: string; failure_count: number; skipped_at: string | null }>(
+  releasesDir, 'SELECT accession, failure_count, skipped_at FROM activist_radar.refresh_poison_filings ORDER BY accession',
+);
+
+async function manifestOf(releasesDir: string, releaseId: string) {
+  return (await readReleaseManifest(releasesDir, releaseId))!;
 }
 
 async function stageInput(dataDir: string, path: string, contents: string): Promise<string> {
@@ -945,6 +987,28 @@ describe('incremental refresh', () => {
     expect(await readdir(join(f.dir, 'cache/extractions'))).toContainEqual(expect.stringMatching(/\.json$/));
   });
 
+  it('republishes once per AI profile switch and then settles', async () => {
+    const f = await fixture();
+    const modelInvoker = vi.fn(async ({ user }: { user: string }) => ({
+      parsedOutput: { catalysts: [{ catalystType: 'other_stated_plan', actionStance: 'proposing', summary: 'Stated plan.', paragraphIds: [/^\[([^\]]+)\] /m.exec(user)?.[1]] }] },
+      refusalReason: null,
+    }));
+    const run = (profile: string) => runRefresh([...f.args, '--extract', '--ai-profile', profile], { ...f.runtime, modelInvoker });
+    const releases = new Set<string>();
+    for (const profile of ['anthropic:claude-sonnet-5-5', 'openai:gpt-5.4-2026-03-05', 'anthropic:claude-sonnet-5-5']) {
+      const switched = await run(profile);
+      expect(switched).toMatchObject({ status: 'success', error: null });
+      releases.add(switched.releaseId!);
+      const { activeAiProfile, inputs } = await manifestOf(f.releases, switched.releaseId!);
+      expect(activeAiProfile).toBe(profile);
+      expect(inputs.filter(({ kind }) => kind === 'extraction')).toHaveLength(1);
+      expect(await run(profile)).toEqual(switched);
+      expect(await run(profile)).toEqual(switched);
+    }
+    expect(releases.size).toBe(3);
+    expect(modelInvoker).toHaveBeenCalledTimes(2);
+  }, 15_000);
+
   it('reuses validated extraction progress when a retry has the same cap', async () => {
     const f = await fixture();
     const accession = '0001517137-26-000004';
@@ -1093,4 +1157,452 @@ describe('incremental refresh', () => {
     expect(scheduleInterval('1440')).toBe(86_400_000);
     for (const bad of ['0', '-1', '0.5', '10081', '1e3']) expect(() => scheduleInterval(bad)).toThrow();
   });
+});
+
+describe('durable refresh state', () => {
+  it('resumes from the database when the local manifest and checkpoint copies are gone', async () => {
+    const f = await fixture();
+    const first = await f.run();
+    expect(first.status).toBe('success');
+    await rm(join(f.releases, first.releaseId!), { recursive: true });
+    expect(await f.checkpoint(first.releaseId!)).toMatchObject({ throughDate: '2026-11-15' });
+    expect(await manifestOf(f.releases, first.releaseId!)).toMatchObject({ releaseId: first.releaseId });
+    f.requested.length = 0;
+    expect(await f.run()).toEqual(first);
+    expect(f.requested.map(({ url }) => url)).toEqual([INDEX_Q4]);
+  });
+
+  it('falls back to local copies for a release published before checkpoints were stored in the database', async () => {
+    const f = await fixture();
+    const first = await f.run();
+    await sql(f.releases, 'DELETE FROM activist_radar.release_checkpoints');
+    expect(await f.checkpoint(first.releaseId!)).toMatchObject({ throughDate: '2026-11-15' });
+    await rm(join(f.releases, first.releaseId!, REFRESH_CHECKPOINT_FILE));
+    expect(await f.checkpoint(first.releaseId!)).toBeNull();
+    expect(await readReleaseManifest(f.releases, 'never-published')).toBeNull();
+  });
+
+  it('rolls back the checkpoint, manifest and pointer together when the pointer update fails', async () => {
+    const f = await fixture();
+    const first = await f.run();
+    await sql(f.releases, `CREATE FUNCTION activist_radar.fail_pointer() RETURNS trigger LANGUAGE plpgsql AS
+      $$ BEGIN RAISE EXCEPTION 'pointer failure'; END; $$`);
+    await sql(f.releases, `CREATE TRIGGER fail_pointer BEFORE UPDATE ON activist_radar.release_pointer
+      FOR EACH ROW EXECUTE FUNCTION activist_radar.fail_pointer()`);
+    f.setToday('2026-11-17');
+    expect(await f.run()).toMatchObject({ status: 'failed', stage: 'build', releaseId: first.releaseId });
+    expect(await sql(f.releases, 'SELECT release_id FROM activist_radar.release_checkpoints')).toEqual([{ release_id: first.releaseId }]);
+    expect(await sql(f.releases, 'SELECT release_id FROM activist_radar.releases')).toEqual([{ release_id: first.releaseId }]);
+    await sql(f.releases, 'DROP TRIGGER fail_pointer ON activist_radar.release_pointer');
+    expect(await f.run()).toMatchObject({ status: 'success' });
+  });
+
+  it('recovers promoted links using database manifests when local manifest copies are missing', async () => {
+    const f = await fixture();
+    await buildRelease({ dataDir: f.dir, releaseId: 'no-local-copy', inputHashes: new Map() });
+    await rm(join(f.releases, 'no-local-copy'), { recursive: true });
+    const path = 'raw/form4/unpublished.json';
+    const stageDir = await stageInput(f.dir, path, '[]');
+    await cleanAttempt(stageDir, f.dir);
+    await expect(readFile(join(f.dir, path))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+});
+
+describe('remote refresh runner', () => {
+  it('starts on an empty disk, then continues on another runner given only the hydrated inputs', async () => {
+    const { PGlite } = await import('@electric-sql/pglite');
+    remote.db = await PGlite.create();
+    try {
+      const setup = await openDatabase({ databaseUrl: REMOTE_URL });
+      await setup.ensureSchema();
+      await setup.close();
+      const f = await fixture();
+      const runtime = { ...f.runtime, env: { ...f.runtime.env, DIRECT_URL: REMOTE_URL } };
+      const runIn = (dir: string) => runRefresh(['--data-dir', dir, ...f.args.slice(2)], runtime);
+      const dirA = join(f.dir, 'runner-a', 'data');
+      const first = await runIn(dirA);
+      expect(first).toMatchObject({ status: 'success', error: null });
+      await expect(readdir(join(dirA, 'releases', 'pglite'))).rejects.toMatchObject({ code: 'ENOENT' });
+
+      const dirB = join(f.dir, 'runner-b', 'data');
+      f.requested.length = 0;
+      expect(await runIn(dirB)).toMatchObject({
+        status: 'failed', stage: 'config', releaseId: first.releaseId, error: expect.stringContaining('retained input'),
+      });
+      expect(f.requested).toEqual([]);
+
+      await cp(join(dirA, 'raw'), join(dirB, 'raw'), { recursive: true });
+      expect(await runIn(dirB)).toEqual(first);
+      expect(f.requested.map(({ url }) => url)).toEqual([INDEX_Q4]);
+      f.setToday('2026-11-17');
+      const next = await runIn(dirB);
+      expect(next.status).toBe('success');
+      expect(next.releaseId).not.toBe(first.releaseId);
+      expect(await readCheckpoint(join(dirB, 'elsewhere', next.releaseId!), { databaseUrl: REMOTE_URL }))
+        .toMatchObject({ throughDate: '2026-11-16' });
+    } finally {
+      await remote.db.close();
+      remote.db = null;
+    }
+  }, 15_000);
+
+  it('rejects a transaction pooler URL before touching the disk, the database or the SEC', async () => {
+    const f = await fixture();
+    const result = await runRefresh(f.args, {
+      ...f.runtime, env: { ...f.runtime.env, DATABASE_URL: REMOTE_URL.replace(':5432', ':6543') },
+    });
+    expect(result).toMatchObject({ status: 'failed', stage: 'config', error: expect.stringMatching(/DIRECT_URL.*:5432/) });
+    expect(result.error).not.toContain('secret');
+    expect(f.requested).toEqual([]);
+    expect(await readdir(f.dir)).toEqual([]);
+  });
+});
+
+describe('sample cutover', () => {
+  it('keeps the sample when no EDGAR filing was ingested', async () => {
+    const f = await fixture();
+    await buildSampleDemoRelease(f.dir);
+    const sample = await readCurrentPointer(f.releases);
+    f.routes.set(INDEX_Q4, index(initial13dRow.replace('SCHEDULE 13D', '10-K')));
+    f.statuses.set(ARCHIVE, 404);
+    expect(await f.run('--replace-sample')).toMatchObject({
+      status: 'failed', stage: 'build', releaseId: sample!.releaseId, error: expect.stringContaining('sample release was kept'),
+    });
+    expect(await readCurrentPointer(f.releases)).toEqual(sample);
+    f.statuses.clear();
+    expect(await f.run('--replace-sample')).toMatchObject({ status: 'success' });
+  }, 15_000);
+
+  it('keeps the sample when a peer-only 13F archive yields zero seed filings and no daily filings exist', async () => {
+    const f = await fixture();
+    await buildSampleDemoRelease(f.dir);
+    const sample = await readCurrentPointer(f.releases);
+    const PEER = '0001900099';
+    const PEER_ACC = '0001900099-26-000001';
+    const table = (header: string, row: string) => Buffer.from(`${header.replaceAll('|', '\t')}\n${row.replaceAll('|', '\t')}\n`);
+    f.routes.set(INDEX_Q4, index(initial13dRow.replace('SCHEDULE 13D', '10-K')));
+    f.routes.set(INDEX_Q3, index(initial13fRow.replace('13F-HR', '10-K')));
+    f.routes.set(ARCHIVE, buildZip([
+      { name: 'SUBMISSION.tsv', method: 8, data: table('ACCESSION_NUMBER|FILING_DATE|SUBMISSIONTYPE|CIK|PERIODOFREPORT', `${PEER_ACC}|13-AUG-2026|13F-HR|${PEER}|30-JUN-2026`) },
+      { name: 'COVERPAGE.tsv', method: 8, data: table('ACCESSION_NUMBER|FILINGMANAGER_NAME|REPORTTYPE', `${PEER_ACC}|Peer Capital LLC|13F HOLDINGS REPORT`) },
+      { name: 'SUMMARYPAGE.tsv', method: 0, data: table('ACCESSION_NUMBER|TABLEENTRYTOTAL|TABLEVALUETOTAL', `${PEER_ACC}|1|1000`) },
+      { name: 'INFOTABLE.tsv', method: 8, data: table('ACCESSION_NUMBER|INFOTABLE_SK|NAMEOFISSUER|TITLEOFCLASS|CUSIP|VALUE|SSHPRNAMT|SSHPRNAMTTYPE', `${PEER_ACC}|1|Example Corp|COM|000111222|1000|100|SH`) },
+    ]));
+    expect(await f.run('--replace-sample')).toMatchObject({
+      status: 'failed', stage: 'build', releaseId: sample!.releaseId, error: expect.stringContaining('sample release was kept'),
+    });
+    expect(await readCurrentPointer(f.releases)).toEqual(sample);
+  }, 15_000);
+
+  it('keeps the sample when retention drops the only archive that was ingested', async () => {
+    const f = await fixture();
+    await buildSampleDemoRelease(f.dir);
+    const sample = await readCurrentPointer(f.releases);
+    f.routes.set(INDEX_Q4, index(initial13dRow.replace('SCHEDULE 13D', '10-K')));
+    f.routes.set(buildQuarterlyMasterIdxUrl(2026, 1), index('1517137|Seed|10-K|2026-03-10|edgar/data/1517137/0001517137-26-000098.txt'));
+    f.routes.set(buildForm13fBulkZipUrl(2026, 2), archive('Q2 Seed Capital', '15-MAY-2026', '31-MAR-2026'));
+    f.statuses.set(ARCHIVE, 503);
+    const run = (...flags: string[]) => runRefresh(
+      ['--data-dir', f.dir, '--from-date', '2026-11-10', '--from-quarter', '2026-Q2', '--replace-sample', ...flags], f.runtime);
+    expect(await run('--retain-13f-quarters', '1')).toMatchObject({
+      status: 'failed', stage: 'build', releaseId: sample!.releaseId, warnings: [expect.stringContaining('2026-Q3 skipped')],
+    });
+    expect(await readCurrentPointer(f.releases)).toEqual(sample);
+    const kept = await run();
+    expect(kept.status).toBe('success');
+    expect((await manifestOf(f.releases, kept.releaseId!)).inputs.filter(isForm13fInput)).toHaveLength(1);
+  }, 15_000);
+
+  it('replaces an active sample with a clean EDGAR release only when asked', async () => {
+    const f = await fixture();
+    await buildSampleDemoRelease(f.dir);
+    const sample = await readCurrentPointer(f.releases);
+    const sampleManifest = await manifestOf(f.releases, sample!.releaseId);
+    expect(sampleManifest.sourceMode).toBe('sample_fixtures');
+    await expect(verifyRetainedManifest(f.dir, f.releases, sample!.releaseId)).rejects.toThrow('Invalid active release');
+
+    const bootstrapping = { ...f.runtime, env: { ...f.runtime.env, ACTIVIST_BOOTSTRAP_SAMPLE: 'true' } };
+    expect(await runRefresh([...f.args, '--replace-sample'], bootstrapping)).toMatchObject({ status: 'failed', stage: 'config' });
+    const legacy = join(f.dir, 'raw/13d/phase1-campaigns.json');
+    await mkdir(dirname(legacy), { recursive: true });
+    await writeFile(legacy, '[]');
+    expect(await f.run('--replace-sample')).toMatchObject({ status: 'failed', stage: 'config', error: expect.stringContaining('sample-free') });
+    await rm(legacy);
+    expect(f.requested).toEqual([]);
+
+    const cutover = await f.run('--replace-sample');
+    expect(cutover).toMatchObject({ status: 'success', stage: 'complete' });
+    expect(await readCurrentPointer(f.releases)).toMatchObject({ releaseId: cutover.releaseId });
+    const manifest = await manifestOf(f.releases, cutover.releaseId!);
+    expect(manifest.sourceMode).toBe('edgar_release');
+    const sampleInputs = new Set(sampleManifest.inputs.flatMap(({ path, sha256 }) => [path, sha256]));
+    expect(manifest.inputs.filter(({ path, sha256 }) => sampleInputs.has(path) || sampleInputs.has(sha256))).toEqual([]);
+    expect(await sql(f.releases, `SELECT accession FROM activist_radar.campaign_filings_13d WHERE release_id = '${cutover.releaseId}'`))
+      .toEqual([{ accession: ACCESSION_13D }]);
+
+    // Leaving the opt-in enabled is harmless once the release is EDGAR data.
+    const env = { ...f.runtime.env, ACTIVIST_REPLACE_SAMPLE: 'true' };
+    expect(await runRefresh(f.args, { ...f.runtime, env })).toEqual(cutover);
+  }, 15_000);
+});
+
+describe('poison filings', () => {
+  it('skips a filing on its third failure while healthy filings publish, and does not request it again', async () => {
+    const f = await fixture();
+    f.routes.set(INDEX_Q4, index(initial13dRow, form4Row(FORM4_A), form4Row(FORM4_B)));
+    f.statuses.set(form4Url(FORM4_B), 404);
+    for (const count of [1, 2]) {
+      const failed = await f.run();
+      expect(failed).toMatchObject({ status: 'failed', stage: 'form4', releaseId: null });
+      expect(failed.warnings).toBeUndefined();
+      expect(await poisonRows(f.releases)).toEqual([{ accession: FORM4_B, failure_count: count, skipped_at: null }]);
+    }
+    const warnings = [`Skipped poison form4 filing ${FORM4_B} after 3 failures: SEC returned HTTP 404.`];
+    const third = await f.run();
+    expect(third).toMatchObject({ status: 'success', warnings });
+    expect(await poisonRows(f.releases)).toEqual([{ accession: FORM4_B, failure_count: 3, skipped_at: '2026-11-16T12:00:00.000Z' }]);
+    expect((await f.checkpoint(third.releaseId!))?.seen['2026-11-13']).toEqual({ '13d': [ACCESSION_13D], form4: [FORM4_A] });
+    const bundle = (await manifestOf(f.releases, third.releaseId!)).inputs.find(({ path }) => path.startsWith('raw/form4/'))!;
+    expect(JSON.parse(await readFile(join(f.dir, bundle.path), 'utf8'))).toMatchObject([{ accession: FORM4_A }]);
+
+    f.requested.length = 0;
+    expect(await f.run()).toMatchObject({ status: 'success', releaseId: third.releaseId, warnings });
+    expect(f.requested.map(({ url }) => url)).toEqual([INDEX_Q4]);
+  }, 15_000);
+
+  it('skips a lone malformed Form 4 on its third failure', async () => {
+    const f = await fixture();
+    f.routes.set(form4Url(FORM4_A), '<XML>not a Form 4</XML>');
+    expect(await f.run()).toMatchObject({ status: 'failed', stage: 'form4' });
+    expect(await f.run()).toMatchObject({ status: 'failed', stage: 'form4' });
+    const warnings = [`Skipped poison form4 filing ${FORM4_A} after 3 failures: No <ownershipDocument> element found`];
+    const third = await f.run();
+    expect(third).toMatchObject({ status: 'success', warnings });
+    f.requested.length = 0;
+    expect(await f.run()).toMatchObject({ status: 'success', releaseId: third.releaseId, warnings });
+    expect(f.requested.map(({ url }) => url)).toEqual([INDEX_Q4]);
+  });
+
+  it('counts malformed 13D filings, and forgets a filing that recovers before the threshold', async () => {
+    const f = await fixture();
+    f.routes.set(XML_13D, 'not a filing');
+    expect(await f.run()).toMatchObject({ status: 'failed', stage: '13d' });
+    expect(await f.run()).toMatchObject({ status: 'failed', stage: '13d' });
+    expect(await poisonRows(f.releases)).toEqual([{ accession: ACCESSION_13D, failure_count: 2, skipped_at: null }]);
+    f.routes.set(XML_13D, schedule13dXml);
+    const recovered = await f.run();
+    expect(recovered.status).toBe('success');
+    expect(recovered.warnings).toBeUndefined();
+    expect(await poisonRows(f.releases)).toEqual([]);
+  });
+
+  type Fixture = Awaited<ReturnType<typeof fixture>>;
+  it.each<[string, (f: Fixture, url: string) => void]>([
+    ['returns HTTP 503', (f, url) => f.statuses.set(url, 503)],
+    ['returns HTTP 429', (f, url) => f.statuses.set(url, 429)],
+    ['returns HTTP 403', (f, url) => f.statuses.set(url, 403)],
+    ['returns HTTP 206', (f, url) => f.statuses.set(url, 206)],
+    ['fails with an unrecognized transport error', (f, url) => f.routes.delete(url)],
+    ['returns a truncated HTTP 200', (f, url) => {
+      f.routes.set(url, form4Xml.slice(0, 80));
+      f.headers.set(url, { 'content-length': String(Buffer.byteLength(form4Xml)) });
+    }],
+  ])('never skips a lone filing that %s, and holds the window for it', async (_label, breakFiling) => {
+    const f = await fixture();
+    const first = await f.run();
+    f.routes.set(INDEX_Q4, index(initial13dRow, form4Row(FORM4_A), form4Row(FORM4_B)));
+    breakFiling(f, form4Url(FORM4_B));
+    for (const day of ['17', '18', '19', '20']) {
+      f.setToday(`2026-11-${day}`);
+      expect(await f.run()).toMatchObject({ status: 'failed', stage: 'form4', releaseId: first.releaseId });
+    }
+    expect(await poisonRows(f.releases)).toEqual([]);
+    expect(await f.checkpoint(first.releaseId!)).toMatchObject({ throughDate: '2026-11-15' });
+    f.statuses.clear();
+    f.headers.clear();
+    f.routes.set(form4Url(FORM4_B), form4Xml);
+    const recovered = await f.run();
+    expect(recovered.status).toBe('success');
+    expect((await f.checkpoint(recovered.releaseId!))?.seen['2026-11-13']?.form4).toContain(FORM4_B);
+  }, 15_000);
+
+  it.each([['index page', INDEX_13D], ['XML', XML_13D]])('never skips a 13D whose %s is truncated', async (_label, url) => {
+    const f = await fixture();
+    f.routes.set(url, '<cut');
+    f.headers.set(url, { 'content-length': '9999' });
+    for (let attempt = 0; attempt < 4; attempt++) expect(await f.run()).toMatchObject({ status: 'failed', stage: '13d', releaseId: null });
+    expect(await poisonRows(f.releases)).toEqual([]);
+  });
+
+  it('blames only permanent statuses and parse errors on the filing', async () => {
+    const f = await fixture();
+    const classify = async (outcome: unknown) => {
+      const fetcher = SecFetcher.fromEnv(f.runtime.env, f.runtime.sec);
+      vi.spyOn(fetcher, 'fetch').mockImplementation(async (url) => {
+        if (url === INDEX_Q4) return new Response(index(form4Row(FORM4_A)));
+        if (typeof outcome === 'string') return new Response(outcome);
+        throw outcome;
+      });
+      return (await ingestForm4Filings({ dataDir: f.dir, fetcher, indexUrls: [INDEX_Q4] })).failures[0];
+    };
+    const http = (status: number) => new SecHttpError('https://www.sec.gov/x', status, 1);
+    for (const error of [
+      http(429), http(500), http(503), http(403), new IncompleteSecResponseError('partial'), new DOMException('slow', 'TimeoutError'),
+      new TypeError('fetch failed'), Object.assign(new Error('system'), { code: 'ENOSPC' }), new Error('never seen before'),
+    ]) expect(await classify(error), String(error)).toMatchObject({ accession: FORM4_A, message: expect.any(String), retryable: true });
+    for (const outcome of [http(400), http(404), http(410), http(422), 'no document here', '<XML><ownershipDocument></ownershipDocument></XML>']) {
+      expect(await classify(outcome), String(outcome)).toMatchObject({ retryable: false });
+    }
+    expect(await classify(http(404))).toMatchObject({ httpStatus: 404 });
+  });
+});
+
+describe('bounded history retention', () => {
+  const SHA = 'a'.repeat(64);
+  const bundlePath = (id: string) => `raw/13f/form13f-refresh-${id.toLowerCase().replace('-', '')}-${SHA}.json`;
+  const quarters = ['2025-Q1', '2025-Q2', '2025-Q3', '2025-Q4', '2026-Q1', '2026-Q2', '2026-Q3'];
+  const checkpointWith = (ids: string[]) => ({
+    version: 1 as const, seedHash: SHA, activeAiProfile: null, firstDate: '2026-01-01', throughDate: '2026-11-15', seen: {},
+    firstQuarter: ids[0]!, throughQuarter: ids.at(-1)!,
+    archives: Object.fromEntries(ids.map((id) => [id, { sha256: SHA, checkedOn: '2026-11-15', bundlePath: bundlePath(id) }])),
+  });
+  const manifestWith = (paths: string[]) => ReleaseManifestSchema.parse({
+    releaseId: 'retention-base', builtAt: '2026-11-15T00:00:00.000Z', schemaVersion: 'phase4.0', sourceMode: 'edgar_release',
+    activeAiProfile: null, inputs: paths.map((path) => ({ path, kind: 'raw', sha256: SHA, bytes: 2 })),
+    stats: { watchlistCount: 0, withheldCount: 0, filingCount: 0 },
+  });
+
+  it('keeps the newest five 13F quarters and moves coverage forward so pruned ones are not due again', async () => {
+    const checkpoint = { ...checkpointWith(quarters), pendingArchiveRetries: ['2025-Q1', '2026-Q3'] };
+    const manual = `raw/13f/form13f-bulk-2024q4-${SHA}.json`;
+    const selected = await selectRefreshInputs('unused', [], manifestWith([manual, ...quarters.map(bundlePath)]), checkpoint);
+    expect([...selected.keys()]).toEqual([manual, ...quarters.slice(2).map(bundlePath)]);
+
+    const cutoff = archiveCutoff([], checkpoint, 5);
+    expect(cutoff).toBe('2025-Q3');
+    pruneCheckpointArchives(checkpoint, cutoff);
+    expect(Object.keys(checkpoint.archives)).toEqual(quarters.slice(2));
+    expect(checkpoint).toMatchObject({ initialQuarter: '2025-Q1', firstQuarter: '2025-Q3', pendingArchiveRetries: ['2026-Q3'] });
+    expect(archiveWindow({ ...checkpoint, pendingArchiveRetries: [] }, '2026-11-16', undefined, 2).due).toEqual([]);
+    const unchanged = structuredClone(checkpoint);
+    pruneCheckpointArchives(checkpoint, archiveCutoff([], checkpoint, 5));
+    expect(checkpoint).toEqual(unchanged);
+  });
+
+  it('keeps good bundles inside the window when a recovered checkpoint knows only a newer archive', async () => {
+    const active = ['2025-Q4', '2026-Q1', '2026-Q2'];
+    const checkpoint = checkpointWith(['2026-Q3']);
+    const manifest = manifestWith(active.map(bundlePath));
+    const select = async () => [...(await selectRefreshInputs('unused', [], manifest, checkpoint)).keys()];
+    expect(await select()).toEqual(active.map(bundlePath));
+    // Quarters awaiting a retry hold a place in the window: six known quarters evict only the oldest.
+    const pending = { ...checkpoint, pendingArchiveRetries: ['2025-Q2', '2025-Q3'] };
+    expect(archiveCutoff(active.map(bundlePath), pending, 5)).toBe('2025-Q3');
+    pruneCheckpointArchives(pending, '2025-Q3');
+    expect(pending).toMatchObject({ firstQuarter: '2026-Q3', pendingArchiveRetries: ['2025-Q3'] });
+    expect(pending).not.toHaveProperty('initialQuarter');
+  });
+
+  it('prunes only daily Form 4 bundles whose latest filing is past the cutoff', async () => {
+    const f = await fixture();
+    const daily = (letter: string) => `raw/form4/form4-daily-${letter.repeat(64)}.json`;
+    const filing = (filingDate: string) => makeFiling({ accession: `0001900001-26-${filingDate.slice(5).replace('-', '')}00`, filingDate, owners: [CEO], lines: [] });
+    // 180 days before 2026-11-15 is 2026-05-19.
+    const files: Record<string, string> = {
+      [daily('a')]: JSON.stringify([filing('2026-05-17'), filing('2026-05-18')]),
+      [daily('b')]: JSON.stringify([filing('2026-05-19')]),
+      [daily('c')]: JSON.stringify([filing('2026-01-01'), filing('2026-11-01')]),
+      [daily('d')]: '{unreadable',
+      [daily('e')]: JSON.stringify([filing('2026-01-01'), {}]),
+      'raw/form4/manual.json': JSON.stringify([filing('2020-01-01')]),
+    };
+    await mkdir(join(f.dir, 'raw/form4'), { recursive: true });
+    for (const [path, contents] of Object.entries(files)) await writeFile(join(f.dir, path), contents);
+    const paths = [...Object.keys(files), daily('f')];
+    const checkpoint = checkpointWith(['2026-Q3']);
+    const select = async (days?: number) => [...(await selectRefreshInputs('unused', [], manifestWith(paths), checkpoint,
+      { dataDir: f.dir, maxRetainedForm4Days: days })).keys()];
+    expect(await select()).toEqual(paths.slice(1));
+    expect(await select(181)).toEqual(paths);
+  });
+
+  it('keeps expired bundles that an amendment in a kept bundle still depends on', async () => {
+    const f = await fixture();
+    const daily = (letter: string) => `raw/form4/form4-daily-${letter.repeat(64)}.json`;
+    const note = [{ id: 'F1', text: 'This amendment corrects the share count originally reported.' }];
+    const line = (shares: number, code = 'P') => [{ date: '2026-05-15', shares, price: 10, code, fn: ['F1'] }];
+    const original = (accession: string, filingDate: string, issuerCik: string) => makeFiling({
+      accession, filingDate, issuerCik, owners: [CEO], lines: line(100) });
+    const amendment = (accession: string, filingDate: string, dateOfOrigSub: string, issuerCik: string, code?: string) => makeFiling({
+      accession, filingDate, dateOfOrigSub, issuerCik, formType: '4/A', owners: [CEO], lines: line(200, code), footnotes: note });
+    const [X, Y, Z] = ['0001900001', '0001900002', '0001900003'] as const;
+    const retained: Record<string, Form4FilingInput[]> = {
+      // Needed by the kept 4/A, and itself amends a filing in the next bundle.
+      [daily('a')]: [original('0001900001-26-000001', '2026-05-18', X), amendment('0001900001-26-000002', '2026-05-18', '2026-05-12', Y)],
+      [daily('b')]: [original('0001900001-26-000003', '2026-05-12', Y)],
+      // Same dates and issuer, but another owner set; and an amendment with no reconciled line.
+      [daily('c')]: [{ ...original('0001900001-26-000004', '2026-05-18', X), reportingOwners: [CFO] }],
+      [daily('d')]: [original('0001900001-26-000005', '2026-05-11', Z)],
+      [daily('e')]: [amendment('0001900001-26-000006', '2026-05-20', '2026-05-18', X), amendment('0001900001-26-000007', '2026-05-20', '2026-05-11', Z, 'M')],
+      // Only the newly staged amendment needs this one.
+      [daily('f')]: [original('0001900001-26-000008', '2026-05-10', Z)],
+    };
+    const stagedPath = `raw/form4/form4-daily-${'0'.repeat(64)}.json`;
+    const staged = [amendment('0001900001-26-000009', '2026-11-14', '2026-05-10', Z)];
+    const stage = join(f.dir, 'stage');
+    for (const [root, path, filings] of [
+      ...Object.entries(retained).map(([path, filings]) => [f.dir, path, filings] as const), [stage, stagedPath, staged] as const,
+    ]) {
+      await mkdir(dirname(join(root, path)), { recursive: true });
+      await writeFile(join(root, path), JSON.stringify(filings));
+    }
+    const selected = await selectRefreshInputs(stage, [stagedPath], manifestWith(Object.keys(retained)), checkpointWith(['2026-Q3']), { dataDir: f.dir });
+    expect([...selected.keys()]).toEqual([daily('a'), daily('b'), daily('e'), daily('f'), stagedPath]);
+
+    const all = { ...retained, [stagedPath]: staged };
+    const { records } = reconcileForm4Amendments([...selected.keys()].flatMap((path) => all[path]!));
+    expect(records.map(({ action, targetLineId }) => ({ action, targetLineId }))).toEqual([
+      { action: 'correct', targetLineId: '0001900001-26-000003:ND:1' },
+      { action: 'correct', targetLineId: '0001900001-26-000001:ND:1' },
+      { action: 'correct', targetLineId: '0001900001-26-000008:ND:1' },
+    ]);
+  });
+
+  it('publishes when only the retention setting changes, then settles', async () => {
+    const f = await fixture();
+    await f.run();
+    f.setToday('2026-12-17');
+    const base = await f.run('--max-days', '31');
+    expect(base.status).toBe('success');
+    const form4Inputs = async (id: string) => (await manifestOf(f.releases, id)).inputs.filter(({ path }) => path.startsWith('raw/form4/'));
+    expect(await form4Inputs(base.releaseId!)).toHaveLength(1);
+    expect(await f.run('--max-days', '31')).toEqual(base);
+    const pruned = await f.run('--max-days', '31', '--retain-form4-days', '31');
+    expect(pruned.status).toBe('success');
+    expect(pruned.releaseId).not.toBe(base.releaseId);
+    expect(await form4Inputs(pruned.releaseId!)).toEqual([]);
+    expect(await f.run('--max-days', '31', '--retain-form4-days', '31')).toEqual(pruned);
+  }, 15_000);
+
+  it('applies the retention flags to a published release and accepts the original --from-quarter afterwards', async () => {
+    const f = await fixture();
+    const ARCHIVE_Q2 = buildForm13fBulkZipUrl(2026, 2);
+    f.routes.set(buildQuarterlyMasterIdxUrl(2026, 1), index('1517137|Seed|10-K|2026-03-10|edgar/data/1517137/0001517137-26-000098.txt'));
+    f.routes.set(ARCHIVE_Q2, archive('Q2 Seed Capital', '15-MAY-2026', '31-MAR-2026'));
+    const run = (...flags: string[]) => runRefresh(
+      ['--data-dir', f.dir, '--from-date', '2026-11-10', '--from-quarter', '2026-Q2', ...flags], f.runtime);
+    expect(await run('--retain-form4-days', '30')).toMatchObject({ status: 'failed', stage: 'config' });
+    const both = await run();
+    expect((await manifestOf(f.releases, both.releaseId!)).inputs.filter(isForm13fInput)).toHaveLength(2);
+
+    const pruned = await run('--retain-13f-quarters', '1');
+    expect(pruned.status).toBe('success');
+    expect(await f.checkpoint(pruned.releaseId!)).toMatchObject({ initialQuarter: '2026-Q2', firstQuarter: '2026-Q3', throughQuarter: '2026-Q3' });
+    const archives = (await manifestOf(f.releases, pruned.releaseId!)).inputs.filter(isForm13fInput);
+    expect(archives).toMatchObject([{ path: expect.stringContaining('form13f-refresh-2026q3-') }]);
+
+    f.requested.length = 0;
+    expect(await run('--retain-13f-quarters', '1')).toEqual(pruned);
+    expect(f.requested.map(({ url }) => url)).toEqual([INDEX_Q4]);
+  }, 15_000);
 });

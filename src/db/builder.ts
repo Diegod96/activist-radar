@@ -55,7 +55,7 @@ import { managerQuarterKey, run13fPipeline, type Computed13fCohort, type Evaluat
 import { parseCompanyTickersJson, type CompanyTickerEntry } from '../ingest/13f/bulk-tsv-parser.ts';
 import { form4PriceTrades } from '../ingest/13f/form4-price-anchors.ts';
 import { acquireBuildLock, acquireInputCommitLock, BuildLockHeldError } from './lock.ts';
-import { openDatabase, PGLITE_DIR_NAME, type SqlExecutor } from './pg-client.ts';
+import { getDatabaseSizeBytes, isHostedSupabaseUrl, openDatabase, PGLITE_DIR_NAME, type SqlExecutor } from './pg-client.ts';
 import { assertNoSampleInputs, assertNotSampleForm4Filing, filingDateRange, SAMPLE_INPUTS_DIR } from './snapshot-provenance.ts';
 
 export const SCHEMA_VERSION = 'phase4.0';
@@ -64,6 +64,10 @@ export const CURRENT_POINTER_FILE = 'current.json';
 export const MANIFEST_FILE = 'manifest.json';
 /** Releases retained after a publish: current + 1 prior. */
 export const RETAINED_RELEASE_COUNT = 2;
+const MB = 1024 * 1024;
+/** Leaves room under Supabase Free's 500 MB cap for the third release held until pruning. */
+export const DEFAULT_MAX_DATABASE_SIZE_BYTES = 420 * MB;
+const DATABASE_SIZE_WARN_BYTES = 350 * MB;
 
 const RELEASE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
@@ -134,7 +138,15 @@ export interface BuildReleaseOptions {
   /** Optional allowlist of data-root-relative paths and their expected SHA-256 for a fresh build. */
   inputHashes?: ReadonlyMap<string, string>;
   onLockAcquired?: () => Promise<void> | void;
-  onBeforeCommit?: () => Promise<void> | void;
+  /** Runs inside the publish transaction; writes through `conn` commit atomically with the pointer. */
+  onBeforeCommit?: (conn: SqlExecutor) => Promise<void> | void;
+  /** Refuse to publish when the database is already larger than this. Default: 420 MB on hosted Supabase, else no limit. */
+  maxDatabaseSizeBytes?: number;
+}
+
+/** The database is too large to hold another release safely. */
+export class DatabaseCapacityError extends Error {
+  override readonly name = 'DatabaseCapacityError';
 }
 
 export interface DbLocationOptions {
@@ -162,7 +174,7 @@ function hasLocalPglite(releasesDir: string): boolean {
   return existsSync(join(releasesDir, PGLITE_DIR_NAME));
 }
 
-function canOpenDb(releasesDir: string, options?: DbLocationOptions): boolean {
+export function canOpenDb(releasesDir: string, options?: DbLocationOptions): boolean {
   return Boolean(options?.databaseUrl?.trim()) || hasLocalPglite(releasesDir);
 }
 
@@ -197,6 +209,34 @@ export async function readCurrentPointer(
     return await db.withConnection((conn) => readPointerFromDb(conn));
   } finally {
     await db.close();
+  }
+}
+
+/** Reads a release manifest from Postgres/PGlite, else its local copy; null when neither exists. */
+export async function readReleaseManifest(
+  releasesDir: string,
+  releaseId: string,
+  options?: DbLocationOptions,
+): Promise<ReleaseManifest | null> {
+  if (!isValidReleaseId(releaseId)) throw new Error(`Invalid releaseId ${JSON.stringify(releaseId)}`);
+  if (canOpenDb(releasesDir, options)) {
+    const db = await openDatabase({ databaseUrl: options?.databaseUrl, releasesDir });
+    try {
+      const rows = await db.withConnection((conn) => conn.query<{ manifest_json: unknown }>(
+        'SELECT manifest_json FROM activist_radar.releases WHERE release_id = $1',
+        [releaseId],
+      ));
+      const raw = rows[0]?.manifest_json;
+      if (raw !== undefined) return ReleaseManifestSchema.parse(typeof raw === 'string' ? JSON.parse(raw) : raw);
+    } finally {
+      await db.close();
+    }
+  }
+  try {
+    return ReleaseManifestSchema.parse(JSON.parse(await readFile(join(releasesDir, releaseId, MANIFEST_FILE), 'utf8')));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
   }
 }
 
@@ -366,9 +406,22 @@ function computeOverviewStats(items: ReadonlyArray<OverviewItem>): ReleaseManife
   };
 }
 
+async function assertDatabaseCapacity(conn: SqlExecutor, maxBytes: number): Promise<void> {
+  const bytes = await getDatabaseSizeBytes(conn);
+  if (bytes > maxBytes) {
+    throw new DatabaseCapacityError(
+      `Database size (${Math.round(bytes / MB)} MB) exceeds the ${Math.round(maxBytes / MB)} MB pre-publish limit. `
+      + 'Nothing was published. Free space or raise the limit, then retry.',
+    );
+  }
+  if (bytes > DATABASE_SIZE_WARN_BYTES) {
+    console.warn(`[build] database size (${Math.round(bytes / MB)} MB) exceeds the 350 MB warning threshold`);
+  }
+}
+
 async function publishRelease(
   releasesDir: string,
-  options: Pick<BuildReleaseOptions, 'builtAt' | 'releaseId' | 'onBeforeCommit' | 'databaseUrl'>,
+  options: Pick<BuildReleaseOptions, 'builtAt' | 'releaseId' | 'onBeforeCommit' | 'databaseUrl' | 'maxDatabaseSizeBytes'>,
   selection: InputSelection,
   sourceMode: SnapshotSourceMode,
   commitPointer: (publish: () => Promise<void>) => Promise<void> = (publish) => publish(),
@@ -395,10 +448,13 @@ async function publishRelease(
     stats,
   });
 
+  const maxDatabaseSizeBytes = options.maxDatabaseSizeBytes
+    ?? (isHostedSupabaseUrl(options.databaseUrl) ? DEFAULT_MAX_DATABASE_SIZE_BYTES : undefined);
   const db = await openDatabase({ databaseUrl: options.databaseUrl, releasesDir });
   let previousReleaseId: string | null = null;
   try {
     await db.withWriteTransaction(async (conn) => {
+      if (maxDatabaseSizeBytes !== undefined) await assertDatabaseCapacity(conn, maxDatabaseSizeBytes);
       const existing = await conn.query<{ release_id: string }>(
         'SELECT release_id FROM activist_radar.release_reservations WHERE release_id = $1',
         [releaseId],
@@ -430,7 +486,7 @@ async function publishRelease(
         form13f,
       });
 
-      await options.onBeforeCommit?.();
+      await options.onBeforeCommit?.(conn);
 
       const pointerRows = await conn.query<{ current_release_id: string }>(
         'SELECT current_release_id FROM activist_radar.release_pointer WHERE id = TRUE FOR UPDATE',
@@ -468,10 +524,15 @@ async function publishRelease(
     await db.close();
   }
 
-  // Persist a local manifest copy for `--from-manifest` replay.
+  // Local manifest copy for `--from-manifest` replay. The release is already committed with its
+  // manifest in the database, so a disk failure here must not report the publication as failed.
   const releaseDir = join(releasesDir, releaseId);
-  await mkdir(releaseDir, { recursive: true });
-  await writeFileAtomic(join(releaseDir, MANIFEST_FILE), `${JSON.stringify(manifest, null, 2)}\n`);
+  try {
+    await mkdir(releaseDir, { recursive: true });
+    await writeFileAtomic(join(releaseDir, MANIFEST_FILE), `${JSON.stringify(manifest, null, 2)}\n`);
+  } catch (error) {
+    console.warn(`[build] writing the local manifest copy failed: ${(error as Error).message}`);
+  }
 
   await pruneReleases(releasesDir, [releaseId, previousReleaseId ?? undefined]).catch((error: unknown) => {
     console.warn(`[build] pruning old release directories failed: ${(error as Error).message}`);

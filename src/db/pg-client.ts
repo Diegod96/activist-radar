@@ -95,6 +95,72 @@ export function pgConnectionConfig(databaseUrl: string): {
   return { connectionString: databaseUrl, ssl };
 }
 
+export class RefreshDatabaseConfigError extends Error {
+  override readonly name = 'RefreshDatabaseConfigError';
+}
+
+function isSupabaseHost(host: string): boolean {
+  return /\.supabase\.(?:co|com)\.?$/i.test(host);
+}
+
+/**
+ * True when `pg` would connect to `*.supabase.co` or `*.supabase.com`, whose plan limits do not apply
+ * to other databases. Resolves the host as `pg` does: `host` parameter, decoded URL host, then PGHOST.
+ */
+export function isHostedSupabaseUrl(databaseUrl: string | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
+  const trimmed = databaseUrl?.trim();
+  if (!trimmed) return false;
+  let host: string | undefined;
+  try {
+    const url = new URL(trimmed);
+    host = url.searchParams.getAll('host').at(-1) || decodeURIComponent(url.hostname);
+  } catch {
+    // `pg` accepts hostless userinfo forms such as `postgres://user:pass@/?host=...` that `URL` rejects.
+    const queryStart = trimmed.indexOf('?');
+    if (queryStart >= 0) {
+      const queryHost = new URLSearchParams(trimmed.slice(queryStart + 1)).getAll('host').at(-1);
+      if (queryHost) host = queryHost;
+    }
+  }
+  return isSupabaseHost(host || env.PGHOST?.trim() || '');
+}
+
+/**
+ * The connection refresh must use: `DIRECT_URL`, else a self-hosted `DATABASE_URL`, else undefined
+ * (local PGlite). Session advisory locks do not hold over a transaction pooler, so only session
+ * connections on :5432 are accepted. Errors never include the URL.
+ */
+export function resolveRefreshDatabaseUrl(env: NodeJS.ProcessEnv): string | undefined {
+  const name = env.DIRECT_URL?.trim() ? 'DIRECT_URL' : 'DATABASE_URL';
+  const databaseUrl = env[name]?.trim();
+  if (!databaseUrl) return undefined;
+  const reject = (problem: string): never => {
+    throw new RefreshDatabaseConfigError(
+      `${name} ${problem}. Refresh requires DIRECT_URL on the Supavisor session pooler (:5432) `
+      + 'because session advisory locks fail on the transaction pooler (:6543).',
+    );
+  };
+  let url: URL;
+  try {
+    url = new URL(databaseUrl);
+  } catch {
+    return reject('is not a valid Postgres URL');
+  }
+  if (url.protocol !== 'postgres:' && url.protocol !== 'postgresql:') return reject('is not a valid Postgres URL');
+  // `pg` would take a missing host from PGHOST and decode an encoded one, hiding the real target.
+  if (!url.hostname || url.hostname.includes('%')) return reject('must name its host explicitly, without percent-encoding');
+  // `pg` lets these query parameters override the address checked below.
+  if ([...url.searchParams.keys()].some((key) => ['host', 'port', 'pgbouncer'].includes(key.toLowerCase()))) {
+    return reject('must not set host, port or pgbouncer as query parameters');
+  }
+  if (name === 'DATABASE_URL' && isSupabaseHost(url.hostname)) return reject('targets hosted Supabase but DIRECT_URL is not set');
+  // `pg` takes a missing port from PGPORT.
+  const port = url.port || env.PGPORT?.trim() || '5432';
+  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname.toLowerCase());
+  if (port === '6543' || (port !== '5432' && !loopback)) return reject('must use port 5432');
+  return databaseUrl;
+}
+
 export async function getDatabaseSizeBytes(conn: SqlExecutor): Promise<number> {
   const rows = await conn.query<{ bytes: number | string }>(
     'SELECT pg_database_size(current_database())::DOUBLE PRECISION AS bytes',
@@ -141,7 +207,7 @@ interface PgliteRegistryEntry {
 }
 
 const pgliteRegistry = new Map<string, PgliteRegistryEntry>();
-const SCHEMA_MARKER = '.activist-radar-schema-v2';
+const SCHEMA_MARKER = '.activist-radar-schema-v3';
 let templateDirPromise: Promise<string> | null = null;
 
 /** Initializes one blank PGlite cluster + schema per process so fresh local dirs skip initdb. */
