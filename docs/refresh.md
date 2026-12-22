@@ -6,11 +6,21 @@ Run a refresh from the repository root with `SEC_USER_AGENT` configured in the s
 pnpm --silent refresh --data-dir /data
 ```
 
+## Database connection
+
+Refresh publishes to the Postgres database in `DIRECT_URL`. Use the Supavisor session pooler on port `5432`. Refresh holds session advisory locks for the whole attempt, and those do not survive the transaction pooler on `6543`, so a hosted Supabase URL requires `DIRECT_URL` on port `5432` and rejects `DATABASE_URL` fallback or any other port at `config` before the disk, the database or the SEC is touched. For self-hosted Postgres without `DIRECT_URL`, refresh falls back to `DATABASE_URL` on port `5432` (or any non-`6543` loopback port). With neither set it uses local PGlite under `<dataDir>/releases/pglite`.
+
+Checkpoints, manifests, the release pointer, poison-filing counts and the latest status all live in Postgres. Apply every migration in `supabase/migrations` before the first run.
+
+To replace a published sample release, pass `--replace-sample` or set `ACTIVIST_REPLACE_SAMPLE=true`. Coverage then starts fresh. The sample stays active if the run ingests no EDGAR filings. Without the flag, refresh refuses to run over a sample. The flag has no effect once an EDGAR release is active.
+
 ## Coverage and retries
 
 - **Schedule 13D and Form 4.** Refresh reads SEC quarterly master indexes, filters by filing date and uses the existing filing ingesters. At least one valid filing row must belong to the requested quarter, even when no rows match the supported forms. Refresh rejects malformed relevant rows, incomplete payloads indicated by the response, and truncated final rows. Schedule 13D is limited to the configured seed cohort. Form 4 includes all issuers. UTC dates through yesterday are eligible. On a new volume, the default start is seven days before today, with December 18, 2024 as the earliest supported date. `--from-date YYYY-MM-DD` sets an explicit first date. `--max-days` bounds forward progress per attempt (default 7, range 1–31). Refresh also revisits the prior `--lookback-days` (default 7, range 1–31) and skips known accessions in its retained window. Changing the window later applies to future attempts. The ordinary filing replay deduplicates accessions that were already imported manually or fall outside the retained window. For arrivals indexed outside the lookback, build a new base snapshot from explicit ingest backfills or establish coverage on a fresh data directory.
 - **Daily limits.** `--limit` sets the maximum number of newly discovered filings per source per date (default 2,000, range 1–20,000). Duplicate index rows and known accessions count once or are skipped. If any date exceeds the cap, refresh fails before downloading filings. Increase the cap and rerun. Previously published coverage and the release remain available.
 - **Form 13F.** Refresh imports SEC Form 13F bulk archives, which group submissions by filing date: 2023 uses calendar-quarter files (`YYYYqN_form13f.zip`), `2024-Q1` uses the transition window (`01jan2024-29feb2024_form13f.zip`), and `2024-Q2` onward uses rolling three-month windows (`Dec–Feb`, `Mar–May`, `Jun–Aug`, `Sep–Nov`) that span two calendar-quarter master indexes. An archive becomes eligible on the 21st UTC calendar day after its window ends (for example, `2026-Q3` ending August 31 becomes eligible September 21 at 00:00 UTC). This is a refresh policy, and archive availability depends on the SEC. A fresh volume starts with the two most recent eligible windows. Use `--from-quarter YYYY-QN` to start earlier, back to 2023-Q1. Each run advances at most `--max-quarters` new archives (default 2, range 1–4) and rechecks the last two covered archives after seven UTC days, plus any previously failed archive recorded in `pendingArchiveRetries`. A recheck compares ZIP content hashes. Every checked archive must contain the eligible seed accessions across both spanned master indexes, including amendments. An unchanged archive reuses the active parsed bundle and reconciles the current indexes against it. A changed archive replaces that window’s selected bundle, while displaced editions stay on disk for manifest replay. If a Form 13F archive fetch, enrichment, or reconciliation fails, refresh records a warning, keeps any prior good bundle intact, queues the window for retry, and still publishes Schedule 13D and Form 4 updates. A filing from an earlier reporting quarter is included when it appears in an imported filing-window archive. By default refresh parses Form 13F archives in low-memory `seed_only` mode (skipping non-seed rows while scanning `COVERPAGE.tsv`, `SUMMARYPAGE.tsv`, and `INFOTABLE.tsv`); pass `--13f-mode full_universe` or set `ACTIVIST_13F_MODE=full_universe` to retain all non-seed peer managers for peer pricing comparisons.
+- **Poison filings.** A Schedule 13D or Form 4 filing that fails to parse, or that the SEC answers with a permanent error, fails its date window and is retried on the next run. After three such failures refresh skips that filing, publishes the rest, and reports `Skipped poison ...` in `warnings` for as long as the filing stays in the lookback window. Outages and throttling do not count towards the limit. To retry a skipped filing, delete its row from `activist_radar.refresh_poison_filings` while it is still in the lookback window.
+- **Retention.** `--retain-13f-quarters` (default 5, range 1–100) keeps the newest refreshed Form 13F quarters in new releases. `--retain-form4-days` (default 180, range 31–36,500) drops daily Form 4 bundles whose filings are all older than that, except bundles that a kept amendment still depends on. Manual bulk imports are never dropped. Retention only changes which inputs the next release selects. It deletes no files or R2 objects.
 - **Extraction.** `--extract` or `ACTIVIST_REFRESH_EXTRACT=true` enables the existing 13D extraction pipeline. Configure `--ai-profile` or `ACTIVIST_AI_PROFILE` and the matching provider credentials. Use `--max-campaigns` and `--max-input-tokens` to override the existing defaults of 25 and 500,000. Campaign errors and exhausted extraction budgets fail the attempt. Refresh saves validated sidecars outside the publication inputs so retries can continue within the same budget. Withheld results produced by the extraction verifier follow the existing pipeline contract. Local PDF parsing runs during 13D ingest. Refresh disables cloud PDF escalation.
 
 A successful bounded run checkpoints the windows it covered. Repeat the command to catch up on an older start date or quarter. A valid existing release without a refresh checkpoint requires both starting flags. Once a checkpoint exists, omit the starting flags or keep their original values. A change to the seed config requires established coverage for the new cohort. `--seed-file` overrides `config/seed-activists.json`.
@@ -19,15 +29,59 @@ A successful bounded run checkpoints the windows it covered. Repeat the command 
 
 One refresh lock covers the complete attempt under `<dataDir>/releases/.refresh`. The existing build lock protects snapshot publication. Refresh and rollback acquire the refresh lock first. The SEC indexes, filings, submissions and archives use one serialized, rate-limited fetcher. Raw ZIPs stay in memory.
 
-Refresh verifies the active manifest and its input hashes before using its checkpoint. It stages new inputs on the data volume and passes the builder the expected hashes for the retained and new input paths. The builder verifies those inputs under its publication lock. The active manifest controls selection after rollback, including the selected Form 13F edition for each archive quarter. A release carries its `refresh-checkpoint.json` alongside its manifest. The active checkpoint changes when the builder replaces `current.json`. If an attempt fails before publication, the previous release and checkpoint remain active. Refreshed PDF artifacts carry a hash of their complete bytes in the filename, so reingesting the same PDF can publish a new parse artifact while keeping the earlier edition replayable. A same-day replay with unchanged coverage, inputs and extraction reuses the existing release. If only coverage changed, refresh publishes that checkpoint in a new release.
+Refresh verifies the active manifest and its input hashes before using its checkpoint. It stages new inputs on the data volume and passes the builder the expected hashes for the retained and new input paths. The builder verifies those inputs under its publication lock. The active manifest controls selection after rollback, including the selected Form 13F edition for each archive quarter. Each release's manifest and checkpoint are stored in Postgres, and the active checkpoint changes when the publish transaction moves the release pointer. `refresh-checkpoint.json` in the release directory is a local copy for inspection. If an attempt fails before publication, the previous release and checkpoint remain active. Refreshed PDF artifacts carry a hash of their complete bytes in the filename, so reingesting the same PDF can publish a new parse artifact while keeping the earlier edition replayable. A same-day replay with unchanged coverage, inputs and extraction reuses the existing release. If only coverage changed, refresh publishes that checkpoint in a new release.
 
-Refresh records publication intent in the staging journal before replacing `current.json`. During recovery it takes the publication lock before deciding whether to remove live links. It removes a link only when the journal is still in the promotion phase, publication state shows no intervening adoption, and neither retained manifest references the path. A changed release reservation history means another build may have seen the input. It does not establish a publication.
+Refresh records publication intent in the staging journal before committing the Postgres release pointer (`activist_radar.release_pointer`). During recovery it takes the publication lock before deciding whether to remove live links. It removes a link only when the journal is still in the promotion phase, publication state shows no intervening adoption, and neither retained manifest references the path. A changed release reservation history means another build may have seen the input. It does not establish a publication.
 
 Recovery clears the staging directory and keeps live links when publication intent exists or the journal predates this protocol. It also keeps them when a missing or damaged manifest leaves publication uncertain. This can leave extra files on the volume. The active manifest and newly staged input paths still govern refresh selection, and saved manifests can replay the retained files.
 
 When a manual ingest finds an identical snapshot still hard-linked to refresh staging, it replaces the live link with an independent copy at the same path. Recovery checks file identity under the input commit lock so the manual import survives cleanup.
 
 Run manual ingest, build or extraction separately from refresh against the same volume. Refresh reads only inputs recorded in the active manifest and those it stages itself. To include manual inputs, build a new base snapshot explicitly, then supply both starting bounds the next time refresh runs. With AR-4 provenance support, a fresh refresh selection can attest EDGAR origin. A verified refresh carries EDGAR provenance from an attested manual build or manifest replay, including one without a checkpoint. An unknown base stays unknown.
+
+## Cloudflare R2 inputs
+
+R2 lets a runner with an empty disk continue from the last release. It is off when no `R2_*` variable is set, and refresh then depends on the local data directory alone.
+
+| Variable | Value |
+| --- | --- |
+| `R2_ACCOUNT_ID` or `R2_ENDPOINT` | The Cloudflare account ID, or the S3 endpoint as an `https` origin without the bucket. `R2_ENDPOINT` wins if both are set. |
+| `R2_BUCKET` | A private bucket. |
+| `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | An R2 API token with Object Read & Write on that bucket only. |
+| `R2_PREFIX` | Optional key prefix. Defaults to `activist-radar`. |
+
+A partial set fails at `config` before refresh takes a lock or contacts the SEC. The error names the missing variables and never prints values.
+
+1. **Hydrate.** Refresh reads the active manifest from Postgres and downloads each input that is missing or changed on disk from `inputs/sha256/<hash>`. It checks size and SHA-256 before writing the file. A missing or mismatched object fails the attempt at `config` before any SEC request.
+2. **Upload objects, then move the pointer.** After staging, refresh uploads the new inputs, and only then does the Postgres publish transaction start. If an upload fails, the attempt fails at `build` and the current release stays active. Objects from a failed attempt are unreferenced and harmless.
+3. **Keep paid extractions.** With `--extract`, validated sidecars are saved under `retry-cache/extractions/` before refresh checks for campaign errors or an exhausted budget. The next runner restores them and calls the model only for the remaining campaigns.
+
+To move an existing data directory to R2, run refresh there once with the R2 variables set and confirm that it publishes a new release. That publish also uploads all unconfirmed local inputs from the active manifest (including displaced rollback-target inputs). A run that finds no changes publishes nothing and uploads nothing, so do not switch to an empty runner until a new `releaseId` appears.
+
+Never add a lifecycle rule that expires `inputs/`. Releases, including the rollback target, need those objects. Objects under `retry-cache/` can expire, for example after 30 days.
+
+## Schedule on CircleCI
+
+`.circleci/config.yml` defines three workflows. `verify` runs on pushes, `refresh` publishes, and `refresh-health-check` checks freshness. The refresh job uses `/tmp/activist-radar-data`, which is empty on every run, so it needs both `DIRECT_URL` and R2.
+
+**Do not create the schedule triggers yet.** First complete these steps in order.
+
+1. Rehearse locally against the real database and bucket. Publish once, then run again with a different, empty `--data-dir` and confirm that it succeeds.
+2. Create the contexts. `activist-radar-refresh` holds `SEC_USER_AGENT`, `DIRECT_URL`, the `R2_*` variables, optionally `ACTIVIST_13F_MODE`, and the LLM variables if `ACTIVIST_REFRESH_EXTRACT=true`. `activist-radar-monitor` holds `DATABASE_URL` for either a role with `BYPASSRLS` or a dedicated read-only role provisioned with schema usage, `SELECT` on `activist_radar` tables (so `information_schema.columns` exposes them), and explicit RLS `SELECT` policies on `refresh_status`, `release_pointer`, and `releases`:
+
+```sql
+GRANT USAGE ON SCHEMA activist_radar TO activist_monitor;
+GRANT SELECT ON ALL TABLES IN SCHEMA activist_radar TO activist_monitor;
+CREATE POLICY monitor_read_refresh_status ON activist_radar.refresh_status FOR SELECT TO activist_monitor USING (true);
+CREATE POLICY monitor_read_release_pointer ON activist_radar.release_pointer FOR SELECT TO activist_monitor USING (true);
+CREATE POLICY monitor_read_releases ON activist_radar.releases FOR SELECT TO activist_monitor USING (true);
+```
+
+3. Restrict both contexts to the `activist-radar` project **and** `main` (`pipeline.git.branch == "main"` plus CircleCI's project restriction). Without both restrictions, another project in the organization or a branch push could read the credentials.
+4. Trigger a pipeline on `main` by hand with `run_refresh = true`, then one with `run_health_check = true`. The first live run over a sample release also needs `ACTIVIST_REPLACE_SAMPLE=true` in the refresh context. Remove it afterwards.
+5. Create two schedule triggers on `main`: a daily one with `run_refresh = true`, and one a few hours later with `run_health_check = true`.
+
+The health check exits nonzero when the last completed refresh failed or is older than 26 hours. Turn on CircleCI failure notifications so that someone sees it. See [operations.md](operations.md) for each result. Run only one scheduler. Disable the persistent-volume schedule below before enabling this one.
 
 ## Schedule on the persistent volume
 
@@ -50,10 +104,10 @@ The one-shot command writes exactly one compact JSON object and a newline to std
 | Field | Meaning |
 | --- | --- |
 | `status` | `success` for exit 0, including healthy no-change runs. `failed` and `skipped` exit 1. `skipped` means another operation held the refresh lock. |
-| `stage` | `complete` for success. Otherwise `config`, `lock`, `13d`, `form4`, `13f`, `extract`, `build`, or `status`. Master-index discovery for the filing-date window is reported at `13d`. |
+| `stage` | `complete` for success. Otherwise `config` (including R2 configuration and hydration), `lock`, `13d`, `form4`, `13f`, `extract`, `build`, or `status`. Master-index discovery for the filing-date window is reported at `13d`. |
 | `completedAt` | The attempt completion time as an ISO 8601 UTC timestamp. |
 | `releaseId` | The current published release on the data volume, or `null` if no valid pointer was available. A completed no-change run reports the same ID as the previous run. |
 | `error` | `null` on success. Failed and skipped attempts include a fixed summary suitable for logs and status consumers. |
 | `warnings` | Optional array of non-fatal warning strings (omitted when empty), such as a deferred Form 13F archive failure while Schedule 13D and Form 4 still published. Also persisted to `activist_radar.refresh_status.warnings_json` and surfaced by `refresh-operations.ts check`. |
 
-`<dataDir>/releases/refresh-status.json` holds the same object for the latest completed success or failure. Refresh replaces it with a same-directory atomic rename. Lock skips appear only on stdout and preserve the stored result. Invalid command syntax also reports to stdout without opening a volume. A forced termination or volume error can prevent a status write. When publication succeeds but the status write fails, stdout reports `failed` at `status` with the published release ID. Monitor the age of `completedAt` as well as `status` so an interrupted or stopped schedule can be detected. The status file records attempts. Use `current.json` to determine the release serving data after an independent rollback.
+`<dataDir>/releases/refresh-status.json` holds a local copy of the same object for the latest completed success or failure, while `activist_radar.refresh_status` in Postgres is authoritative for remote monitoring. Refresh replaces the local file with a same-directory atomic rename. Lock skips appear only on stdout and preserve the stored result. Invalid command syntax also reports to stdout without opening a volume. A forced termination or volume error can prevent a status write. When publication succeeds but the status write fails, stdout reports `failed` at `status` with the published release ID. Monitor the age of `completedAt` as well as `status` so an interrupted or stopped schedule can be detected. The status record tracks attempts; use `activist_radar.release_pointer` to determine the release serving data after an independent rollback.

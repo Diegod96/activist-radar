@@ -1,5 +1,48 @@
 version: 2.1
 
+# Triggers
+# --------
+# Pushes and PRs run `verify` only. Scheduled and manual refresh pipelines never run `verify`.
+#
+# Create two schedule triggers in Project Settings > Triggers, both on the default branch:
+#   1. Daily refresh          parameter run_refresh = true
+#   2. Freshness monitor      parameter run_health_check = true (start it a few hours after the refresh)
+# A schedule that sets neither parameter runs the refresh. The parameters do the routing because
+# `pipeline.schedule.name` is empty for GitHub App projects.
+#
+# To run either one by hand, use "Trigger Pipeline" or POST /api/v2/project/<slug>/pipeline/run with
+#   {"definition_id": "<Project Settings > Pipelines>", "config": {"branch": "main"},
+#    "checkout": {"branch": "main"}, "parameters": {"run_refresh": true}}
+#
+# `pipeline.trigger.type` replaces `pipeline.trigger_source`, which CircleCI stopped supporting on
+# 2026-09-21. Its value for a schedule trigger is `schedule`, not `scheduled_pipeline`.
+#
+# Contexts (Organization Settings > Contexts)
+# -------------------------------------------
+#   activist-radar-refresh   SEC_USER_AGENT, DIRECT_URL, R2_BUCKET, R2_ACCESS_KEY_ID,
+#                            R2_SECRET_ACCESS_KEY, R2_ACCOUNT_ID (or R2_ENDPOINT), and the LLM
+#                            variables if ACTIVIST_REFRESH_EXTRACT=true. Optional: R2_PREFIX and
+#                            ACTIVIST_13F_MODE (default seed_only)
+#   activist-radar-monitor   DATABASE_URL for a read-only role with schema USAGE, table SELECT,
+#                            and RLS SELECT policies on refresh_status, release_pointer, and
+#                            releases (see docs/refresh.md)
+# Restrict both contexts to the activist-radar project AND the default branch (e.g.
+#   pipeline.git.branch == "main" plus the project restriction in CircleCI Context settings).
+# Otherwise another project in the organization or a branch edit could read the credentials.
+#
+# Jobs that use a context must not restore caches. Every branch shares the project's caches, so a
+# branch build could plant dependencies that then run with the credentials.
+
+parameters:
+  run_refresh:
+    description: Run the SEC refresh and publish a new snapshot.
+    type: boolean
+    default: false
+  run_health_check:
+    description: Check that the published snapshot is fresh.
+    type: boolean
+    default: false
+
 jobs:
   verify:
     docker:
@@ -31,7 +74,99 @@ jobs:
           name: Build web and demo bundles
           command: pnpm build:web && pnpm build:demo
 
+  refresh:
+    # Form 13F archives need the 15 GB of a large VM (4 vCPU, 20 credits/min).
+    machine:
+      image: ubuntu-2404:current
+    resource_class: large
+    steps:
+      - checkout
+      - run:
+          name: Install Node 22.14.0 and pnpm
+          # The VM image ships whichever Node it was built with, so install a pinned, checksummed one.
+          command: |
+            archive=node-v22.14.0-linux-x64.tar.xz
+            curl -fsSL --retry 3 -o "/tmp/$archive" "https://nodejs.org/dist/v22.14.0/$archive"
+            echo "69b09dba5c8dcb05c4e4273a4340db1005abeafe3927efda2bc5b249e80437ec  /tmp/$archive" | sha256sum -c -
+            mkdir -p "$HOME/node22"
+            tar -xJf "/tmp/$archive" -C "$HOME/node22" --strip-components=1
+            echo 'export PATH="$HOME/node22/bin:$PATH"' >> "$BASH_ENV"
+            export PATH="$HOME/node22/bin:$PATH"
+            corepack enable
+            corepack prepare pnpm@10.33.0 --activate
+            node --version
+            pnpm --version
+      - run:
+          name: Install dependencies
+          command: pnpm install --frozen-lockfile
+      - run:
+          name: Verify required refresh storage configuration
+          command: |
+            missing=""
+            for var in SEC_USER_AGENT DIRECT_URL R2_BUCKET R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY; do
+              if [ -z "$(eval printf '%s' \"\${$var:-}\")" ]; then
+                missing="$missing $var"
+              fi
+            done
+            if [ -z "${R2_ACCOUNT_ID:-}" ] && [ -z "${R2_ENDPOINT:-}" ]; then
+              missing="$missing R2_ACCOUNT_ID|R2_ENDPOINT"
+            fi
+            if [ -n "$missing" ]; then
+              echo "Missing required CircleCI refresh variables:$missing" >&2
+              exit 1
+            fi
+      - run:
+          name: Refresh SEC data and publish
+          command: pnpm refresh --data-dir /tmp/activist-radar-data
+          no_output_timeout: 45m
+
+  refresh-health-check:
+    docker:
+      - image: cimg/node:22.14
+    resource_class: small
+    steps:
+      - checkout
+      - run:
+          name: Enable pnpm via Corepack
+          command: corepack enable && corepack prepare pnpm@10.33.0 --activate
+      - run:
+          name: Install dependencies
+          command: pnpm install --frozen-lockfile
+      - run:
+          name: Verify required monitor database configuration
+          command: |
+            if [ -z "${DIRECT_URL:-}" ] && [ -z "${DATABASE_URL:-}" ]; then
+              echo "Missing required CircleCI monitor variable: DATABASE_URL (or DIRECT_URL)" >&2
+              exit 1
+            fi
+      - run:
+          name: Check snapshot freshness
+          command: pnpm exec tsx src/cli/refresh-operations.ts check --max-age-hours 26 --data-dir /tmp/activist-radar-data
+
 workflows:
   verify:
+    when:
+      not:
+        or:
+          - equal: [schedule, << pipeline.trigger.type >>]
+          - << pipeline.parameters.run_refresh >>
+          - << pipeline.parameters.run_health_check >>
     jobs:
       - verify
+
+  refresh:
+    when:
+      or:
+        - << pipeline.parameters.run_refresh >>
+        - and:
+            - equal: [schedule, << pipeline.trigger.type >>]
+            - not: << pipeline.parameters.run_health_check >>
+    jobs:
+      - refresh:
+          context: activist-radar-refresh
+
+  refresh-health-check:
+    when: << pipeline.parameters.run_health_check >>
+    jobs:
+      - refresh-health-check:
+          context: activist-radar-monitor
