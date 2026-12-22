@@ -75,7 +75,7 @@ export function buildOverlapElements(
       id: edge.edgeId,
       source: edge.managerACik,
       target: edge.managerBCik,
-      label: `${edge.overlapPct.toFixed(1)}%`,
+      label: formatPercent(edge.overlapPct),
       weight: edge.overlapPct,
       pairLabel: `${shortManagerName(edge.managerAName)} ↔ ${shortManagerName(edge.managerBName)}`,
     }),
@@ -84,13 +84,13 @@ export function buildOverlapElements(
 }
 
 // Concrete colors mirror the tokens in styles.css (canvas styles cannot read CSS variables).
-const INK = '#18181b';
+const INK = '#141416';
 const INK_3 = '#5f5f68';
-const ACCENT = '#08685e';
+const ACCENT = '#0f766e';
 const ACCENT_LIGHT = '#bcdcd6';
 const PAPER = '#ffffff';
-const WITHHELD = '#914800';
-const FONT = 'ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+const WITHHELD = '#b45309';
+const FONT = 'Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
 const FIT_PADDING = 44;
 
 const NODE_MIN = 18;
@@ -176,7 +176,7 @@ const STYLE: StylesheetJson = [
     style: { 'background-color': ACCENT, 'border-color': ACCENT, 'underlay-color': ACCENT, 'underlay-opacity': 0.14, 'underlay-padding': 6 },
   },
   { selector: 'edge.is-related', style: { color: ACCENT } },
-  { selector: '.is-dimmed', style: { opacity: 0.28 } },
+  { selector: 'edge.is-dimmed', style: { 'line-opacity': 0.68 } },
 ];
 
 /** jsdom and some headless browsers have no 2D canvas; skip the renderer there and keep the accessible list. */
@@ -290,7 +290,7 @@ export default function OverlapGraph({
           ref={containerRef}
           className={`overlap-graph__canvas${canvasReady === false ? ' overlap-graph__canvas--hidden' : ''}`}
           role="img"
-          aria-label={`Overlap graph: ${links.length} manager ${links.length === 1 ? 'pair' : 'pairs'} across ${nodes.length} managers. Use the lists alongside to select a pair or manager.`}
+          aria-label={`Overlap graph: ${links.length} manager ${links.length === 1 ? 'pair' : 'pairs'} across ${nodes.length} managers. Use the lists below to select a pair or manager.`}
         />
         {canvasReady && (
           <p className="overlap-graph__key subtle" aria-hidden="true">
@@ -308,51 +308,54 @@ export default function OverlapGraph({
           The drawing is unavailable in this browser. Every pair and manager is listed here instead.
         </p>
       )}
-      <div className="overlap-graph__legend">
-        <div className="overlap-graph__group">
-          <h3>Pairs ({links.length})</h3>
-          <ul>
-            {links.map((link) => (
-              <li key={link.id}>
-                <button
-                  type="button"
-                  className="overlap-graph__item"
-                  aria-pressed={link.id === selectedEdgeId}
-                  data-testid="graph-edge-button"
-                  data-edge-id={link.id}
-                  onClick={() => onSelectEdge(link.id)}
-                >
-                  <span>{link.pairLabel}</span>
-                  <span className="tabular">{formatPercent(link.weight)}</span>
-                </button>
-              </li>
-            ))}
-          </ul>
+      <details className="graph-audits" open={canvasReady === false}>
+        <summary>Pair and manager audits</summary>
+        <div className="overlap-graph__legend">
+          <div className="overlap-graph__group">
+            <h3>Pairs ({links.length})</h3>
+            <ul>
+              {links.map((link) => (
+                <li key={link.id}>
+                  <button
+                    type="button"
+                    className="overlap-graph__item"
+                    aria-pressed={link.id === selectedEdgeId}
+                    data-testid="graph-edge-button"
+                    data-edge-id={link.id}
+                    onClick={() => onSelectEdge(link.id)}
+                  >
+                    <span>{link.pairLabel}</span>
+                    <span className="tabular">{formatPercent(link.weight)}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+          <div className="overlap-graph__group">
+            <h3>Managers ({nodes.length})</h3>
+            <ul>
+              {nodes.map((node) => (
+                <li key={node.id}>
+                  <button
+                    type="button"
+                    className="overlap-graph__item"
+                    aria-pressed={node.id === selectedManagerCik}
+                    data-testid="graph-node-button"
+                    data-manager-cik={node.id}
+                    title={node.name}
+                    onClick={() => onSelectManager(node.id)}
+                  >
+                    <span>{node.label}</span>
+                    <span className="subtle tabular">
+                      {node.positionCountN === null ? 'Withheld' : `N=${node.positionCountN}`}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
         </div>
-        <div className="overlap-graph__group">
-          <h3>Managers ({nodes.length})</h3>
-          <ul>
-            {nodes.map((node) => (
-              <li key={node.id}>
-                <button
-                  type="button"
-                  className="overlap-graph__item"
-                  aria-pressed={node.id === selectedManagerCik}
-                  data-testid="graph-node-button"
-                  data-manager-cik={node.id}
-                  title={node.name}
-                  onClick={() => onSelectManager(node.id)}
-                >
-                  <span>{node.label}</span>
-                  <span className="subtle tabular">
-                    {node.positionCountN === null ? 'Withheld' : `N=${node.positionCountN}`}
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        </div>
-      </div>
+      </details>
     </div>
   );
 }

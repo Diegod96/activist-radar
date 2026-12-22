@@ -56,6 +56,8 @@ import {
 } from './format.ts';
 import { PivotIssuerButton, TickerPivotBar } from './pivot-bar.tsx';
 import { keepSnapshotData, usePinnedRelease, type WorkspaceSearch } from './state.ts';
+import { FilterChipBar } from './ui/filter-chip-bar.tsx';
+import { CompactBreakdown, StatCard, type BreakdownRow } from './ui/metrics.tsx';
 
 const rootApi = getRouteApi('__root__');
 const SEARCH_DEBOUNCE_MS = 250;
@@ -237,7 +239,12 @@ export function ClustersWorkspace(): ReactElement {
     void queryClient.invalidateQueries({ queryKey: ['release', 'current'] });
   };
 
-  const hasFilters = Boolean(search.q || search.status || search.title);
+  const filters = [
+    { label: 'Search', value: search.q && `“${search.q}”`, remove: () => { setDraft(''); setSearch({ q: undefined }); } },
+    { label: 'Status', value: search.status && STATUS_LABEL[search.status], remove: () => setSearch({ status: undefined }) },
+    { label: 'Officer title', value: search.title, remove: () => setSearch({ title: undefined }) },
+  ];
+  const hasFilters = filters.some(({ value }) => value);
   const resetFilters = () => {
     setDraft('');
     pushedQ.current = undefined;
@@ -277,11 +284,11 @@ export function ClustersWorkspace(): ReactElement {
           <div className="banner banner--warning" role="alert" data-testid="banner-release-expired">
             <div>
               <strong>This snapshot has been replaced.</strong>{' '}
-              Snapshot <span className="mono">{shortReleaseId(conflict.requestedReleaseId)}</span> is no longer
+              Snapshot {shortReleaseId(conflict.requestedReleaseId)} is no longer
               available
               {conflict.currentReleaseId ? (
                 <>
-                  ; the latest is <span className="mono">{shortReleaseId(conflict.currentReleaseId)}</span>
+                  ; the latest is {shortReleaseId(conflict.currentReleaseId)}
                 </>
               ) : null}
               . Your search, filters and selected cluster are kept.
@@ -292,7 +299,7 @@ export function ClustersWorkspace(): ReactElement {
           </div>
         )}
 
-        {envelope && <ClusterKpis summary={envelope.data.summary} />}
+        {envelope && <ClusterKpis data={envelope.data} onSelect={(cluster) => setSearch({ cluster })} />}
 
         <div className="toolbar" role="search">
           <SearchField
@@ -335,12 +342,13 @@ export function ClustersWorkspace(): ReactElement {
           <PinnedSnapshot onReturn={refreshToLatest} />
         </div>
 
+        {hasFilters && rows.length > 0 && <FilterChipBar filters={filters} onClear={resetFilters} />}
+
         {envelope ? (
           <>
             <ResultsMeta
               builtAt={envelope.builtAt}
               updating={clusters.isFetching}
-              onReset={hasFilters && rows.length > 0 ? resetFilters : undefined}
             >
               {plural(rows.length, 'cluster', 'clusters')} shown · {CLUSTER_WINDOW_LABEL[envelope.data.window]} window
             </ResultsMeta>
@@ -353,7 +361,7 @@ export function ClustersWorkspace(): ReactElement {
                 onSelect={(clusterId) => setSearch({ cluster: clusterId })}
               />
             ) : hasFilters ? (
-              <NoMatches search={search} onReset={resetFilters} />
+              <FilterChipBar filters={filters} onClear={resetFilters} emptyTitle="No clusters match these filters" />
             ) : search.issuer ? (
               <div className="empty-card" data-testid="empty-issuer">
                 <h2>No officer purchase clusters for this issuer</h2>
@@ -385,7 +393,7 @@ export function ClustersWorkspace(): ReactElement {
           <div className="empty-card" data-testid="empty-release-expired">
             <h2>Snapshot no longer available</h2>
             <p>
-              Snapshot <span className="mono">{shortReleaseId(conflict.requestedReleaseId)}</span> is no longer retained.
+              Snapshot {shortReleaseId(conflict.requestedReleaseId)} is no longer retained.
               Load the latest snapshot to view current clusters with your filters kept.
             </p>
             <button type="button" className="button button--primary" disabled={isRefreshingLatest} onClick={refreshToLatest}>
@@ -459,24 +467,39 @@ function OpenMarketBadge() {
   );
 }
 
-function ClusterKpis({ summary }: { summary: ClustersListData['summary'] }) {
-  const cells = [
-    { label: 'Clusters', value: formatCount(summary.totalClusters) },
-    { label: 'Verified', value: formatCount(summary.verifiedClusters) },
-    { label: 'Withheld', value: formatCount(summary.withheldClusters) },
-    { label: 'Distinct officers', value: formatCount(summary.totalOfficers) },
-    { label: 'Reported value', value: formatUsd(summary.totalUsd) },
-    { label: 'Open-market verified', value: formatCount(summary.openMarketVerifiedClusters) },
-  ];
+function ClusterKpis({ data, onSelect }: { data: ClustersListData; onSelect: (id: string) => void }) {
+  const { summary } = data;
+  const verified = data.clusters.filter((cluster) => cluster.status === 'verified').sort((a, b) => b.totalUsd - a.totalUsd);
+  const rows: BreakdownRow[] = verified.slice(0, 3).map((cluster) => ({
+    id: cluster.clusterId,
+    label: cluster.issuerName,
+    value: cluster.totalUsd,
+    display: formatUsd(cluster.totalUsd),
+    detail: <span className="subtle">{plural(cluster.distinctOfficerCount, 'officer', 'officers')}</span>,
+    onSelect: () => onSelect(cluster.clusterId),
+  }));
+  // A filtered list can still carry totals for the entire window.
+  if (summary.verifiedClusters > rows.length) {
+    const value = Math.max(0, summary.totalUsd - rows.reduce((sum, row) => sum + row.value, 0));
+    rows.push({ id: 'other', label: 'Other verified clusters', value, display: formatUsd(value) });
+  }
+
   return (
-    <dl className="kpis" aria-label="Cluster summary">
-      {cells.map((cell) => (
-        <div key={cell.label} className="kpi">
-          <dt>{cell.label}</dt>
-          <dd className="tabular">{cell.value}</dd>
-        </div>
-      ))}
-    </dl>
+    <section className="cluster-summary" aria-label="Cluster summary">
+      <CompactBreakdown
+        title="Reported value"
+        total={formatUsd(summary.totalUsd)}
+        caption={`Verified clusters only · ${CLUSTER_WINDOW_LABEL[data.window]}`}
+        rows={rows}
+      />
+      <dl className="kpis">
+        <StatCard label="Clusters" value={formatCount(summary.totalClusters)} />
+        <StatCard label="Distinct officers" value={formatCount(summary.totalOfficers)} />
+        <StatCard label="Verified" status="verified" value={formatCount(summary.verifiedClusters)} />
+        <StatCard label="Withheld" status="withheld" value={formatCount(summary.withheldClusters)} />
+        <StatCard label="Open-market verified" value={formatCount(summary.openMarketVerifiedClusters)} />
+      </dl>
+    </section>
   );
 }
 
@@ -524,7 +547,12 @@ function VerificationCell({ cluster }: { cluster: Form4ClusterSummary }) {
   return (
     <>
       <div className="cell-badges cell-badges--flush">
-        {cluster.status === 'verified' ? <NoPlanBadge /> : <WithheldBadge />}
+        {cluster.status === 'verified' ? (
+          <>
+            <span className="badge badge--verified">Verified</span>
+            <NoPlanBadge />
+          </>
+        ) : <WithheldBadge />}
         {cluster.status === 'verified' && cluster.footnoteVerifiedOpenMarket && <OpenMarketBadge />}
         {cluster.status === 'verified' && cluster.withheldTradeCount > 0 && (
           <span className="badge badge--withheld" data-testid="badge-withheld-count">
@@ -657,28 +685,6 @@ function ClusterTable({
           })}
         </tbody>
       </table>
-    </div>
-  );
-}
-
-function NoMatches({ search, onReset }: { search: WorkspaceSearch; onReset: () => void }) {
-  const active: string[] = [];
-  if (search.q) active.push(`Search “${search.q}”`);
-  if (search.status) active.push(`Status: ${STATUS_LABEL[search.status]}`);
-  if (search.title) active.push(`Officer title: ${search.title}`);
-  return (
-    <div className="empty-card" data-testid="empty-no-matches">
-      <h2>No clusters match these filters</h2>
-      <ul className="chips" aria-label="Active filters">
-        {active.map((label) => (
-          <li key={label} className="chip">
-            {label}
-          </li>
-        ))}
-      </ul>
-      <button type="button" className="button button--primary" onClick={onReset}>
-        Reset filters
-      </button>
     </div>
   );
 }
@@ -985,13 +991,13 @@ function TradeRow({ trade }: { trade: Form4AttributedTrade }) {
   const tone = TRADE_STATUS_TONE[trade.tradeStatus];
   return (
     <tr data-testid="trade-row" data-trade-status={trade.tradeStatus}>
-      <td className="nowrap">
+      <td data-label="Trade" className="nowrap">
         <div className="tabular">{formatFiledDate(trade.transDate)}</div>
         <div className="subtle">
-          Form <span className="mono">{trade.formType}</span> · filed {formatFiledDate(trade.filingDate)}
+          Form <span>{trade.formType}</span> · filed {formatFiledDate(trade.filingDate)}
         </div>
       </td>
-      <td>
+      <td data-label="Officer">
         <div>{trade.officerName ?? (trade.isJointFiling ? 'Joint filing — not attributed' : 'Not attributed')}</div>
         {(trade.officerRelationships.length > 0 || trade.officerTitle) && (
           <div className="subtle">
@@ -1001,10 +1007,10 @@ function TradeRow({ trade }: { trade: Form4AttributedTrade }) {
           </div>
         )}
       </td>
-      <td className="num tabular">{formatShares(trade.shares)}</td>
-      <td className="num tabular">{formatPrice(trade.pricePerShare)}</td>
-      <td className="num tabular">{formatUsd(trade.totalUsd)}</td>
-      <td className="audit-trades-table__status">
+      <td data-label="Shares" className="num tabular">{formatShares(trade.shares)}</td>
+      <td data-label="Price" className="num tabular">{formatPrice(trade.pricePerShare)}</td>
+      <td data-label="Value" className="num tabular">{formatUsd(trade.totalUsd)}</td>
+      <td data-label="Status" className="audit-trades-table__status">
         <div className="cell-badges cell-badges--flush">
           <NoPlanBadge status={trade.planStatus} />
           <span
@@ -1034,7 +1040,7 @@ function TradeRow({ trade }: { trade: Form4AttributedTrade }) {
           </blockquote>
         )}
       </td>
-      <td className="nowrap">
+      <td data-label="Source" className="nowrap">
         <EdgarLink url={trade.edgarUrl} label="SEC EDGAR ↗" />
       </td>
     </tr>

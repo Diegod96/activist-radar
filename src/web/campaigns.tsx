@@ -40,11 +40,14 @@ import {
   PARAGRAPH_SOURCE_LABEL,
   paragraphStateLabel,
   PRE_XML_LEGACY_LABEL,
+  shortManagerName,
   shortReleaseId,
   UNCERTAINTY_LABEL,
 } from './format.ts';
 import { PivotIssuerButton, TickerPivotBar } from './pivot-bar.tsx';
 import { keepSnapshotData, usePinnedRelease, type ExhibitWarningFilter, type WorkspaceSearch } from './state.ts';
+import { FilterChipBar } from './ui/filter-chip-bar.tsx';
+import { StatCard } from './ui/metrics.tsx';
 
 const rootApi = getRouteApi('__root__');
 const SEARCH_DEBOUNCE_MS = 250;
@@ -108,6 +111,7 @@ export function CampaignsWorkspace(): ReactElement {
 
   // --- Search box: local draft, debounced into the URL ------------------------
   const [draft, setDraft] = useState(search.q ?? '');
+  const [highlightedKey, setHighlightedKey] = useState<string>();
   const pushedQ = useRef(search.q);
   useEffect(() => {
     if (search.q !== pushedQ.current) {
@@ -174,7 +178,13 @@ export function CampaignsWorkspace(): ReactElement {
     void queryClient.invalidateQueries({ queryKey: ['release', 'current'] });
   };
 
-  const hasFilters = Boolean(search.q || search.uncertainty || search.exhibitWarning || search.thesis);
+  const filters = [
+    { label: 'Search', value: search.q && `“${search.q}”`, remove: () => { setDraft(''); setSearch({ q: undefined }); } },
+    { label: 'Evidence scope', value: search.uncertainty && UNCERTAINTY_LABEL[search.uncertainty], remove: () => setSearch({ uncertainty: undefined }) },
+    { label: 'Exhibits', value: search.exhibitWarning && EXHIBIT_WARNING_LABEL[search.exhibitWarning], remove: () => setSearch({ exhibitWarning: undefined }) },
+    { label: 'Thesis', value: search.thesis && THESIS_FILTER_LABEL[search.thesis], remove: () => setSearch({ thesis: undefined }) },
+  ];
+  const hasFilters = filters.some(({ value }) => value);
   const resetFilters = () => {
     setDraft('');
     pushedQ.current = undefined;
@@ -185,6 +195,8 @@ export function CampaignsWorkspace(): ReactElement {
   if (result?.kind === 'no_release') return <NoReleaseCard />;
 
   const rows = envelope?.data.campaigns ?? [];
+  const verified = rows.filter((row) => row.extractionStatus === 'citations_valid' && row.catalystCount > 0);
+  const preview = verified.find((row) => row.campaignKey === (search.campaign ?? highlightedKey)) ?? verified[0];
 
   return (
     <div className="workspace campaigns">
@@ -210,11 +222,11 @@ export function CampaignsWorkspace(): ReactElement {
           <div className="banner banner--warning" role="alert" data-testid="banner-release-expired">
             <div>
               <strong>This snapshot has been replaced.</strong>{' '}
-              Snapshot <span className="mono">{shortReleaseId(conflict.requestedReleaseId)}</span> is no longer
+              Snapshot {shortReleaseId(conflict.requestedReleaseId)} is no longer
               available
               {conflict.currentReleaseId ? (
                 <>
-                  ; the latest is <span className="mono">{shortReleaseId(conflict.currentReleaseId)}</span>
+                  ; the latest is {shortReleaseId(conflict.currentReleaseId)}
                 </>
               ) : null}
               . Your search, filters and selected campaign are kept.
@@ -255,23 +267,27 @@ export function CampaignsWorkspace(): ReactElement {
           <PinnedSnapshot onReturn={refreshToLatest} />
         </div>
 
+        {hasFilters && rows.length > 0 && <FilterChipBar filters={filters} onClear={resetFilters} />}
+
         {envelope ? (
           <>
             <ResultsMeta
               builtAt={envelope.builtAt}
               updating={campaigns.isFetching}
-              onReset={hasFilters && rows.length > 0 ? resetFilters : undefined}
             >
               {formatCount(rows.length)} {rows.length === 1 ? 'campaign' : 'campaigns'} shown
             </ResultsMeta>
             {rows.length > 0 ? (
               <CampaignTable
                 campaigns={rows}
-                selectedKey={search.campaign}
-                onSelect={(campaignKey) => setSearch({ campaign: campaignKey })}
+                selectedKey={search.campaign ?? preview?.campaignKey}
+                onSelect={(campaignKey) => {
+                  setHighlightedKey(campaignKey);
+                  setSearch({ campaign: campaignKey });
+                }}
               />
             ) : hasFilters ? (
-              <NoMatches search={search} onReset={resetFilters} />
+              <FilterChipBar filters={filters} onClear={resetFilters} emptyTitle="No campaigns match these filters" />
             ) : search.issuer ? (
               <div className="empty-card" data-testid="empty-issuer">
                 <h2>No Schedule 13D campaigns for this issuer</h2>
@@ -302,7 +318,7 @@ export function CampaignsWorkspace(): ReactElement {
           <div className="empty-card" data-testid="empty-release-expired">
             <h2>Snapshot no longer available</h2>
             <p>
-              Snapshot <span className="mono">{shortReleaseId(conflict.requestedReleaseId)}</span> is no longer retained.
+              Snapshot {shortReleaseId(conflict.requestedReleaseId)} is no longer retained.
               Load the latest snapshot to view current campaigns with your filters kept.
             </p>
             <button type="button" className="button button--primary" disabled={isRefreshingLatest} onClick={refreshToLatest}>
@@ -314,6 +330,14 @@ export function CampaignsWorkspace(): ReactElement {
             Loading campaigns…
           </div>
         ) : null}
+
+        {preview && envelope && !conflict && (
+          <ThesisPreview
+            campaignKey={preview.campaignKey}
+            releaseId={envelope.releaseId}
+            onOpen={() => setSearch({ campaign: preview.campaignKey })}
+          />
+        )}
 
         {search.campaign && envelope && (
           <CampaignDetailPanel
@@ -412,10 +436,7 @@ function CampaignKpis({ summary }: { summary: CampaignsListData['summary'] }) {
   return (
     <dl className="kpis" aria-label="Campaign summary">
       {cells.map((cell) => (
-        <div key={cell.label} className="kpi">
-          <dt>{cell.label}</dt>
-          <dd className="tabular">{formatCount(cell.value)}</dd>
-        </div>
+        <StatCard key={cell.label} label={cell.label} value={formatCount(cell.value)} />
       ))}
     </dl>
   );
@@ -488,7 +509,7 @@ function CampaignTable({
                 <td data-label="Lead activist">{campaign.leadActivistName}</td>
                 <td data-label="Filings">
                   <div className="nowrap">
-                    <span className="mono">{formatFormLabel(campaign.latestFormType, campaign.latestAmendmentNo)}</span>
+                    <span>{formatFormLabel(campaign.latestFormType, campaign.latestAmendmentNo)}</span>
                     <span className="subtle">
                       {' '}
                       · {formatCount(campaign.filingCount)} {campaign.filingCount === 1 ? 'filing' : 'filings'}
@@ -534,29 +555,6 @@ function CampaignTable({
   );
 }
 
-function NoMatches({ search, onReset }: { search: WorkspaceSearch; onReset: () => void }) {
-  const active: string[] = [];
-  if (search.q) active.push(`Search “${search.q}”`);
-  if (search.uncertainty) active.push(`Evidence scope: ${UNCERTAINTY_LABEL[search.uncertainty]}`);
-  if (search.exhibitWarning) active.push(`Exhibits: ${EXHIBIT_WARNING_LABEL[search.exhibitWarning]}`);
-  if (search.thesis) active.push(`Thesis: ${THESIS_FILTER_LABEL[search.thesis]}`);
-  return (
-    <div className="empty-card" data-testid="empty-no-matches">
-      <h2>No campaigns match these filters</h2>
-      <ul className="chips" aria-label="Active filters">
-        {active.map((label) => (
-          <li key={label} className="chip">
-            {label}
-          </li>
-        ))}
-      </ul>
-      <button type="button" className="button button--primary" onClick={onReset}>
-        Reset filters
-      </button>
-    </div>
-  );
-}
-
 function NoReleaseCard() {
   return (
     <div className="onboarding" data-testid="empty-no-release">
@@ -584,6 +582,41 @@ function NoReleaseCard() {
 
 type DetailTab = 'diff' | 'evidence' | 'filings' | 'exhibits';
 
+function useCampaignDetail(campaignKey: string, releaseId: string) {
+  return useQuery({
+    queryKey: ['campaign', campaignKey, releaseId],
+    queryFn: ({ signal }) => fetchCampaignDetail(campaignKey, { releaseId }, signal),
+  });
+}
+
+function ThesisPreview({ campaignKey, releaseId, onOpen }: {
+  campaignKey: string;
+  releaseId: string;
+  onOpen: () => void;
+}) {
+  const { data } = useCampaignDetail(campaignKey, releaseId);
+  if (data?.kind !== 'ok') return null;
+  const { campaign, extraction, currentActiveEvidence, historyParagraphs } = data.envelope.data;
+  const lead = extraction.catalysts[0];
+  if (extraction.status !== 'citations_valid' || !lead) return null;
+  const citation = lead.paragraphIds[0];
+  const paragraph = currentActiveEvidence.find((p) => p.id === citation) ?? historyParagraphs.find((p) => p.id === citation);
+  return (
+    <section className="thesis-preview" aria-label="Thesis preview">
+      <div className="thesis-panel__head">
+        <h2>{shortManagerName(campaign.leadActivistName)}’s thesis</h2>
+        <span className="badge">{CATALYST_TYPE_LABEL[lead.catalystType]}</span>
+        <span className="badge">{ACTION_STANCE_LABEL[lead.actionStance]}</span>
+      </div>
+      <p>{lead.summary}</p>
+      <footer>
+        {citation && <span className="subtle">{formatParagraphCitation(paragraph, citation)}</span>}
+        <button type="button" className="button" onClick={onOpen}>Compare amendments →</button>
+      </footer>
+    </section>
+  );
+}
+
 function CampaignDetailPanel({
   campaignKey,
   releaseId,
@@ -597,10 +630,7 @@ function CampaignDetailPanel({
   onLoadLatest: () => void;
   onClose: () => void;
 }) {
-  const detail = useQuery({
-    queryKey: ['campaign', campaignKey, releaseId],
-    queryFn: ({ signal }) => fetchCampaignDetail(campaignKey, { releaseId }, signal),
-  });
+  const detail = useCampaignDetail(campaignKey, releaseId);
   const result = detail.data;
 
   let body: ReactElement;
@@ -1033,12 +1063,12 @@ function ParagraphCard({
       data-highlighted={highlighted || undefined}
     >
       <div className="paragraph__meta">
-        <span className="mono" title="Citation ID">
+        <span title="Citation ID">
           {paragraph.id}
         </span>
         <span className="mono">{paragraph.filingAccession}</span>
         <span>{PARAGRAPH_SOURCE_LABEL[paragraph.sourceKind]}</span>
-        <span className="mono">p{paragraph.pageNum}</span>
+        <span>p{paragraph.pageNum}</span>
         {showState && (
           <span className={`badge badge--state badge--state-${paragraph.state}`} data-testid="paragraph-state">
             {paragraphStateLabel(paragraph.state, paragraph.supersededByAccession)}
@@ -1061,7 +1091,7 @@ function FilingTimeline({ filings }: { filings: CampaignFiling[] }) {
         <li key={filing.accession} className="timeline__item" data-testid="timeline-filing">
           <div className="timeline__head">
             <div>
-              <span className="timeline__form mono">{formatFormLabel(filing.formType, filing.amendmentNo)}</span>{' '}
+              <span className="timeline__form">{formatFormLabel(filing.formType, filing.amendmentNo)}</span>{' '}
               <span className={`badge badge--branch badge--branch-${filing.classificationBranch}`}>
                 {AMENDMENT_BRANCH_LABEL[filing.classificationBranch]}
               </span>
@@ -1128,12 +1158,12 @@ function OwnershipTable({ filing }: { filing: CampaignFiling }) {
           <tbody>
             {filing.reportingPersons.map((person, index) => (
               <tr key={`${person.cik ?? person.name}-${index}`} data-testid="reporting-person-row">
-                <td>{person.name}</td>
-                <td className="mono">{person.cik ?? '—'}</td>
-                <td className="num tabular">{formatShares(person.aggregateAmountBeneficiallyOwned)}</td>
-                <td className="num tabular">{formatPercent(person.percentOfClass)}</td>
-                <td className="num tabular">{formatShares(person.soleVotingPower)}</td>
-                <td className="num tabular">{formatShares(person.sharedVotingPower)}</td>
+                <td data-label="Reporting person">{person.name}</td>
+                <td data-label="CIK" className="mono">{person.cik ?? '—'}</td>
+                <td data-label="Shares beneficially owned" className="num tabular">{formatShares(person.aggregateAmountBeneficiallyOwned)}</td>
+                <td data-label="% of class" className="num tabular">{formatPercent(person.percentOfClass)}</td>
+                <td data-label="Sole voting" className="num tabular">{formatShares(person.soleVotingPower)}</td>
+                <td data-label="Shared voting" className="num tabular">{formatShares(person.sharedVotingPower)}</td>
               </tr>
             ))}
           </tbody>
@@ -1190,19 +1220,19 @@ function ExhibitList({ filings }: { filings: CampaignFiling[] }) {
         <tbody>
           {exhibits.map(({ filing, exhibit }) => (
             <tr key={`${exhibit.accession}-${exhibit.sequence}`} data-testid="exhibit-row">
-              <td className="nowrap">
-                <div className="mono">{formatFormLabel(filing.formType, filing.amendmentNo)}</div>
+              <td data-label="Filing" className="nowrap">
+                <div>{formatFormLabel(filing.formType, filing.amendmentNo)}</div>
                 <div className="subtle tabular">{formatFiledDate(filing.filingDate)}</div>
               </td>
-              <td>
+              <td data-label="Exhibit">
                 <div>
-                  <span className="mono exhibit-doctype">{exhibit.docType}</span>{' '}
-                  <span className="mono subtle">{exhibit.filename}</span>
+                  <span className="exhibit-doctype">{exhibit.docType}</span>{' '}
+                  <span className="subtle">{exhibit.filename}</span>
                 </div>
                 {exhibit.description && <div>{exhibit.description}</div>}
               </td>
-              <td className="num tabular">{exhibit.totalPages === null ? '—' : formatCount(exhibit.totalPages)}</td>
-              <td>
+              <td data-label="Pages" className="num tabular">{exhibit.totalPages === null ? '—' : formatCount(exhibit.totalPages)}</td>
+              <td data-label="Text quality">
                 <div className="quality-stack">
                   {exhibitQualities(exhibit).map(({ quality, pages }) => (
                     <div key={quality} className="quality-stack__item">
@@ -1212,7 +1242,7 @@ function ExhibitList({ filings }: { filings: CampaignFiling[] }) {
                   ))}
                 </div>
               </td>
-              <td className="nowrap">
+              <td data-label="Source" className="nowrap">
                 <EdgarLink url={exhibit.edgarUrl} label="View exhibit on SEC EDGAR ↗" />
               </td>
             </tr>

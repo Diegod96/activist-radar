@@ -1,7 +1,8 @@
 import { diffLines, diffWords, type Change } from 'diff';
-import { useState, type ReactElement } from 'react';
+import { useMemo, useState, type ReactElement } from 'react';
 import type { CampaignFiling } from '../shared/contracts.ts';
 import { AMENDMENT_BRANCH_LABEL, formatCount, formatFiledDate, formatFormLabel } from './format.ts';
+import { DiffTimeline } from './ui/diff-timeline.tsx';
 
 export type DiffMode = 'words' | 'lines';
 
@@ -61,6 +62,14 @@ export function Item4DiffView({ filings }: { filings: CampaignFiling[] }): React
   const selection = stored.signature === signature ? stored : defaultSelection(signature, filings.length, stored.mode);
   const update = (patch: Partial<Omit<Selection, 'signature'>>) => setStored({ ...selection, ...patch });
 
+  const steps = useMemo(() => filings.map((filing, index) => ({
+    id: filing.accession,
+    form: formatFormLabel(filing.formType, filing.amendmentNo),
+    date: formatFiledDate(filing.filingDate),
+    branch: AMENDMENT_BRANCH_LABEL[filing.classificationBranch],
+    delta: index === 0 ? undefined : computeItem4Diff(filings[index - 1]!.item4Text, filing.item4Text, 'words').summary,
+  })), [filings]);
+
   if (filings.length === 0) {
     return (
       <div className="diff-view" data-testid="item4-diff">
@@ -94,6 +103,11 @@ export function Item4DiffView({ filings }: { filings: CampaignFiling[] }): React
 
   return (
     <div className="diff-view" data-testid="item4-diff">
+      <DiffTimeline
+        steps={steps}
+        selected={selection.compare === selection.base + 1 ? selection.compare : undefined}
+        onSelect={(index) => update({ base: index - 1, compare: index })}
+      />
       <div className="diff-view__controls">
         <label className="select-field">
           <span>Base filing</span>

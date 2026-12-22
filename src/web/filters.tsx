@@ -11,7 +11,7 @@ export function PinnedSnapshot({ onReturn }: { onReturn: () => void }) {
   if (!releaseId) return null;
   return (
     <div className="pinned" data-testid="pinned-release">
-      Viewing snapshot <span className="mono">{shortReleaseId(releaseId)}</span>
+      Viewing snapshot {shortReleaseId(releaseId)}
       <button type="button" className="link-button" onClick={onReturn}>
         Return to latest
       </button>
