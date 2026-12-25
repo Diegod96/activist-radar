@@ -2,7 +2,7 @@
  * `tsx src/cli/export-demo.ts [--out <path>] [--data-dir <path>]`
  *
  * Exports every API response of one real Postgres/PGlite release as a static `DemoSnapshotPayload` for
- * the GitHub Pages demo. With `--data-dir` it reads that directory's current release and its
+ * the static demo. With `--data-dir` it reads that directory's current release and its
  * recorded source. Otherwise it builds an enriched sample from the committed fixtures in a
  * temporary directory.
  */
@@ -41,12 +41,12 @@ import {
   type DemoTourTargets,
 } from '../shared/demo-contract.ts';
 
-export const DEFAULT_DEMO_OUT = 'dist/demo-public/demo-snapshot.json';
+const DEFAULT_DEMO_OUT = 'dist/demo-public/demo-snapshot.json';
 const KVUE_CIK = '0001944048';
 const WINDOWS: readonly ClusterWindow[] = ['7d', '14d', '30d'];
 const FIXTURES_DIR = fileURLToPath(new URL('../../tests/fixtures/', import.meta.url));
 
-export interface ExportDemoOptions {
+interface ExportDemoOptions {
   out?: string;
   /** Read this already-built data directory instead of building the sample release. */
   dataDir?: string;
@@ -93,7 +93,7 @@ export async function exportReleaseSnapshot(
 }
 
 /** Queries every endpoint variant of the manager's current release. */
-export async function collectDemoPayload(manager: SnapshotManager): Promise<DemoSnapshotPayload> {
+async function collectDemoPayload(manager: SnapshotManager): Promise<DemoSnapshotPayload> {
   const info = await manager.getCurrentInfo();
   if (!info) throw new Error('No release has been published in this data directory. Run `pnpm build` first.');
   const releaseId = info.releaseId;

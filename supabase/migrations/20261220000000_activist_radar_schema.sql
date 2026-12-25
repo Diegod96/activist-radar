@@ -40,7 +40,24 @@ CREATE TABLE IF NOT EXISTS activist_radar.refresh_status (
   completed_at TEXT NOT NULL,
   release_id TEXT,
   error TEXT,
+  warnings_json JSONB,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS activist_radar.release_checkpoints (
+  release_id TEXT PRIMARY KEY REFERENCES activist_radar.releases(release_id) ON DELETE CASCADE,
+  checkpoint_json JSONB NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS activist_radar.refresh_poison_filings (
+  accession TEXT PRIMARY KEY,
+  source TEXT NOT NULL,
+  failure_count INTEGER NOT NULL,
+  last_error TEXT NOT NULL,
+  first_failed_at TEXT NOT NULL,
+  last_failed_at TEXT NOT NULL,
+  skipped_at TEXT
 );
 
 -- ---------------------------------------------------------------------------
@@ -474,6 +491,8 @@ ALTER TABLE activist_radar.release_reservations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE activist_radar.releases ENABLE ROW LEVEL SECURITY;
 ALTER TABLE activist_radar.release_pointer ENABLE ROW LEVEL SECURITY;
 ALTER TABLE activist_radar.refresh_status ENABLE ROW LEVEL SECURITY;
+ALTER TABLE activist_radar.release_checkpoints ENABLE ROW LEVEL SECURITY;
+ALTER TABLE activist_radar.refresh_poison_filings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE activist_radar.overview_items ENABLE ROW LEVEL SECURITY;
 ALTER TABLE activist_radar.campaigns_13d ENABLE ROW LEVEL SECURITY;
 ALTER TABLE activist_radar.campaign_filings_13d ENABLE ROW LEVEL SECURITY;

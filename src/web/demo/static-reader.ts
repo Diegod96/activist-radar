@@ -1,6 +1,6 @@
 /**
- * `SnapshotReaderInterface` over a precomputed `DemoSnapshotPayload`, for the static GitHub Pages
- * demo. Filtering, ordering, defaults and null (404) semantics mirror `src/db/snapshot-manager.ts`;
+ * `SnapshotReaderInterface` over a precomputed `DemoSnapshotPayload`, for the static demo.
+ * Filtering, ordering, defaults and null (404) semantics mirror `src/db/snapshot-manager.ts`;
  * `tests/demo/static-reader-parity.test.ts` asserts byte-level API parity. Browser-safe.
  */
 import {
@@ -66,7 +66,7 @@ export class StaticSnapshotReader implements SnapshotReaderInterface {
           (!q || has(i.ticker, q) || has(i.issuerName, q) || has(i.issuerCik, q) || has(i.headline, q)) &&
           (!options?.pillar || i.pillar === options.pillar) &&
           (!options?.status || i.status === options.status),
-      ),
+      ).slice(0, options?.limit),
     });
   }
 

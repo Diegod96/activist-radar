@@ -66,7 +66,7 @@ export function transitionCoverageStatus(
 // Contiguous 0..m chain
 // ---------------------------------------------------------------------------
 
-export interface ChainStep {
+interface ChainStep {
   filing: Form13fFilingRawInput;
   /** Normalized amendment number (null `amendmentNo` on an initial filing reads as 0); null when invalid. */
   amendmentNo: number | null;

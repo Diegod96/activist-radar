@@ -8,32 +8,30 @@ import { MemorySaver } from '@langchain/langgraph';
 import { parsePinnedAiProfile } from '../../src/ai/config.ts';
 import { runCampaignExtraction } from '../../src/ai/graph.ts';
 import { EXTRACTION_TOOL_NAME, createChatModel, createLangChainExtractor } from '../../src/ai/providers.ts';
-import { Thesis13DStrictSchema, Thesis13DWireSchema } from '../../src/ai/schemas.ts';
+import { Thesis13DWireSchema } from '../../src/ai/schemas.ts';
+import { Thesis13DStrictSchema } from '../../src/shared/contracts.ts';
 import { VALID_OUTPUT, campaignInput, makeTempDir, sidecarFiles } from './fixtures.ts';
 
 const API_KEY = 'test-key-not-real';
 
 interface RecordedCall {
   url: string;
-  method: string;
   headers: Headers;
   body: Record<string, unknown>;
 }
 
-/** A fetch stub that records each request and answers with `respond(call, index)`. */
-function mockFetch(respond: (call: RecordedCall, index: number) => Response) {
+/** A fetch stub that records each request and answers with `respond()`. */
+function mockFetch(respond: () => Response) {
   const calls: RecordedCall[] = [];
   const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
     const request = input instanceof Request ? input : new Request(String(input), init);
     const text = await request.clone().text();
-    const call: RecordedCall = {
+    calls.push({
       url: request.url,
-      method: request.method,
       headers: request.headers,
       body: text ? (JSON.parse(text) as Record<string, unknown>) : {},
-    };
-    calls.push(call);
-    return respond(call, calls.length - 1);
+    });
+    return respond();
   }) as typeof globalThis.fetch;
   return { calls, fetch: fetchImpl };
 }

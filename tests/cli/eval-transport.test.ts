@@ -39,6 +39,13 @@ async function runStandaloneCli(args: string[], env: NodeJS.ProcessEnv = {}) {
   return result as { code: number; stdout: string; stderr: string };
 }
 
+/** Skips the graph's 500 ms and 1 s retry backoff, as the CLI preload fixture does. Vitest restores the global. */
+function skipRetryBackoff() {
+  const realSetTimeout = globalThis.setTimeout;
+  vi.stubGlobal('setTimeout', (callback: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) =>
+    realSetTimeout(callback, ms === 500 || ms === 1000 ? 0 : ms, ...args));
+}
+
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
@@ -305,6 +312,7 @@ describe('eval transport boundary', () => {
   });
 
   it.each(['commentary only', 'commentary then final'] as const)('grades only final OpenAI Responses output with %s', async (scenario) => {
+    skipRetryBackoff();
     const { dir, cleanup } = await makeTempDir();
     const message = (phase: string, text: string) => ({
       id: 'msg-' + phase, type: 'message', role: 'assistant', status: 'completed', phase,
@@ -339,6 +347,7 @@ describe('eval transport boundary', () => {
   });
 
   it('blocks a base URL override activated after preflight and rejects redirect following', async () => {
+    skipRetryBackoff();
     const { dir, cleanup } = await makeTempDir();
     const destinations: string[] = [];
     const redirectModes: string[] = [];

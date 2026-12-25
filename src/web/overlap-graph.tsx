@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import type { Form13fManagerSummary, Form13fOverlapEdgeSummary } from '../shared/contracts.ts';
 import { formatPercent, shortManagerName } from './format.ts';
 
-export interface OverlapGraphProps {
+interface OverlapGraphProps {
   /** The exact edges shown in the ranked overlap table. */
   edges: Form13fOverlapEdgeSummary[];
   /** The manager cohort for the same quarter, used for node labels and metadata. */
@@ -14,7 +14,7 @@ export interface OverlapGraphProps {
   onSelectManager: (managerCik: string) => void;
 }
 
-export interface OverlapGraphNode {
+interface OverlapGraphNode {
   id: string;
   label: string;
   name: string;
@@ -23,7 +23,7 @@ export interface OverlapGraphNode {
   reportedNonOptionShareValue: number | null;
 }
 
-export interface OverlapGraphEdge {
+interface OverlapGraphEdge {
   id: string;
   source: string;
   target: string;
@@ -255,7 +255,6 @@ export default function OverlapGraph({
       cy.destroy();
     };
     // elementsKey captures every input that changes the graph.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [elementsKey]);
 
   useEffect(() => {
@@ -325,7 +324,7 @@ export default function OverlapGraph({
                     onClick={() => onSelectEdge(link.id)}
                   >
                     <span>{link.pairLabel}</span>
-                    <span className="tabular">{formatPercent(link.weight)}</span>
+                    <span className="tabular">{link.label}</span>
                   </button>
                 </li>
               ))}

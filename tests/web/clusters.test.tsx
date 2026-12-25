@@ -13,9 +13,9 @@ import type {
   Form4ClusterSummary,
   Form4ReconciliationRecord,
   ReleaseConflictResponse,
-  ReleaseManifest,
 } from '../../src/shared/contracts.ts';
 import { App, createAppQueryClient, createAppRouter } from '../../src/web/app.tsx';
+import { health } from './helpers.ts';
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -319,10 +319,6 @@ function listFor(releaseId: string) {
   return (url: URL) => json(list(releaseId, filtered(url), (url.searchParams.get('window') ?? '14d') as ClusterWindow));
 }
 
-function manifest(releaseId: string): ReleaseManifest {
-  return { releaseId, builtAt: BUILT_AT, schemaVersion: '0', activeAiProfile: null, inputs: [], stats: { watchlistCount: 0, withheldCount: 0, filingCount: 0 } };
-}
-
 const NO_RELEASE = { error: 'no_release_published', message: 'No release has been published yet.' } as const;
 
 // ---------------------------------------------------------------------------
@@ -352,7 +348,7 @@ function stubApi(handlers: { clusters: Handler; detail?: Handler; current: Handl
       calls.push(url);
       if (url.pathname === '/api/clusters') return handlers.clusters(url);
       if (url.pathname.startsWith('/api/clusters/')) return (handlers.detail ?? detailFor)(url);
-      if (url.pathname === '/api/releases/current') return handlers.current(url);
+      if (url.pathname === '/api/health') return handlers.current(url);
       return json({ error: 'not_found' }, 404);
     }),
   );
@@ -362,7 +358,7 @@ function stubApi(handlers: { clusters: Handler; detail?: Handler; current: Handl
   };
 }
 
-const current = (releaseId: string) => () => json({ releaseId, builtAt: BUILT_AT, manifest: manifest(releaseId) });
+const current = (releaseId: string) => () => json(health(releaseId));
 
 function renderClusters(path = '/clusters') {
   const router = createAppRouter({ history: createMemoryHistory({ initialEntries: [path] }) });
@@ -713,7 +709,7 @@ describe('/clusters audit drawer', () => {
 
 describe('/clusters edge states', () => {
   it('shows onboarding when no release has been published (503)', async () => {
-    stubApi({ clusters: () => json(NO_RELEASE, 503), current: () => json(NO_RELEASE, 503) });
+    stubApi({ clusters: () => json(NO_RELEASE, 503), current: () => json(health(null)) });
     renderClusters();
 
     const card = await screen.findByTestId('empty-no-release');

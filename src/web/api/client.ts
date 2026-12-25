@@ -1,5 +1,5 @@
 import { hc } from 'hono/client';
-import type { AppType, CurrentReleaseResponse } from '../../server/app.ts';
+import type { AppType, HealthResponse } from '../../server/app.ts';
 import type {
   ApiEnvelope,
   CampaignDetail,
@@ -19,6 +19,7 @@ import type {
   OverviewData,
   OverviewQueryOptions,
   ReleaseConflictResponse,
+  SnapshotMetadata,
   TickerPivotData,
   TickerPivotQueryOptions,
 } from '../../shared/contracts.ts';
@@ -31,12 +32,13 @@ export function setApiFetch(fn: typeof fetch | undefined): void {
 }
 
 /** Same-origin RPC client: Vite proxies /api in dev, the Node server serves both in prod. */
-export const api = hc<AppType>('/', {
+const api = hc<AppType>('/', {
   fetch: (input: RequestInfo | URL, init?: RequestInit) => (customApiFetch ?? globalThis.fetch)(input, init),
 });
 
 export type OverviewResult =
-  | { kind: 'ok'; envelope: ApiEnvelope<OverviewData> }
+  /** `hasMore`: the requested `limit` left out some matches. */
+  | { kind: 'ok'; envelope: ApiEnvelope<OverviewData>; hasMore: boolean; total: number | null }
   | { kind: 'no_release'; message: string }
   | { kind: 'evicted'; conflict: ReleaseConflictResponse };
 
@@ -45,7 +47,7 @@ export type CampaignsResult =
   | { kind: 'no_release'; message: string }
   | { kind: 'evicted'; conflict: ReleaseConflictResponse };
 
-export type CampaignDetailResult =
+type CampaignDetailResult =
   | { kind: 'ok'; envelope: ApiEnvelope<CampaignDetail> }
   | { kind: 'not_found'; message: string }
   | { kind: 'no_release'; message: string }
@@ -56,7 +58,7 @@ export type ClustersResult =
   | { kind: 'no_release'; message: string }
   | { kind: 'evicted'; conflict: ReleaseConflictResponse };
 
-export type ClusterDetailResult =
+type ClusterDetailResult =
   | { kind: 'ok'; envelope: ApiEnvelope<Form4ClusterDetail> }
   | { kind: 'not_found'; message: string }
   | { kind: 'no_release'; message: string }
@@ -67,13 +69,13 @@ export type OverlapResult =
   | { kind: 'no_release'; message: string }
   | { kind: 'evicted'; conflict: ReleaseConflictResponse };
 
-export type OverlapEdgeDetailResult =
+type OverlapEdgeDetailResult =
   | { kind: 'ok'; envelope: ApiEnvelope<OverlapEdgeDetail> }
   | { kind: 'not_found'; message: string }
   | { kind: 'no_release'; message: string }
   | { kind: 'evicted'; conflict: ReleaseConflictResponse };
 
-export type ManagerHoldingsResult =
+type ManagerHoldingsResult =
   | { kind: 'ok'; envelope: ApiEnvelope<ManagerHoldingsDetail> }
   | { kind: 'not_found'; message: string }
   | { kind: 'no_release'; message: string }
@@ -85,42 +87,63 @@ export type TickerPivotResult =
   | { kind: 'no_release'; message: string }
   | { kind: 'evicted'; conflict: ReleaseConflictResponse };
 
-export type CurrentReleaseResult = { kind: 'ok'; release: CurrentReleaseResponse } | { kind: 'no_release'; message: string };
+/** Release facts the UI shows. */
+export type ReleaseStatus = SnapshotMetadata & { releaseId: string; builtAt: string };
 
-export class ApiRequestError extends Error {
+type CurrentReleaseResult = { kind: 'ok'; release: ReleaseStatus } | { kind: 'no_release' };
+
+class ApiRequestError extends Error {
   override readonly name = 'ApiRequestError';
-  readonly status: number;
+}
 
-  constructor(status: number, message: string) {
-    super(message);
-    this.status = status;
-  }
+/** How many filings match, when the snapshot summary already says so; null for a search or combined filters. */
+function matchingTotal(summary: OverviewData['summary'], { q, pillar, status }: OverviewQueryOptions): number | null {
+  if (q || (pillar && status)) return null;
+  if (pillar) return summary.pillars[({ '13d': 'd13', form4: 'form4', '13f': 'f13' } as const)[pillar]];
+  if (status === 'verified') return summary.verifiedCount;
+  if (status === 'withheld') return summary.withheldCount;
+  if (status) return null;
+  return summary.totalItems;
 }
 
 export async function fetchOverview(query: OverviewQueryOptions, signal?: AbortSignal): Promise<OverviewResult> {
-  const res = await api.api.overview.$get({ query }, { init: { signal } });
-  if (res.status === 200) return { kind: 'ok', envelope: await res.json() };
+  const { limit } = query;
+  // One row past the limit tells whether anything was left out.
+  const res = await api.api.overview.$get({ query: { ...query, limit: limit && limit + 1 } }, { init: { signal } });
+  if (res.status === 200) {
+    const envelope: ApiEnvelope<OverviewData> = await res.json();
+    const { items } = envelope.data;
+    const hasMore = limit !== undefined && items.length > limit;
+    return {
+      kind: 'ok',
+      hasMore,
+      total: matchingTotal(envelope.data.summary, query),
+      envelope: hasMore ? { ...envelope, data: { ...envelope.data, items: items.slice(0, limit) } } : envelope,
+    };
+  }
   if (res.status === 503) return { kind: 'no_release', message: (await res.json()).message };
   if (res.status === 409) return { kind: 'evicted', conflict: await res.json() };
-  throw new ApiRequestError(res.status, `The filing overview could not be loaded (HTTP ${res.status}).`);
+  throw new ApiRequestError(`The filing overview could not be loaded (HTTP ${res.status}).`);
 }
 
 export async function fetchCurrentRelease(signal?: AbortSignal): Promise<CurrentReleaseResult> {
-  const res = await api.api.releases.current.$get(undefined, { init: { signal } });
-  if (res.status === 200) return { kind: 'ok', release: await res.json() };
-  if (res.status === 503) return { kind: 'no_release', message: (await res.json()).message };
-  const status: number = (res as Response).status;
-  throw new ApiRequestError(status, `Snapshot status is unavailable (HTTP ${status}).`);
+  const res = await api.api.health.$get(undefined, { init: { signal } });
+  // The Vercel entry answers 503 on every route when it cannot start; the typed client doesn't know that.
+  if ((res.status as number) === 503) return { kind: 'no_release' };
+  if (!res.ok) throw new ApiRequestError(`Snapshot status is unavailable (HTTP ${res.status}).`);
+  const { releaseId, builtAt, sourceMode, filingCoverage }: HealthResponse = await res.json();
+  if (releaseId === null || builtAt === null) return { kind: 'no_release' };
+  return { kind: 'ok', release: { releaseId, builtAt, sourceMode: sourceMode ?? 'unknown', filingCoverage } };
 }
 
-export async function fetchRelease(releaseId: string, signal?: AbortSignal): Promise<CurrentReleaseResponse | null> {
+export async function fetchRelease(releaseId: string, signal?: AbortSignal): Promise<ReleaseStatus | null> {
   const res = await api.api.releases['by-id'][':releaseId'].$get(
     { param: { releaseId: encodeURIComponent(releaseId) } },
     { init: { signal } },
   );
   if (res.status === 200) return await res.json();
   if (res.status === 404) return null;
-  throw new ApiRequestError((res as Response).status, 'Snapshot status is unavailable.');
+  throw new ApiRequestError('Snapshot status is unavailable.');
 }
 
 export async function fetchCampaigns(query: CampaignsQueryOptions, signal?: AbortSignal): Promise<CampaignsResult> {
@@ -128,7 +151,7 @@ export async function fetchCampaigns(query: CampaignsQueryOptions, signal?: Abor
   if (res.status === 200) return { kind: 'ok', envelope: await res.json() };
   if (res.status === 503) return { kind: 'no_release', message: (await res.json()).message };
   if (res.status === 409) return { kind: 'evicted', conflict: await res.json() };
-  throw new ApiRequestError(res.status, `13D campaigns could not be loaded (HTTP ${res.status}).`);
+  throw new ApiRequestError(`13D campaigns could not be loaded (HTTP ${res.status}).`);
 }
 
 export async function fetchCampaignDetail(
@@ -145,7 +168,7 @@ export async function fetchCampaignDetail(
   if (res.status === 404) return { kind: 'not_found', message: (await res.json()).message };
   if (res.status === 503) return { kind: 'no_release', message: (await res.json()).message };
   if (res.status === 409) return { kind: 'evicted', conflict: await res.json() };
-  throw new ApiRequestError(res.status, `This campaign could not be loaded (HTTP ${res.status}).`);
+  throw new ApiRequestError(`This campaign could not be loaded (HTTP ${res.status}).`);
 }
 
 export async function fetchClusters(query: ClustersQueryOptions, signal?: AbortSignal): Promise<ClustersResult> {
@@ -153,7 +176,7 @@ export async function fetchClusters(query: ClustersQueryOptions, signal?: AbortS
   if (res.status === 200) return { kind: 'ok', envelope: await res.json() };
   if (res.status === 503) return { kind: 'no_release', message: (await res.json()).message };
   if (res.status === 409) return { kind: 'evicted', conflict: await res.json() };
-  throw new ApiRequestError(res.status, `Form 4 purchase clusters could not be loaded (HTTP ${res.status}).`);
+  throw new ApiRequestError(`Form 4 purchase clusters could not be loaded (HTTP ${res.status}).`);
 }
 
 export async function fetchClusterDetail(
@@ -170,20 +193,20 @@ export async function fetchClusterDetail(
   if (res.status === 404) return { kind: 'not_found', message: (await res.json()).message };
   if (res.status === 503) return { kind: 'no_release', message: (await res.json()).message };
   if (res.status === 409) return { kind: 'evicted', conflict: await res.json() };
-  throw new ApiRequestError(res.status, `This purchase cluster could not be loaded (HTTP ${res.status}).`);
+  throw new ApiRequestError(`This purchase cluster could not be loaded (HTTP ${res.status}).`);
 }
 
-export async function fetchOverlap(options: OverlapQueryOptions = {}, signal?: AbortSignal): Promise<OverlapResult> {
+export async function fetchOverlap(options: OverlapQueryOptions, signal?: AbortSignal): Promise<OverlapResult> {
   const res = await api.api.overlap.$get({ query: options }, { init: { signal } });
   if (res.status === 200) return { kind: 'ok', envelope: await res.json() };
   if (res.status === 503) return { kind: 'no_release', message: (await res.json()).message };
   if (res.status === 409) return { kind: 'evicted', conflict: await res.json() };
-  throw new ApiRequestError(res.status, `13F manager overlap could not be loaded (HTTP ${res.status}).`);
+  throw new ApiRequestError(`13F manager overlap could not be loaded (HTTP ${res.status}).`);
 }
 
 export async function fetchOverlapEdgeDetail(
   edgeId: string,
-  options: OverlapEdgeDetailQueryOptions = {},
+  options: OverlapEdgeDetailQueryOptions,
   signal?: AbortSignal,
 ): Promise<OverlapEdgeDetailResult> {
   // Edge ids contain `:` separators; Hono's client does not encode path params.
@@ -195,12 +218,12 @@ export async function fetchOverlapEdgeDetail(
   if (res.status === 404) return { kind: 'not_found', message: (await res.json()).message };
   if (res.status === 503) return { kind: 'no_release', message: (await res.json()).message };
   if (res.status === 409) return { kind: 'evicted', conflict: await res.json() };
-  throw new ApiRequestError(res.status, `This manager pair could not be loaded (HTTP ${res.status}).`);
+  throw new ApiRequestError(`This manager pair could not be loaded (HTTP ${res.status}).`);
 }
 
 export async function fetchManagerHoldings(
   managerCik: string,
-  options: ManagerHoldingsQueryOptions = {},
+  options: ManagerHoldingsQueryOptions,
   signal?: AbortSignal,
 ): Promise<ManagerHoldingsResult> {
   const res = await api.api.overlap.managers[':managerCik'].$get(
@@ -211,12 +234,12 @@ export async function fetchManagerHoldings(
   if (res.status === 404) return { kind: 'not_found', message: (await res.json()).message };
   if (res.status === 503) return { kind: 'no_release', message: (await res.json()).message };
   if (res.status === 409) return { kind: 'evicted', conflict: await res.json() };
-  throw new ApiRequestError(res.status, `This manager's 13F holdings could not be loaded (HTTP ${res.status}).`);
+  throw new ApiRequestError(`This manager's 13F holdings could not be loaded (HTTP ${res.status}).`);
 }
 
 export async function fetchTickerPivot(
   issuerCik: string,
-  options: TickerPivotQueryOptions = {},
+  options: TickerPivotQueryOptions,
   signal?: AbortSignal,
 ): Promise<TickerPivotResult> {
   const res = await api.api.tickers[':issuerCik'].pivot.$get(
@@ -227,5 +250,5 @@ export async function fetchTickerPivot(
   if (res.status === 404) return { kind: 'not_found', message: (await res.json()).message };
   if (res.status === 503) return { kind: 'no_release', message: (await res.json()).message };
   if (res.status === 409) return { kind: 'evicted', conflict: await res.json() };
-  throw new ApiRequestError(res.status, `The cross-pillar view for this issuer could not be loaded (HTTP ${res.status}).`);
+  throw new ApiRequestError(`The cross-pillar view for this issuer could not be loaded (HTTP ${res.status}).`);
 }

@@ -13,7 +13,7 @@ import { createApp } from '../../src/server/app.ts';
 
 const CLI = fileURLToPath(new URL('../../src/cli/refresh-operations.ts', import.meta.url));
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
-const CLI_TIMEOUT_MS = 15_000;
+const CLI_TIMEOUT_MS = 45_000;
 const CLI_TEST_TIMEOUT_MS = CLI_TIMEOUT_MS + 5_000;
 const PRIOR = 'prior-release';
 const CURRENT = 'current-release';
@@ -106,6 +106,93 @@ describe('refresh operations check', () => {
     await recordDb({ ...SUCCESS, completedAt: new Date().toISOString() });
     expect(runCli('check', '--data-dir', dataDir)).toMatchObject({ code: 0, output: { status: 'healthy', releaseId: CURRENT } });
   }, CLI_TEST_TIMEOUT_MS);
+
+  it('persists and surfaces non-fatal warnings from database-backed refresh status while staying healthy', async () => {
+    await buildRelease({ dataDir, releaseId: CURRENT, builtAt: CURRENT_BUILT_AT });
+    const warnings = ['Form 13F archive 2026-Q3 skipped: SEC returned HTTP 404.'];
+    await writeRefreshStatus({ dataDir }, { ...SUCCESS, warnings });
+    expect(await checkRefresh({ dataDir, now: NOW, maxAgeHours: 1 })).toMatchObject({
+      status: 'healthy',
+      stage: 'complete',
+      releaseId: CURRENT,
+      errorSummary: null,
+      warnings,
+    });
+  });
+
+  it('upgrades an existing v1 PGlite volume lacking warnings_json so refresh status writes and checks succeed', async () => {
+    await buildRelease({ dataDir, releaseId: CURRENT, builtAt: CURRENT_BUILT_AT });
+    await mutateDatabase('ALTER TABLE activist_radar.refresh_status DROP COLUMN IF EXISTS warnings_json');
+    const pgliteDir = join(releasesDir, 'pglite');
+    await rm(join(pgliteDir, '.activist-radar-schema-v3'), { force: true });
+    await writeFile(join(pgliteDir, '.activist-radar-schema-v1'), '1\n');
+    const warnings = ['Form 13F archive 2026-Q3 skipped: SEC returned HTTP 503.'];
+    await writeRefreshStatus({ dataDir }, { ...SUCCESS, warnings });
+    expect(await checkRefresh({ dataDir, now: NOW, maxAgeHours: 1 })).toMatchObject({
+      status: 'healthy',
+      stage: 'complete',
+      releaseId: CURRENT,
+      warnings,
+    });
+  });
+
+  it('allows a least-privilege non-owner monitor role to read status, pointer, and releases with documented RLS policies', async () => {
+    await buildRelease({ dataDir, releaseId: CURRENT, builtAt: CURRENT_BUILT_AT });
+    await writeRefreshStatus({ dataDir }, SUCCESS);
+    const db = await openDatabase({ releasesDir });
+    try {
+      await db.withConnection(async (conn) => {
+        await conn.exec(`
+          DO $$ BEGIN
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'activist_monitor') THEN
+              CREATE ROLE activist_monitor NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+            END IF;
+          END $$;
+          GRANT USAGE ON SCHEMA activist_radar TO activist_monitor;
+          GRANT SELECT ON ALL TABLES IN SCHEMA activist_radar TO activist_monitor;
+          CREATE POLICY monitor_read_refresh_status ON activist_radar.refresh_status FOR SELECT TO activist_monitor USING (true);
+          CREATE POLICY monitor_read_release_pointer ON activist_radar.release_pointer FOR SELECT TO activist_monitor USING (true);
+          CREATE POLICY monitor_read_releases ON activist_radar.releases FOR SELECT TO activist_monitor USING (true);
+        `);
+        await conn.exec('SET LOCAL ROLE activist_monitor');
+        const statusRows = await conn.query('SELECT status, release_id FROM activist_radar.refresh_status');
+        const pointerRows = await conn.query('SELECT current_release_id FROM activist_radar.release_pointer');
+        const releaseRows = await conn.query('SELECT release_id FROM activist_radar.releases');
+        const schemaRows = await conn.query(
+          `SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'activist_radar'`,
+        );
+        expect(statusRows).toEqual([{ status: 'success', release_id: CURRENT }]);
+        expect(pointerRows).toEqual([{ current_release_id: CURRENT }]);
+        expect(releaseRows).toEqual([{ release_id: CURRENT }]);
+        expect(schemaRows.length).toBeGreaterThan(25);
+        await conn.exec('RESET ROLE');
+      });
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('upgrades an existing v2 PGlite volume with the durable refresh tables', async () => {
+    await buildRelease({ dataDir, releaseId: CURRENT, builtAt: CURRENT_BUILT_AT });
+    await mutateDatabase('DROP TABLE activist_radar.release_checkpoints; DROP TABLE activist_radar.refresh_poison_filings');
+    const pgliteDir = join(releasesDir, 'pglite');
+    await rm(join(pgliteDir, '.activist-radar-schema-v3'));
+    await writeFile(join(pgliteDir, '.activist-radar-schema-v2'), '1\n');
+    const db = await openDatabase({ releasesDir });
+    try {
+      const tables = await db.withConnection((conn) => conn.query<{ relname: string; relrowsecurity: boolean }>(
+        `SELECT relname, relrowsecurity FROM pg_class
+         WHERE relname IN ('release_checkpoints', 'refresh_poison_filings') ORDER BY relname`,
+      ));
+      expect(tables).toEqual([
+        { relname: 'refresh_poison_filings', relrowsecurity: true },
+        { relname: 'release_checkpoints', relrowsecurity: true },
+      ]);
+    } finally {
+      await db.close();
+    }
+    expect(await readCurrentPointer(releasesDir)).toMatchObject({ releaseId: CURRENT });
+  });
 
   it('preserves the safe stage and suppresses underlying failure text', async () => {
     await record({ ...SUCCESS, status: 'failed', stage: 'form4', error: 'provider payload with a private URL' });

@@ -2,11 +2,6 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { getRouteApi, useNavigate } from '@tanstack/react-router';
 import {
   createColumnHelper,
-  createSortedRowModel,
-  rowSortingFeature,
-  sortFn_alphanumeric,
-  sortFn_basic,
-  tableFeatures,
   useTable,
   type SortingState,
 } from '@tanstack/react-table';
@@ -19,7 +14,6 @@ import {
   type Dispatch,
   type KeyboardEvent,
   type ReactElement,
-  type ReactNode,
   type SetStateAction,
 } from 'react';
 import type {
@@ -52,14 +46,17 @@ import {
   formatSecurityType,
   formatSignedPercent,
   formatUsd,
+  plural,
   shortManagerName,
   shortReleaseId,
 } from './format.ts';
-import { DetailPanel } from './detail-panel.tsx';
+import { DetailPanel, DrawerMessage } from './detail-panel.tsx';
 import { PinnedSnapshot, ResultsMeta, SearchField } from './filters.tsx';
 import { PivotIssuerButton, TickerPivotBar, useIssuerPivot } from './pivot-bar.tsx';
 import { keepSnapshotData, usePinnedRelease, type WorkspaceSearch } from './state.ts';
+import { EdgarLink } from './ui/edgar-link.tsx';
 import { CompactBreakdown, StatCard } from './ui/metrics.tsx';
+import { ARIA_SORT, features, SORT_INDICATOR } from './ui/sorted-table.ts';
 
 const OverlapGraph = lazy(() => import('./overlap-graph.tsx'));
 
@@ -71,7 +68,7 @@ const EMPTY_EDGES: Form13fOverlapEdgeSummary[] = [];
 const EMPTY_MANAGERS: Form13fManagerSummary[] = [];
 const DEFAULT_SORTING: SortingState = [{ id: 'overlapPct', desc: true }];
 
-export const COMMON_STOCK_CAPTION =
+const COMMON_STOCK_CAPTION =
   'Shared holdings & overlap filtered to common stock; portfolio denominators and conviction scores remain pinned to all non-option share positions.';
 
 /** A pivot from /overlap keeps the analyst's quarter and security-type scope. */
@@ -80,10 +77,6 @@ const keepOverlapScope = (search: WorkspaceSearch): WorkspaceSearch => ({
   commonStockOnly: search.commonStockOnly,
 });
 
-function plural(count: number, one: string, many: string): string {
-  return `${formatCount(count)} ${count === 1 ? one : many}`;
-}
-
 function holdingLabel(holding: { ticker: string | null; issuerName: string }): string {
   return holding.ticker ?? holding.issuerName;
 }
@@ -91,12 +84,6 @@ function holdingLabel(holding: { ticker: string | null; issuerName: string }): s
 // ---------------------------------------------------------------------------
 // Table definition (module scope so row models are not rebuilt every render)
 // ---------------------------------------------------------------------------
-
-const features = tableFeatures({
-  rowSortingFeature,
-  sortedRowModel: createSortedRowModel(),
-  sortFns: { alphanumeric: sortFn_alphanumeric, basic: sortFn_basic },
-});
 
 const helper = createColumnHelper<typeof features, Form13fOverlapEdgeSummary>();
 
@@ -164,7 +151,6 @@ export function OverlapView(): ReactElement {
       setSearch({ q: next });
     }, SEARCH_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draft, search.q]);
 
   // --- Overlap list against the pinned snapshot --------------------------------
@@ -194,7 +180,6 @@ export function OverlapView(): ReactElement {
       queryClient.setQueryData(['overlap', { ...params, releaseId: result.envelope.releaseId }], result);
       setCapturedReleaseId(result.envelope.releaseId);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [result, overlap.isPlaceholderData, urlReleaseId, capturedReleaseId]);
 
   const conflict = result?.kind === 'evicted' ? result.conflict : null;
@@ -230,8 +215,6 @@ export function OverlapView(): ReactElement {
   const managers = data?.managers ?? EMPTY_MANAGERS;
   const selectedEdgeId = search.edge;
   const selectedManagerCik = search.edge ? undefined : search.manager;
-  const drawerOpen = Boolean((selectedEdgeId || selectedManagerCik) && envelope);
-  const effectiveReleaseId = urlReleaseId ?? capturedReleaseId ?? undefined;
   const activePair = rows.find((edge) => edge.edgeId === (selectedEdgeId ?? previewId))
     ?? rows.reduce<Form13fOverlapEdgeSummary | undefined>(
       (peak, edge) => !peak || edge.overlapPct > peak.overlapPct ? edge : peak, undefined,
@@ -256,7 +239,7 @@ export function OverlapView(): ReactElement {
           <TickerPivotBar
             issuerCik={search.issuer}
             activePillar="13f"
-            releaseId={envelope?.releaseId ?? effectiveReleaseId}
+            releaseId={envelope?.releaseId ?? params.releaseId}
             returnTo={search.returnTo}
             onClear={() => setSearch({ issuer: undefined, returnTo: undefined })}
           />
@@ -422,7 +405,7 @@ export function OverlapView(): ReactElement {
         ) : null}
       </div>
 
-      {drawerOpen && envelope && selectedEdgeId && (
+      {envelope && selectedEdgeId && (
         <EdgeAuditDrawer
           key={`edge:${selectedEdgeId}`}
           edgeId={selectedEdgeId}
@@ -433,7 +416,7 @@ export function OverlapView(): ReactElement {
           onClose={() => setSearch({ edge: undefined })}
         />
       )}
-      {drawerOpen && envelope && selectedManagerCik && (
+      {envelope && selectedManagerCik && (
         <ManagerHoldingsDrawer
           key={`manager:${selectedManagerCik}`}
           managerCik={selectedManagerCik}
@@ -452,20 +435,6 @@ export function OverlapView(): ReactElement {
 // ---------------------------------------------------------------------------
 // Shared bits
 // ---------------------------------------------------------------------------
-
-function EdgarLink({ url, label = 'View on SEC EDGAR ↗' }: { url: string; label?: string }) {
-  return (
-    <a
-      className="edgar-link"
-      href={url}
-      target="_blank"
-      rel="noopener noreferrer"
-      onClick={(event) => event.stopPropagation()}
-    >
-      {label}
-    </a>
-  );
-}
 
 function PortfolioStatusBadge({ manager }: { manager: Form13fManagerSummary }) {
   const verified = manager.status === 'verified';
@@ -530,13 +499,13 @@ function OverlapKpis({ summary }: { summary: OverlapListData['summary'] }) {
   );
 }
 
-function HoldingChip({ holding, detail }: { holding: Form13fSharedHolding; detail?: string }) {
+function HoldingChip({ holding }: { holding: Form13fSharedHolding }) {
   const pivot = useIssuerPivot('/overlap', keepOverlapScope);
   const label = holdingLabel(holding);
   const content = (
     <>
       <span className={holding.ticker ? 'holding-chip__ticker mono' : 'holding-chip__ticker'}>{label}</span>
-      {detail && <span className="holding-chip__detail tabular">{detail}</span>}
+      <span className="holding-chip__detail tabular">{formatPercent(holding.minWeightPct)}</span>
     </>
   );
   if (!holding.issuerCik) {
@@ -590,7 +559,7 @@ function SharedHoldingsCell({ edge }: { edge: Form13fOverlapEdgeSummary }) {
     <div className="shared-holdings" data-testid="shared-holdings">
       <div className="holding-chips">
         {visible.map((holding) => (
-          <HoldingChip key={holding.securityId} holding={holding} detail={formatPercent(holding.minWeightPct)} />
+          <HoldingChip key={holding.securityId} holding={holding} />
         ))}
       </div>
       {collapsible && (
@@ -647,9 +616,6 @@ function SourcesCell({ edge }: { edge: Form13fOverlapEdgeSummary }) {
 // ---------------------------------------------------------------------------
 // Overlap table
 // ---------------------------------------------------------------------------
-
-const ARIA_SORT = { asc: 'ascending', desc: 'descending' } as const;
-const SORT_INDICATOR = { asc: '↑', desc: '↓' } as const;
 
 function OverlapTable({
   edges,
@@ -978,17 +944,6 @@ function DrawerShell<T>({
       <PinnedSnapshot onReturn={onLoadLatest} />
       {body}
     </DetailPanel>
-  );
-}
-
-function DrawerMessage({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <div className="cluster-drawer__message" role="status">
-      <div className="cluster-drawer__message-head">
-        <h2>{title}</h2>
-      </div>
-      {children}
-    </div>
   );
 }
 

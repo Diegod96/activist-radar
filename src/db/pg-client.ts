@@ -6,16 +6,13 @@
  * and `pg` uses unnamed statements so connections work cleanly over Supavisor :6543.
  */
 import { existsSync, rmSync } from 'node:fs';
-import { cp, mkdir, mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rename, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { Pool, type PoolClient } from 'pg';
 import type { PGlite } from '@electric-sql/pglite';
 
-export const MIGRATION_SQL_URL = new URL(
-  '../../supabase/migrations/20261220000000_activist_radar_schema.sql',
-  import.meta.url,
-);
+const MIGRATIONS_DIR_URL = new URL('../../supabase/migrations/', import.meta.url);
 
 export const PGLITE_DIR_NAME = 'pglite';
 
@@ -46,12 +43,16 @@ let cachedMigrationSql: string | null = null;
 
 async function loadMigrationSql(): Promise<string> {
   if (cachedMigrationSql === null) {
-    cachedMigrationSql = await readFile(MIGRATION_SQL_URL, 'utf8');
+    const entries = (await readdir(MIGRATIONS_DIR_URL))
+      .filter((name) => name.endsWith('.sql'))
+      .sort();
+    const parts = await Promise.all(entries.map((name) => readFile(new URL(name, MIGRATIONS_DIR_URL), 'utf8')));
+    cachedMigrationSql = parts.join('\n\n');
   }
   return cachedMigrationSql;
 }
 
-export function sslConfigForDatabaseUrl(databaseUrl: string): false | { rejectUnauthorized: boolean } {
+function sslConfigForDatabaseUrl(databaseUrl: string): false | { rejectUnauthorized: boolean } {
   try {
     const parsed = new URL(databaseUrl);
     const sslMode = parsed.searchParams.get('sslmode')?.toLowerCase();
@@ -88,6 +89,72 @@ export function pgConnectionConfig(databaseUrl: string): {
     // Fall through with original string.
   }
   return { connectionString: databaseUrl, ssl };
+}
+
+export class RefreshDatabaseConfigError extends Error {
+  override readonly name = 'RefreshDatabaseConfigError';
+}
+
+function isSupabaseHost(host: string): boolean {
+  return /\.supabase\.(?:co|com)\.?$/i.test(host);
+}
+
+/**
+ * True when `pg` would connect to `*.supabase.co` or `*.supabase.com`, whose plan limits do not apply
+ * to other databases. Resolves the host as `pg` does: `host` parameter, decoded URL host, then PGHOST.
+ */
+export function isHostedSupabaseUrl(databaseUrl: string | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
+  const trimmed = databaseUrl?.trim();
+  if (!trimmed) return false;
+  let host: string | undefined;
+  try {
+    const url = new URL(trimmed);
+    host = url.searchParams.getAll('host').at(-1) || decodeURIComponent(url.hostname);
+  } catch {
+    // `pg` accepts hostless userinfo forms such as `postgres://user:pass@/?host=...` that `URL` rejects.
+    const queryStart = trimmed.indexOf('?');
+    if (queryStart >= 0) {
+      const queryHost = new URLSearchParams(trimmed.slice(queryStart + 1)).getAll('host').at(-1);
+      if (queryHost) host = queryHost;
+    }
+  }
+  return isSupabaseHost(host || env.PGHOST?.trim() || '');
+}
+
+/**
+ * The connection refresh must use: `DIRECT_URL`, else a self-hosted `DATABASE_URL`, else undefined
+ * (local PGlite). Session advisory locks do not hold over a transaction pooler, so only session
+ * connections on :5432 are accepted. Errors never include the URL.
+ */
+export function resolveRefreshDatabaseUrl(env: NodeJS.ProcessEnv): string | undefined {
+  const name = env.DIRECT_URL?.trim() ? 'DIRECT_URL' : 'DATABASE_URL';
+  const databaseUrl = env[name]?.trim();
+  if (!databaseUrl) return undefined;
+  const reject = (problem: string): never => {
+    throw new RefreshDatabaseConfigError(
+      `${name} ${problem}. Refresh requires DIRECT_URL on the Supavisor session pooler (:5432) `
+      + 'because session advisory locks fail on the transaction pooler (:6543).',
+    );
+  };
+  let url: URL;
+  try {
+    url = new URL(databaseUrl);
+  } catch {
+    return reject('is not a valid Postgres URL');
+  }
+  if (url.protocol !== 'postgres:' && url.protocol !== 'postgresql:') return reject('is not a valid Postgres URL');
+  // `pg` would take a missing host from PGHOST and decode an encoded one, hiding the real target.
+  if (!url.hostname || url.hostname.includes('%')) return reject('must name its host explicitly, without percent-encoding');
+  // `pg` lets these query parameters override the address checked below.
+  if ([...url.searchParams.keys()].some((key) => ['host', 'port', 'pgbouncer'].includes(key.toLowerCase()))) {
+    return reject('must not set host, port or pgbouncer as query parameters');
+  }
+  if (name === 'DATABASE_URL' && isSupabaseHost(url.hostname)) return reject('targets hosted Supabase but DIRECT_URL is not set');
+  // `pg` takes a missing port from PGPORT.
+  const port = url.port || env.PGPORT?.trim() || '5432';
+  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname.toLowerCase());
+  if (port === '6543' || (port !== '5432' && !loopback)) return reject('must use port 5432');
+  return databaseUrl;
 }
 
 export async function getDatabaseSizeBytes(conn: SqlExecutor): Promise<number> {
@@ -136,7 +203,7 @@ interface PgliteRegistryEntry {
 }
 
 const pgliteRegistry = new Map<string, PgliteRegistryEntry>();
-const SCHEMA_MARKER = '.activist-radar-schema-v1';
+const SCHEMA_MARKER = '.activist-radar-schema-v3';
 let templateDirPromise: Promise<string> | null = null;
 
 /** Initializes one blank PGlite cluster + schema per process so fresh local dirs skip initdb. */
@@ -171,6 +238,33 @@ function getPgliteTemplateDir(): Promise<string> {
   return templateDirPromise;
 }
 
+/**
+ * Copies the template in parallel, which is several times faster than `fs.cp` for its ~1,000 files.
+ * The root PG_VERSION marks a directory as initialized, so it lands last and atomically: an
+ * interrupted copy is redone on the next open.
+ */
+export async function copyPgliteTemplate(templateDir: string, targetDir: string): Promise<void> {
+  const entries = (await readdir(templateDir, { recursive: true, withFileTypes: true })).map((entry) => ({
+    path: relative(templateDir, join(entry.parentPath, entry.name)),
+    isDirectory: entry.isDirectory(),
+  }));
+  for (const { path, isDirectory } of entries) {
+    if (isDirectory) await mkdir(join(targetDir, path), { recursive: true });
+  }
+  // Each copyFile opens and closes its files within one libuv thread, so the thread pool bounds open files.
+  // Wait for every copy even after a failure, so none is still writing when the caller retries.
+  const results = await Promise.allSettled(
+    entries
+      .filter(({ path, isDirectory }) => !isDirectory && path !== 'PG_VERSION')
+      .map(({ path }) => copyFile(join(templateDir, path), join(targetDir, path))),
+  );
+  const failure = results.find((result) => result.status === 'rejected');
+  if (failure) throw failure.reason;
+  const pendingVersion = join(targetDir, 'PG_VERSION.tmp');
+  await copyFile(join(templateDir, 'PG_VERSION'), pendingVersion);
+  await rename(pendingVersion, join(targetDir, 'PG_VERSION'));
+}
+
 function runExclusive<T>(entry: PgliteRegistryEntry, task: (conn: SqlExecutor) => Promise<T>): Promise<T> {
   const next = entry.queue.then(async () => task(await entry.exec));
   entry.queue = next.then(
@@ -192,7 +286,7 @@ async function openPgliteRegistryEntry(releasesDir: string): Promise<{ key: stri
     const dbPromise = (async () => {
       if (needsInit) {
         const templateDir = await getPgliteTemplateDir();
-        await cp(templateDir, key, { recursive: true });
+        await copyPgliteTemplate(templateDir, key);
       }
       const { PGlite: PGliteCtor } = await import('@electric-sql/pglite');
       return PGliteCtor.create(key);

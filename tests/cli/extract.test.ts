@@ -1,9 +1,12 @@
+import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 import { CorruptCacheError, extractionSidecarPath, readExtractionSidecar, reconstructCampaignForExtraction } from '../../src/ai/cache.ts';
-import { InvalidAiProfileError, parsePinnedAiProfile } from '../../src/ai/config.ts';
+import { InvalidAiProfileError, parsePinnedAiProfile } from '../../src/shared/ai-profile.ts';
 import type { ExtractionModelInvoker } from '../../src/ai/providers.ts';
 import { buildExtractionMessages, estimatePromptInputTokens } from '../../src/ai/schemas.ts';
 import { extractCampaigns, loadRawCampaignInputs } from '../../src/cli/extract.ts';
@@ -30,7 +33,7 @@ async function writeBundle(dataDir: string, relPath: string, campaigns: unknown)
   await writeFile(path, JSON.stringify(campaigns), 'utf8');
 }
 
-/** A distinct one-filing campaign; `text` controls the prompt size. */
+/** A distinct one-filing campaign; `item4Blocks` controls the prompt size. */
 function syntheticCampaign(i: number, item4Blocks?: string[]): ReconstructCampaignInput {
   const base = campaignInput(
     item4Blocks ?? [`The Reporting Persons intend to propose a review of strategic alternatives for issuer number ${i}.`],
@@ -268,6 +271,60 @@ describe('extractCampaigns (pnpm extract)', () => {
     await expect(
       extractCampaigns({ dataDir, aiProfile: 'anthropic:claude-sonnet-latest', modelInvoker: invoker, env: {} }),
     ).rejects.toBeInstanceOf(InvalidAiProfileError);
+  });
+
+  describe('when planning a later campaign fails with one running and one queued', () => {
+    async function planningFailure() {
+      const dataDir = await tempDataDir();
+      const campaigns = [1, 2, 3].map((i) => syntheticCampaign(i));
+      await writeBundle(dataDir, '13d/three.json', campaigns);
+      const cacheDir = join(dataDir, 'cache', 'extractions');
+      const [running, queued, corrupt] = campaigns.map((campaign) =>
+        extractionSidecarPath(cacheDir, reconstructCampaignForExtraction(campaign, parsePinnedAiProfile(PROFILE)).extractionCacheKey),
+      );
+      await mkdir(cacheDir, { recursive: true });
+      await writeFile(corrupt!, '{not json', 'utf8');
+      return { dataDir, running: running!, queued: queued! };
+    }
+
+    it('rejects after the running campaign settles and never starts the queued one', async () => {
+      const { dataDir, running, queued } = await planningFailure();
+      const { invoker, stats } = countingInvoker(500);
+
+      await expect(
+        extractCampaigns({ dataDir, aiProfile: PROFILE, concurrency: 1, modelInvoker: invoker, env: {} }),
+      ).rejects.toBeInstanceOf(CorruptCacheError);
+
+      expect(stats).toEqual({ calls: 1, inFlight: 0, peak: 1 });
+      expect(existsSync(running)).toBe(true);
+      expect(existsSync(queued)).toBe(false);
+    });
+
+    it('prints the planning error and exits 1 from the real CLI', async () => {
+      const { dataDir, running, queued } = await planningFailure();
+      // Offline preload: every provider request waits, then gets an empty but valid extraction.
+      const fakeFetch = `globalThis.fetch = async () => {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        return Response.json({
+          id: 'msg_test', type: 'message', role: 'assistant', model: 'fake', stop_reason: 'end_turn',
+          content: [{ type: 'text', text: '{"catalysts":[]}' }], usage: { input_tokens: 1, output_tokens: 1 },
+        });
+      };`;
+      const failure = await promisify(execFile)(
+        process.execPath,
+        [
+          '--import', 'tsx', '--import', `data:text/javascript,${encodeURIComponent(fakeFetch)}`,
+          fileURLToPath(new URL('../../src/cli/extract.ts', import.meta.url)),
+          '--data-dir', dataDir, '--ai-profile', PROFILE, '--concurrency', '1',
+        ],
+        { env: { PATH: process.env.PATH, ANTHROPIC_API_KEY: 'fake-key' }, timeout: 25_000 },
+      ).catch((error: unknown) => error);
+
+      expect(failure).toMatchObject({ code: 1, stdout: '', stderr: expect.stringContaining('[extract] failed: ') });
+      expect(failure).toMatchObject({ stderr: expect.stringContaining('invalid JSON') });
+      expect(existsSync(running)).toBe(true);
+      expect(existsSync(queued)).toBe(false);
+    });
   });
 
   it('keeps LangSmith tracing disabled unless ACTIVIST_ENABLE_LANGSMITH=1', async () => {

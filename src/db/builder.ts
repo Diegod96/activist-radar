@@ -54,16 +54,20 @@ import { parseForm13fBundle } from '../ingest/13f/bundle-codec.ts';
 import { managerQuarterKey, run13fPipeline, type Computed13fCohort, type Evaluate13fBundleOptions } from '../ingest/13f/index.ts';
 import { parseCompanyTickersJson, type CompanyTickerEntry } from '../ingest/13f/bulk-tsv-parser.ts';
 import { form4PriceTrades } from '../ingest/13f/form4-price-anchors.ts';
-import { acquireBuildLock, acquireInputCommitLock, BuildLockHeldError } from './lock.ts';
-import { openDatabase, PGLITE_DIR_NAME, type SqlExecutor } from './pg-client.ts';
+import { acquireBuildLock, acquireInputCommitLock, BuildLockHeldError, type BuildLockHandle } from './lock.ts';
+import { getDatabaseSizeBytes, isHostedSupabaseUrl, openDatabase, PGLITE_DIR_NAME, type SqlExecutor } from './pg-client.ts';
 import { assertNoSampleInputs, assertNotSampleForm4Filing, filingDateRange, SAMPLE_INPUTS_DIR } from './snapshot-provenance.ts';
 
 export const SCHEMA_VERSION = 'phase4.0';
-export const RELEASES_DIR_NAME = 'releases';
+const RELEASES_DIR_NAME = 'releases';
 export const CURRENT_POINTER_FILE = 'current.json';
 export const MANIFEST_FILE = 'manifest.json';
 /** Releases retained after a publish: current + 1 prior. */
-export const RETAINED_RELEASE_COUNT = 2;
+const RETAINED_RELEASE_COUNT = 2;
+const MB = 1024 * 1024;
+/** Leaves room under Supabase Free's 500 MB cap for the third release held until pruning. */
+const DEFAULT_MAX_DATABASE_SIZE_BYTES = 420 * MB;
+const DATABASE_SIZE_WARN_BYTES = 350 * MB;
 
 const RELEASE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
@@ -79,20 +83,19 @@ const INPUT_ROOTS: ReadonlyArray<{ dir: string; kind: ManifestInputKind }> = [
  * Phase 0 extraction sidecar (`cache/extractions/*.json`). Written by `pnpm extract` for one
  * AI profile; the build applies its fields to the matching overview item as plain data.
  */
-export const ExtractionSidecarSchema = z.object({
+const ExtractionSidecarSchema = z.object({
   itemId: z.string().min(1),
   aiProfile: z.string().min(1),
   status: EvidenceStatusSchema.optional(),
   headline: z.string().optional(),
   withheldReason: z.string().nullable().optional(),
 });
-export type ExtractionSidecar = z.infer<typeof ExtractionSidecarSchema>;
 
 const IsoDateSchema = z.iso.date();
 const IsoDateTimeSchema = z.iso.datetime({ offset: true });
 
 /** One filing of a raw 13D campaign bundle; mirrors `ReconstructFilingInput`. */
-export const RawCampaignFilingSchema = z.object({
+const RawCampaignFilingSchema = z.object({
   accession: z.string().min(1),
   formType: Schedule13dFormTypeSchema,
   amendmentNo: z.number().int().nonnegative(),
@@ -134,7 +137,15 @@ export interface BuildReleaseOptions {
   /** Optional allowlist of data-root-relative paths and their expected SHA-256 for a fresh build. */
   inputHashes?: ReadonlyMap<string, string>;
   onLockAcquired?: () => Promise<void> | void;
-  onBeforeCommit?: () => Promise<void> | void;
+  /** Runs inside the publish transaction; writes through `conn` commit atomically with the pointer. */
+  onBeforeCommit?: (conn: SqlExecutor) => Promise<void> | void;
+  /** Refuse to publish when the database is already larger than this. Default: 420 MB on hosted Supabase, else no limit. */
+  maxDatabaseSizeBytes?: number;
+}
+
+/** The database is too large to hold another release safely. */
+export class DatabaseCapacityError extends Error {
+  override readonly name = 'DatabaseCapacityError';
 }
 
 export interface DbLocationOptions {
@@ -162,7 +173,7 @@ function hasLocalPglite(releasesDir: string): boolean {
   return existsSync(join(releasesDir, PGLITE_DIR_NAME));
 }
 
-function canOpenDb(releasesDir: string, options?: DbLocationOptions): boolean {
+export function canOpenDb(releasesDir: string, options?: DbLocationOptions): boolean {
   return Boolean(options?.databaseUrl?.trim()) || hasLocalPglite(releasesDir);
 }
 
@@ -200,6 +211,34 @@ export async function readCurrentPointer(
   }
 }
 
+/** Reads a release manifest from Postgres/PGlite, else its local copy; null when neither exists. */
+export async function readReleaseManifest(
+  releasesDir: string,
+  releaseId: string,
+  options?: DbLocationOptions,
+): Promise<ReleaseManifest | null> {
+  if (!isValidReleaseId(releaseId)) throw new Error(`Invalid releaseId ${JSON.stringify(releaseId)}`);
+  if (canOpenDb(releasesDir, options)) {
+    const db = await openDatabase({ databaseUrl: options?.databaseUrl, releasesDir });
+    try {
+      const rows = await db.withConnection((conn) => conn.query<{ manifest_json: unknown }>(
+        'SELECT manifest_json FROM activist_radar.releases WHERE release_id = $1',
+        [releaseId],
+      ));
+      const raw = rows[0]?.manifest_json;
+      if (raw !== undefined) return ReleaseManifestSchema.parse(typeof raw === 'string' ? JSON.parse(raw) : raw);
+    } finally {
+      await db.close();
+    }
+  }
+  try {
+    return ReleaseManifestSchema.parse(JSON.parse(await readFile(join(releasesDir, releaseId, MANIFEST_FILE), 'utf8')));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
 export function isValidReleaseId(releaseId: string): boolean {
   return RELEASE_ID_PATTERN.test(releaseId);
 }
@@ -227,7 +266,7 @@ export async function buildRelease(options: BuildReleaseOptions): Promise<Releas
       selection = await scanInputs(inputDir, options.activeAiProfile ?? null, options.inputHashes);
     }
     assertNoSampleInputs(selection.inputs, selection.contents, sourceMode);
-    return await publishRelease(releasesDir, options, selection, sourceMode);
+    return await publishRelease(releasesDir, lock, options, selection, sourceMode);
   } finally {
     await lock.release();
   }
@@ -317,6 +356,7 @@ export async function bootstrapSampleRelease(
       const releaseId = `sample-${randomBytes(12).toString('hex')}`;
       await publishRelease(
         releasesDir,
+        lock,
         { releaseId, databaseUrl: options?.databaseUrl },
         selection,
         'sample_fixtures',
@@ -366,9 +406,27 @@ function computeOverviewStats(items: ReadonlyArray<OverviewItem>): ReleaseManife
   };
 }
 
+async function assertDatabaseCapacity(conn: SqlExecutor, maxBytes: number): Promise<void> {
+  const bytes = await getDatabaseSizeBytes(conn);
+  if (bytes > maxBytes) {
+    throw new DatabaseCapacityError(
+      `Database size (${Math.round(bytes / MB)} MB) exceeds the ${Math.round(maxBytes / MB)} MB pre-publish limit. `
+      + 'Nothing was published. Free space or raise the limit, then retry.',
+    );
+  }
+  if (bytes > DATABASE_SIZE_WARN_BYTES) {
+    console.warn(`[build] database size (${Math.round(bytes / MB)} MB) exceeds the 350 MB warning threshold`);
+  }
+}
+
+/**
+ * A lost build lock rolls the transaction back and keeps the current release. Once the transaction has
+ * committed the release is published, so losing the lock after that does not fail the build.
+ */
 async function publishRelease(
   releasesDir: string,
-  options: Pick<BuildReleaseOptions, 'builtAt' | 'releaseId' | 'onBeforeCommit' | 'databaseUrl'>,
+  lock: BuildLockHandle,
+  options: Pick<BuildReleaseOptions, 'builtAt' | 'releaseId' | 'onBeforeCommit' | 'databaseUrl' | 'maxDatabaseSizeBytes'>,
   selection: InputSelection,
   sourceMode: SnapshotSourceMode,
   commitPointer: (publish: () => Promise<void>) => Promise<void> = (publish) => publish(),
@@ -395,10 +453,13 @@ async function publishRelease(
     stats,
   });
 
+  const maxDatabaseSizeBytes = options.maxDatabaseSizeBytes
+    ?? (isHostedSupabaseUrl(options.databaseUrl) ? DEFAULT_MAX_DATABASE_SIZE_BYTES : undefined);
   const db = await openDatabase({ databaseUrl: options.databaseUrl, releasesDir });
   let previousReleaseId: string | null = null;
   try {
     await db.withWriteTransaction(async (conn) => {
+      if (maxDatabaseSizeBytes !== undefined) await assertDatabaseCapacity(conn, maxDatabaseSizeBytes);
       const existing = await conn.query<{ release_id: string }>(
         'SELECT release_id FROM activist_radar.release_reservations WHERE release_id = $1',
         [releaseId],
@@ -430,7 +491,8 @@ async function publishRelease(
         form13f,
       });
 
-      await options.onBeforeCommit?.();
+      await options.onBeforeCommit?.(conn);
+      await lock.fence(conn);
 
       const pointerRows = await conn.query<{ current_release_id: string }>(
         'SELECT current_release_id FROM activist_radar.release_pointer WHERE id = TRUE FOR UPDATE',
@@ -468,10 +530,15 @@ async function publishRelease(
     await db.close();
   }
 
-  // Persist a local manifest copy for `--from-manifest` replay.
+  // Local manifest copy for `--from-manifest` replay. The release is already committed with its
+  // manifest in the database, so a disk failure here must not report the publication as failed.
   const releaseDir = join(releasesDir, releaseId);
-  await mkdir(releaseDir, { recursive: true });
-  await writeFileAtomic(join(releaseDir, MANIFEST_FILE), `${JSON.stringify(manifest, null, 2)}\n`);
+  try {
+    await mkdir(releaseDir, { recursive: true });
+    await writeFileAtomic(join(releaseDir, MANIFEST_FILE), `${JSON.stringify(manifest, null, 2)}\n`);
+  } catch (error) {
+    console.warn(`[build] writing the local manifest copy failed: ${(error as Error).message}`);
+  }
 
   await pruneReleases(releasesDir, [releaseId, previousReleaseId ?? undefined]).catch((error: unknown) => {
     console.warn(`[build] pruning old release directories failed: ${(error as Error).message}`);
@@ -541,11 +608,11 @@ function isParsedInput(input: Pick<ManifestInput, 'path' | 'kind'>): boolean {
   );
 }
 
-function comparePaths(a: string, b: string): number {
+export function comparePaths(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-async function listFiles(root: string, relPrefix: string): Promise<string[]> {
+export async function listFiles(root: string, relPrefix: string): Promise<string[]> {
   let entries;
   try {
     entries = await readdir(root, { withFileTypes: true });
@@ -617,13 +684,7 @@ async function scanInputs(dataDir: string, activeAiProfile: string | null, input
     const absPath = join(dataDir, ...candidate.path.split('/'));
     if (candidate.kind === 'extraction') {
       if (activeAiProfile !== null) extractionCandidates.push(candidate);
-    } else if (
-      isOverviewItemsInput(candidate) ||
-      isCampaign13dInput(candidate) ||
-      isForm4Input(candidate) ||
-      isForm13fInput(candidate) ||
-      isCompanyTickersInput(candidate)
-    ) {
+    } else if (isParsedInput(candidate)) {
       const data = await readFile(absPath);
       contents.set(candidate.path, data);
       addInput(candidate, sha256Buffer(data), data.length);
@@ -770,7 +831,7 @@ function compareCampaigns(a: CampaignDetail, b: CampaignDetail): number {
   return comparePaths(a.campaign.campaignKey, b.campaign.campaignKey);
 }
 
-function compareFilingHealth(
+export function compareFilingHealth(
   existing: ReconstructCampaignInput['filings'][number],
   candidate: ReconstructCampaignInput['filings'][number],
 ): number {
@@ -1010,7 +1071,7 @@ function resolveCampaignExtraction(
 }
 
 /** The overview row a built 13D campaign contributes to `/`. */
-export function campaignOverviewItem(detail: CampaignDetail): OverviewItem {
+function campaignOverviewItem(detail: CampaignDetail): OverviewItem {
   const c = detail.campaign;
   const form = c.latestAmendmentNo > 0 ? `Schedule 13D/A Amendment No. ${c.latestAmendmentNo}` : 'an initial Schedule 13D';
   const blockedExhibits = detail.filings
@@ -1062,7 +1123,7 @@ const FORM4_WITHHELD_REASON_TEXT: Readonly<Record<Form4WithheldReason, string>> 
 };
 
 /** The overview row a built 14d Form 4 cluster contributes to `/`. */
-export function form4ClusterOverviewItem(detail: Form4ClusterDetail): OverviewItem {
+function form4ClusterOverviewItem(detail: Form4ClusterDetail): OverviewItem {
   const c = detail.cluster;
   const verified = c.status === 'verified';
   const officers = `${c.distinctOfficerCount} officer${c.distinctOfficerCount === 1 ? '' : 's'}`;
@@ -1096,7 +1157,7 @@ function pct1(x: number): string {
  * The 13F rows a release contributes to `/`: one per verified overlap edge and one per withheld
  * manager in the latest quarter. An edge row is filed under its largest shared holding's issuer.
  */
-export function form13fOverviewItems(cohort: Computed13fCohort): OverviewItem[] {
+function form13fOverviewItems(cohort: Computed13fCohort): OverviewItem[] {
   const quarters = [...new Set(cohort.managers.map((m) => m.quarterLabel))].sort(comparePaths);
   const latest = quarters[quarters.length - 1];
   if (latest === undefined) return [];

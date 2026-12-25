@@ -41,13 +41,13 @@ export const PRE_XML_LEGACY_BADGE = 'Pre-XML Legacy Base — Incremental Only';
 export const CAMPAIGN_EXTRACTION_CACHE_KEY_VERSION = '1';
 
 /** Classification regexes only look at this many normalized characters of Item 4. */
-export const CLASSIFICATION_WINDOW_CHARS = 400;
+const CLASSIFICATION_WINDOW_CHARS = 400;
 
 /** A quoted clause must be at least this long (normalized) to identify a target paragraph. */
-export const MIN_QUOTED_CLAUSE_CHARS = 60;
+const MIN_QUOTED_CLAUSE_CHARS = 60;
 
 /** Exhibit block qualities whose text may enter History and current evidence. */
-export const IN_SCOPE_EXHIBIT_QUALITIES: ReadonlySet<ExhibitParseQuality> = new Set<ExhibitParseQuality>([
+const IN_SCOPE_EXHIBIT_QUALITIES: ReadonlySet<ExhibitParseQuality> = new Set<ExhibitParseQuality>([
   'local_clean',
   'cloud_clean',
   'local_complex_layout_fallback',
@@ -99,9 +99,9 @@ export function normalizeText(text: string): string {
     .trim();
 }
 
-export type TargetResolutionMethod = 'ordinal' | 'quoted_clause';
+type TargetResolutionMethod = 'ordinal' | 'quoted_clause';
 
-export interface AmendmentClassificationResult {
+interface AmendmentClassificationResult {
   branch: Exclude<AmendmentClassificationBranch, 'initial'>;
   reason: string;
   /** The single paragraph a partial restatement retires, or null when none resolved uniquely. */
@@ -284,7 +284,7 @@ export interface ReconstructCampaignInput {
   filings: ReadonlyArray<ReconstructFilingInput>;
 }
 
-export type ReconstructedCampaign = CampaignDetail;
+type ReconstructedCampaign = CampaignDetail;
 
 export interface ReconstructedCampaignWithCacheKey {
   detail: ReconstructedCampaign;
@@ -516,7 +516,7 @@ export function deriveParserConfigDigest(detail: CampaignDetail): string {
  * campaign's evidence, scope, parser/verifier/reconstruction/schema/prompt versions or the
  * pinned model configuration change.
  */
-export function campaignExtractionCacheKey(
+function campaignExtractionCacheKey(
   detail: CampaignDetail,
   activeAiProfile: string | null,
   options?: ExtractionCacheKeyOptions,
@@ -548,7 +548,7 @@ export function campaignExtractionCacheKey(
 }
 
 /** SHA-256 of the canonical (id, sha256) list of every in-scope exhibit paragraph in History. */
-export function resolvedExhibitsDigest(history: ReadonlyArray<CampaignParagraph>): string {
+function resolvedExhibitsDigest(history: ReadonlyArray<CampaignParagraph>): string {
   const entries = history.filter((p) => p.sourceKind !== 'item4').map((p) => ({ id: p.id, sha256: p.textSha256 }));
   return sha256Buffer(new TextEncoder().encode(canonicalJson(entries)));
 }

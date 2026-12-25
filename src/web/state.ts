@@ -1,14 +1,11 @@
 import { createContext, useContext } from 'react';
-import {
-  CampaignExtractionStatusSchema,
-  CampaignUncertaintyStateSchema,
-  ClusterWindowSchema,
-  PillarSchema,
-  type CampaignExtractionStatus,
-  type CampaignUncertaintyState,
-  type ClusterWindow,
-  type FilingCoverage,
-  type Pillar,
+// Types only: a value import would put zod and every schema in the initial bundle.
+import type {
+  CampaignExtractionStatus,
+  CampaignUncertaintyState,
+  ClusterWindow,
+  FilingCoverage,
+  Pillar,
 } from '../shared/contracts.ts';
 
 // ---------------------------------------------------------------------------
@@ -51,6 +48,21 @@ export interface WorkspaceSearch {
   /** Internal path to return to after a cross-pillar pivot, e.g. `/overlap?quarter=2026Q3`. */
   returnTo?: string;
 }
+
+/** Checks a value against every member of `T`; the type check fails if a member is missing. */
+const oneOf = <T extends string>(members: Record<T, true>) => (value: unknown): T | undefined =>
+  typeof value === 'string' && Object.hasOwn(members, value) ? (value as T) : undefined;
+
+const asPillar = oneOf<Pillar>({ '13d': true, form4: true, '13f': true });
+const asUncertainty = oneOf<CampaignUncertaintyState>({ certain: true, uncertain_amendment_target: true });
+const asClusterWindow = oneOf<ClusterWindow>({ '7d': true, '14d': true, '30d': true });
+const asThesis = oneOf<CampaignExtractionStatus>({
+  pending_extraction: true,
+  citations_valid: true,
+  withheld_extraction_failed: true,
+  withheld_input_too_large: true,
+  skipped_empty_scope: true,
+});
 
 function asText(value: unknown): string | undefined {
   if (typeof value === 'number') return String(value);
@@ -96,24 +108,20 @@ export function asInternalPath(value: unknown): string | undefined {
 }
 
 export function validateWorkspaceSearch(raw: Record<string, unknown>): WorkspaceSearch {
-  const pillar = PillarSchema.safeParse(raw.pillar);
   const status = raw.status === 'verified' || raw.status === 'withheld' ? raw.status : undefined;
-  const uncertainty = CampaignUncertaintyStateSchema.safeParse(raw.uncertainty);
-  const thesis = CampaignExtractionStatusSchema.safeParse(raw.thesis);
-  const clusterWindow = ClusterWindowSchema.safeParse(raw.window);
   const title = asText(raw.title)?.trim();
   return {
     q: asText(raw.q),
-    pillar: pillar.success ? pillar.data : undefined,
+    pillar: asPillar(raw.pillar),
     status,
     releaseId: asText(raw.releaseId),
     selected: asText(raw.selected),
-    uncertainty: uncertainty.success ? uncertainty.data : undefined,
+    uncertainty: asUncertainty(raw.uncertainty),
     exhibitWarning: asExhibitWarning(raw.exhibitWarning),
-    thesis: thesis.success ? thesis.data : undefined,
+    thesis: asThesis(raw.thesis),
     campaign: asText(raw.campaign),
-    window: clusterWindow.success ? clusterWindow.data : undefined,
-    title: title || undefined,
+    window: asClusterWindow(raw.window),
+    title,
     cluster: asText(raw.cluster),
     quarter: typeof raw.quarter === 'string' && QUARTER_PATTERN.test(raw.quarter) ? raw.quarter : undefined,
     commonStockOnly: asBoolean(raw.commonStockOnly),
@@ -128,7 +136,7 @@ export function validateWorkspaceSearch(raw: Record<string, unknown>): Workspace
 // Pinned snapshot: the release captured on first load, shared across tabs
 // ---------------------------------------------------------------------------
 
-export interface PinnedRelease {
+interface PinnedRelease {
   filingCoverage: FilingCoverage | null;
   capturedReleaseId: string | null;
   setCapturedReleaseId: (releaseId: string | null) => void;

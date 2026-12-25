@@ -1,5 +1,5 @@
 /**
- * Static demo snapshot (`demo-snapshot.json`): every API response a GitHub Pages build needs,
+ * Static demo snapshot (`demo-snapshot.json`): every API response a static demo build needs,
  * precomputed from one real Postgres/PGlite release by `src/cli/export-demo.ts`. Browser-safe: no Node imports.
  */
 import { z } from 'zod';
@@ -19,7 +19,7 @@ import {
   TickerPivotDataSchema,
 } from './contracts.ts';
 
-export const DemoTourTargetsSchema = z.object({
+const DemoTourTargetsSchema = z.object({
   overlap: z.object({ quarter: z.string(), edgeId: z.string(), label: z.string() }),
   campaign: z.object({ campaignKey: z.string(), label: z.string() }),
   cluster: z.object({ window: ClusterWindowSchema, clusterId: z.string(), label: z.string() }),

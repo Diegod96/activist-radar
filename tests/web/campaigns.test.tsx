@@ -13,11 +13,11 @@ import type {
   CampaignSummary,
   FilingExhibit,
   ReleaseConflictResponse,
-  ReleaseManifest,
   ReportingPerson,
 } from '../../src/shared/contracts.ts';
 import { PENDING_CAMPAIGN_EXTRACTION } from '../../src/shared/contracts.ts';
 import { App, createAppQueryClient, createAppRouter } from '../../src/web/app.tsx';
+import { health } from './helpers.ts';
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -294,10 +294,6 @@ function filtered(url: URL): CampaignSummary[] {
   );
 }
 
-function manifest(releaseId: string): ReleaseManifest {
-  return { releaseId, builtAt: BUILT_AT, schemaVersion: '1', activeAiProfile: null, inputs: [], stats: { watchlistCount: 0, withheldCount: 0, filingCount: 6 } };
-}
-
 const NO_RELEASE = { error: 'no_release_published', message: 'No release has been published yet.' } as const;
 
 // ---------------------------------------------------------------------------
@@ -327,7 +323,7 @@ function stubApi(handlers: { campaigns: Handler; detail?: Handler; current: Hand
       calls.push(url);
       if (url.pathname === '/api/campaigns') return handlers.campaigns(url);
       if (url.pathname.startsWith('/api/campaigns/')) return (handlers.detail ?? detailFor)(url);
-      if (url.pathname === '/api/releases/current') return handlers.current(url);
+      if (url.pathname === '/api/health') return handlers.current(url);
       return json({ error: 'not_found' }, 404);
     }),
   );
@@ -337,10 +333,10 @@ function stubApi(handlers: { campaigns: Handler; detail?: Handler; current: Hand
   };
 }
 
-const current = (releaseId: string) => () => json({ releaseId, builtAt: BUILT_AT, manifest: manifest(releaseId) });
+const current = (releaseId: string) => () => json(health(releaseId));
 
-function renderCampaigns(path = '/campaigns') {
-  const router = createAppRouter({ history: createMemoryHistory({ initialEntries: [path] }) });
+function renderCampaigns() {
+  const router = createAppRouter({ history: createMemoryHistory({ initialEntries: ['/campaigns'] }) });
   const appDefaults = createAppQueryClient().getDefaultOptions().queries;
   const queryClient = new QueryClient({ defaultOptions: { queries: { ...appDefaults, retry: false } } });
   render(<App router={router} queryClient={queryClient} />);
@@ -373,7 +369,7 @@ afterEach(() => {
 
 describe('/campaigns edge states', () => {
   it('shows onboarding when no release has been published (503)', async () => {
-    stubApi({ campaigns: () => json(NO_RELEASE, 503), current: () => json(NO_RELEASE, 503) });
+    stubApi({ campaigns: () => json(NO_RELEASE, 503), current: () => json(health(null)) });
     renderCampaigns();
 
     const card = await screen.findByTestId('empty-no-release');
@@ -737,7 +733,7 @@ describe('/campaigns snapshot pinning', () => {
 });
 
 // ---------------------------------------------------------------------------
-// Phase 2: extracted thesis display
+// Extracted thesis display
 // ---------------------------------------------------------------------------
 
 const ITEM4_CITE = `${G2}:item4:0`;
@@ -852,6 +848,7 @@ describe('/campaigns extracted thesis', () => {
     expect(within(thesis).getByTestId('badge-thesis').textContent).toBe('Verified thesis');
     expect(thesis.textContent).toContain('2 catalysts');
     expect(thesis.textContent).toContain('Extracted ');
+    expect(thesis.textContent).toContain('2 catalysts · Extracted ');
     expect(within(thesis).getByTestId('thesis-incremental-note').textContent).toBe(
       'Extracted strictly from verified incremental amendment text; unverified prior baseline paragraphs were excluded.',
     );

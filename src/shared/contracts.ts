@@ -11,10 +11,10 @@ const IsoDateTimeSchema = z.iso.datetime({ offset: true });
 // Release manifest & current-release pointer (data/releases/)
 // ---------------------------------------------------------------------------
 
-export const ManifestInputKindSchema = z.enum(['raw', 'parsed_exhibit', 'extraction', 'config']);
+const ManifestInputKindSchema = z.enum(['raw', 'parsed_exhibit', 'extraction', 'config']);
 export type ManifestInputKind = z.infer<typeof ManifestInputKindSchema>;
 
-export const ManifestInputSchema = z.object({
+const ManifestInputSchema = z.object({
   /** Path relative to the data directory, POSIX separators. */
   path: z.string().min(1),
   kind: ManifestInputKindSchema,
@@ -30,7 +30,7 @@ const FilingDateRangeSchema = z.object({ earliest: z.iso.date(), latest: z.iso.d
   ({ earliest, latest }) => earliest <= latest,
   { message: 'Latest filing date must be on or after the earliest filing date' },
 );
-export const FilingCoverageSchema = z.object({
+const FilingCoverageSchema = z.object({
   schedule13d: FilingDateRangeSchema.nullable(),
   form4: FilingDateRangeSchema.nullable(),
   form13f: FilingDateRangeSchema.nullable(),
@@ -82,7 +82,7 @@ export type CurrentReleasePointer = z.infer<typeof CurrentReleasePointerSchema>;
 export const EvidenceStatusSchema = z.enum(['verified', 'withheld', 'pending_extraction']);
 export type EvidenceStatus = z.infer<typeof EvidenceStatusSchema>;
 
-export const PillarSchema = z.enum(['13d', 'form4', '13f']);
+const PillarSchema = z.enum(['13d', 'form4', '13f']);
 export type Pillar = z.infer<typeof PillarSchema>;
 
 export const OverviewItemSchema = z.object({
@@ -137,7 +137,7 @@ export const ReleaseConflictResponseSchema = z.object({
 export type ReleaseConflictResponse = z.infer<typeof ReleaseConflictResponseSchema>;
 
 /** HTTP 503 body: no `pnpm build` has published a release yet. */
-export const NoReleaseResponseSchema = z.object({
+const NoReleaseResponseSchema = z.object({
   error: z.literal('no_release_published'),
   message: z.string(),
 });
@@ -148,6 +148,8 @@ export const OverviewQueryOptionsSchema = z.object({
   q: z.string().optional(),
   pillar: PillarSchema.optional(),
   status: EvidenceStatusSchema.optional(),
+  /** Returns only the newest N matches. The summary always covers the whole release. */
+  limit: z.string().regex(/^[1-9]\d{0,8}$/).transform(Number).optional(),
 });
 export type OverviewQueryOptions = z.infer<typeof OverviewQueryOptionsSchema>;
 
@@ -162,7 +164,7 @@ export const CikSchema = z
 const IsoDateSchema = z.iso.date();
 const NonNegativeIntSchema = z.number().int().nonnegative();
 
-export const SeedActivistSchema = z.object({
+const SeedActivistSchema = z.object({
   cik: CikSchema,
   name: z.string().min(1),
   aliases: z.array(z.string().min(1)).optional(),
@@ -171,7 +173,6 @@ export const SeedActivistSchema = z.object({
   /** Manager family label; at most one entry per family so 13F overlap never pairs a firm with itself. */
   affiliateGroup: z.string().min(1).optional(),
 });
-export type SeedActivist = z.infer<typeof SeedActivistSchema>;
 
 function normalizeAffiliateGroup(group: string): string {
   return group.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
@@ -267,10 +268,10 @@ export const ExhibitParseQualitySchema = z.enum([
 ]);
 export type ExhibitParseQuality = z.infer<typeof ExhibitParseQualitySchema>;
 
-export const ExhibitParseStateSchema = z.enum(['clean', 'degraded_cloud_failed', 'rejected_4xx', 'withheld']);
+const ExhibitParseStateSchema = z.enum(['clean', 'degraded_cloud_failed', 'rejected_4xx', 'withheld']);
 export type ExhibitParseState = z.infer<typeof ExhibitParseStateSchema>;
 
-export const ExhibitPageResultSchema = z.object({
+const ExhibitPageResultSchema = z.object({
   pageNum: NonNegativeIntSchema,
   needsOcr: z.boolean(),
   isComplexLayout: z.boolean(),
@@ -324,7 +325,7 @@ export const FilingExhibitSchema = z.object({
 });
 export type FilingExhibit = z.infer<typeof FilingExhibitSchema>;
 
-export const AmendmentClassificationBranchSchema = z.enum([
+const AmendmentClassificationBranchSchema = z.enum([
   'initial',
   'full_restatement',
   'partial_restatement',
@@ -333,13 +334,13 @@ export const AmendmentClassificationBranchSchema = z.enum([
 ]);
 export type AmendmentClassificationBranch = z.infer<typeof AmendmentClassificationBranchSchema>;
 
-export const CampaignUncertaintyStateSchema = z.enum(['certain', 'uncertain_amendment_target']);
+const CampaignUncertaintyStateSchema = z.enum(['certain', 'uncertain_amendment_target']);
 export type CampaignUncertaintyState = z.infer<typeof CampaignUncertaintyStateSchema>;
 
 export const ExtractionScopeSchema = z.enum(['full_current_state', 'incremental_amendment_only']);
 export type ExtractionScope = z.infer<typeof ExtractionScopeSchema>;
 
-export const ParagraphEvidenceStateSchema = z.enum([
+const ParagraphEvidenceStateSchema = z.enum([
   'active',
   'verified_incremental',
   'uncertain_current_state',
@@ -347,7 +348,7 @@ export const ParagraphEvidenceStateSchema = z.enum([
 ]);
 export type ParagraphEvidenceState = z.infer<typeof ParagraphEvidenceStateSchema>;
 
-export const ParagraphSourceKindSchema = z.enum(['item4', 'exhibit_html', 'exhibit_pdf']);
+const ParagraphSourceKindSchema = z.enum(['item4', 'exhibit_html', 'exhibit_pdf']);
 export type ParagraphSourceKind = z.infer<typeof ParagraphSourceKindSchema>;
 
 export const CampaignParagraphSchema = z.object({
@@ -384,7 +385,7 @@ export const AmendmentTransitionSchema = z.object({
 });
 export type AmendmentTransition = z.infer<typeof AmendmentTransitionSchema>;
 
-export const CampaignFilingSchema = z.object({
+const CampaignFilingSchema = z.object({
   accession: z.string().min(1),
   formType: Schedule13dFormTypeSchema,
   amendmentNo: NonNegativeIntSchema,
@@ -427,7 +428,7 @@ export const ActionStanceSchema = z.enum(['demanding', 'proposing', 'exploring',
 export type ActionStance = z.infer<typeof ActionStanceSchema>;
 
 /** One LLM-extracted catalyst. Text and citations only: no numeric or calculated fields. */
-export const ThesisCatalystStrictSchema = z
+const ThesisCatalystStrictSchema = z
   .object({
     catalystType: CatalystTypeSchema,
     actionStance: ActionStanceSchema,
@@ -568,7 +569,7 @@ export const CampaignDetailQueryOptionsSchema = z.object({
 export type CampaignDetailQueryOptions = z.infer<typeof CampaignDetailQueryOptionsSchema>;
 
 /** HTTP 404 body: the campaign key is not present in the selected release. */
-export const CampaignNotFoundResponseSchema = z.object({
+const CampaignNotFoundResponseSchema = z.object({
   error: z.literal('campaign_not_found'),
   campaignKey: z.string().min(1),
   message: z.string(),
@@ -582,22 +583,20 @@ export type CampaignNotFoundResponse = z.infer<typeof CampaignNotFoundResponseSc
 export const ClusterWindowSchema = z.enum(['7d', '14d', '30d']);
 export type ClusterWindow = z.infer<typeof ClusterWindowSchema>;
 
-export const Form4FormTypeSchema = z.enum(['4', '4/A']);
+const Form4FormTypeSchema = z.enum(['4', '4/A']);
 export type Form4FormType = z.infer<typeof Form4FormTypeSchema>;
 
-export const Form4SourceKindSchema = z.enum(['bulk_tsv', 'daily_xml']);
-export type Form4SourceKind = z.infer<typeof Form4SourceKindSchema>;
+const Form4SourceKindSchema = z.enum(['bulk_tsv', 'daily_xml']);
 
-export const Form4TimestampPrecisionSchema = z.enum(['filing_date', 'acceptance_datetime']);
-export type Form4TimestampPrecision = z.infer<typeof Form4TimestampPrecisionSchema>;
+const Form4TimestampPrecisionSchema = z.enum(['filing_date', 'acceptance_datetime']);
 
-export const Form4PlanStatusSchema = z.enum(['no_plan_indicated', 'plan_indicated_or_mixed', 'pre_mandate_unknown']);
+const Form4PlanStatusSchema = z.enum(['no_plan_indicated', 'plan_indicated_or_mixed', 'pre_mandate_unknown']);
 export type Form4PlanStatus = z.infer<typeof Form4PlanStatusSchema>;
 
-export const Form4ReconciliationActionSchema = z.enum(['initial', 'add', 'correct', 'withheld_ambiguous_amendment']);
+const Form4ReconciliationActionSchema = z.enum(['initial', 'add', 'correct', 'withheld_ambiguous_amendment']);
 export type Form4ReconciliationAction = z.infer<typeof Form4ReconciliationActionSchema>;
 
-export const Form4TradeStatusSchema = z.enum([
+const Form4TradeStatusSchema = z.enum([
   'attributed',
   'unattributed_joint_filing',
   'withheld_ambiguous_amendment',
@@ -608,13 +607,13 @@ export const Form4TradeStatusSchema = z.enum([
 ]);
 export type Form4TradeStatus = z.infer<typeof Form4TradeStatusSchema>;
 
-export const Form4WithheldReasonSchema = z.enum(['unattributed_joint_filing', 'withheld_ambiguous_amendment']);
+const Form4WithheldReasonSchema = z.enum(['unattributed_joint_filing', 'withheld_ambiguous_amendment']);
 export type Form4WithheldReason = z.infer<typeof Form4WithheldReasonSchema>;
 
-export const ClusterStatusSchema = z.enum(['verified', 'withheld']);
+const ClusterStatusSchema = z.enum(['verified', 'withheld']);
 export type ClusterStatus = z.infer<typeof ClusterStatusSchema>;
 
-export const Form4ReportingOwnerSchema = z.object({
+const Form4ReportingOwnerSchema = z.object({
   cik: CikSchema,
   name: z.string().min(1),
   relationships: z.array(z.string().min(1)),
@@ -625,13 +624,13 @@ export const Form4ReportingOwnerSchema = z.object({
 });
 export type Form4ReportingOwner = z.infer<typeof Form4ReportingOwnerSchema>;
 
-export const Form4FootnoteSchema = z.object({
+const Form4FootnoteSchema = z.object({
   id: z.string().min(1),
   text: z.string(),
 });
 export type Form4Footnote = z.infer<typeof Form4FootnoteSchema>;
 
-export const Form4TransactionInputSchema = z.object({
+const Form4TransactionInputSchema = z.object({
   lineId: z.string().min(1),
   accession: z.string().min(1),
   securityTitle: z.string().nullable(),
@@ -825,17 +824,17 @@ const QueryBooleanSchema = z.preprocess((v) => (v === 'true' ? true : v === 'fal
 export const Form13fFormTypeSchema = z.enum(['13F-HR', '13F-HR/A', '13F-NT', '13F-NT/A']);
 export type Form13fFormType = z.infer<typeof Form13fFormTypeSchema>;
 
-export const Form13fReportTypeSchema = z.enum(['13F HOLDINGS REPORT', '13F NOTICE', '13F COMBINATION REPORT']);
+const Form13fReportTypeSchema = z.enum(['13F HOLDINGS REPORT', '13F NOTICE', '13F COMBINATION REPORT']);
 export type Form13fReportType = z.infer<typeof Form13fReportTypeSchema>;
 
 /** Null on an initial (non-amendment) filing. */
-export const Form13fAmendmentTypeSchema = z.enum(['RESTATEMENT', 'NEW HOLDINGS']);
+const Form13fAmendmentTypeSchema = z.enum(['RESTATEMENT', 'NEW HOLDINGS']);
 export type Form13fAmendmentType = z.infer<typeof Form13fAmendmentTypeSchema>;
 
-export const Form13fConfidentialOmittedSchema = z.enum(['Y', 'N']);
+const Form13fConfidentialOmittedSchema = z.enum(['Y', 'N']);
 export type Form13fConfidentialOmitted = z.infer<typeof Form13fConfidentialOmittedSchema>;
 
-export const Form13fSecurityTypeSchema = z.enum([
+const Form13fSecurityTypeSchema = z.enum([
   'common_stock',
   'etf',
   'adr',
@@ -854,7 +853,7 @@ export const Form13fCoverageStatusSchema = z.enum([
 ]);
 export type Form13fCoverageStatus = z.infer<typeof Form13fCoverageStatusSchema>;
 
-export const Form13fSequenceStatusSchema = z.enum(['verified', 'withheld_missing_or_ambiguous_amendment_chain']);
+const Form13fSequenceStatusSchema = z.enum(['verified', 'withheld_missing_or_ambiguous_amendment_chain']);
 export type Form13fSequenceStatus = z.infer<typeof Form13fSequenceStatusSchema>;
 
 export const Form13fUnitStatusSchema = z.enum([
@@ -866,7 +865,7 @@ export const Form13fUnitStatusSchema = z.enum([
 ]);
 export type Form13fUnitStatus = z.infer<typeof Form13fUnitStatusSchema>;
 
-export const Form13fDenominatorStatusSchema = z.enum([
+const Form13fDenominatorStatusSchema = z.enum([
   'reconciled',
   'reconciled_empty',
   'reconciled_zero_value_nonempty',
@@ -896,11 +895,10 @@ export const Form13fDeltaStatusSchema = z.enum([
 ]);
 export type Form13fDeltaStatus = z.infer<typeof Form13fDeltaStatusSchema>;
 
-export const Form13fReferencePriceSourceSchema = z.enum(['form4_primary', 'peer_13f_anchored']);
+const Form13fReferencePriceSourceSchema = z.enum(['form4_primary', 'peer_13f_anchored']);
 export type Form13fReferencePriceSource = z.infer<typeof Form13fReferencePriceSourceSchema>;
 
-export const Form13fTimestampPrecisionSchema = z.enum(['acceptance_datetime', 'filing_date']);
-export type Form13fTimestampPrecision = z.infer<typeof Form13fTimestampPrecisionSchema>;
+const Form13fTimestampPrecisionSchema = z.enum(['acceptance_datetime', 'filing_date']);
 
 // --- ETL raw bundle inputs (data/raw/13f/*.json and offline fixtures); the only place `cusip` may appear.
 
@@ -942,7 +940,7 @@ export const Form13fFilingRawInputSchema = z.object({
 });
 export type Form13fFilingRawInput = z.infer<typeof Form13fFilingRawInputSchema>;
 
-export const Form13fSecurityMappingSourceSchema = z.enum([
+const Form13fSecurityMappingSourceSchema = z.enum([
   '13d_xml',
   'company_tickers',
   'infotable_figi',
@@ -966,11 +964,8 @@ export const Form13fSecurityMappingInputSchema = z.object({
   effectiveDate: IsoDateSchema,
 });
 export type Form13fSecurityMappingInput = z.infer<typeof Form13fSecurityMappingInputSchema>;
-/** Alias matching the raw-input naming used by the ingestion pipeline. */
-export const Form13fSecurityMapRawInputSchema = Form13fSecurityMappingInputSchema;
-export type Form13fSecurityMapRawInput = Form13fSecurityMappingInput;
 
-export const Form13fSplitEventInputSchema = z.object({
+const Form13fSplitEventInputSchema = z.object({
   securityId: z.string().min(1),
   fromQuarter: Form13fQuarterLabelSchema,
   toQuarter: Form13fQuarterLabelSchema,
@@ -980,7 +975,7 @@ export const Form13fSplitEventInputSchema = z.object({
 });
 export type Form13fSplitEventInput = z.infer<typeof Form13fSplitEventInputSchema>;
 
-export const Form13fForm4PriceAnchorInputSchema = z.object({
+const Form13fForm4PriceAnchorInputSchema = z.object({
   securityId: z.string().min(1),
   issuerCik: CikSchema.nullable().optional(),
   transDate: IsoDateSchema,

@@ -2,10 +2,10 @@ import { link, lstat, mkdir, open, readFile, readdir, rename, rm } from 'node:fs
 import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { CURRENT_POINTER_FILE, isValidReleaseId, MANIFEST_FILE, readCurrentPointer, releaseReservationFingerprint, releasesDirFor } from '../db/builder.ts';
+import { CURRENT_POINTER_FILE, isValidReleaseId, MANIFEST_FILE, readCurrentPointer, readReleaseManifest, releaseReservationFingerprint, releasesDirFor } from '../db/builder.ts';
 import { acquireBuildLock, commitLiveInput } from '../db/lock.ts';
 import { writeRefreshStatus, type RefreshStatusRecord } from '../db/refresh-operations.ts';
-import { CurrentReleasePointerSchema, ReleaseManifestSchema } from '../shared/contracts.ts';
+import { CurrentReleasePointerSchema } from '../shared/contracts.ts';
 import { canonicalJson, sha256File } from '../shared/hash.ts';
 
 export const REFRESH_STATUS_FILE = 'refresh-status.json';
@@ -158,12 +158,12 @@ async function removablePaths(releasesDir: string, journal: PromotionJournal, da
     const state = await publicationState(releasesDir, journal.releaseId, databaseUrl);
     if (canonicalJson(state) !== canonicalJson(journal.baseline)) return [];
     if (await optional(lstat(join(releasesDir, journal.releaseId, MANIFEST_FILE)))) return [];
+    if (await readReleaseManifest(releasesDir, journal.releaseId, { databaseUrl })) return [];
     const protectedPaths = new Set<string>();
     for (const releaseId of new Set([state.pointer?.releaseId, state.pointer?.previousReleaseId])) {
       if (releaseId == null) continue;
-      const raw = await readFile(join(releasesDir, releaseId, MANIFEST_FILE), 'utf8');
-      const manifest = ReleaseManifestSchema.parse(JSON.parse(raw));
-      if (manifest.releaseId !== releaseId) return [];
+      const manifest = await readReleaseManifest(releasesDir, releaseId, { databaseUrl });
+      if (manifest?.releaseId !== releaseId) return [];
       for (const input of manifest.inputs) protectedPaths.add(input.path);
     }
     return journal.paths.filter((path) => !protectedPaths.has(path));

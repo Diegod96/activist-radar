@@ -10,7 +10,6 @@ export function FilterChipBar({ filters, onClear, emptyTitle }: {
   emptyTitle?: string;
 }) {
   const active = filters.filter(({ value }) => value);
-  if (active.length === 0) return null;
   const bar = (
     <div className="filter-chips" role="group" aria-label="Active filters">
       {active.map(({ label, value, remove }) => (

@@ -1,5 +1,5 @@
 /**
- * Static demo parity: the GitHub Pages `StaticSnapshotReader` must answer every API route exactly
+ * Static demo parity: the `StaticSnapshotReader` must answer every API route exactly
  * like the Postgres/PGlite `SnapshotManager` it was exported from. Offline: committed fixtures plus the
  * demo-only KVUE Form 4 enrichment and citations_valid sidecars, built in a temp directory.
  */
@@ -70,7 +70,7 @@ describe('StaticSnapshotReader parity with SnapshotManager', () => {
 
   it('filters the overview identically', async () => {
     await expectAllParity(
-      ['/api/overview', '/api/overview?pillar=13d', '/api/overview?status=verified', '/api/overview?q=KVUE', '/api/overview?q=%20kenvue%20'],
+      ['/api/overview', '/api/overview?limit=2', '/api/overview?limit=1&pillar=form4', '/api/overview?limit=500', '/api/overview?pillar=13d', '/api/overview?status=verified', '/api/overview?q=KVUE', '/api/overview?q=%20kenvue%20'],
       200,
     );
   });

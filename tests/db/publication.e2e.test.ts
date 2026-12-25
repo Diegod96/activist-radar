@@ -1,6 +1,6 @@
 /**
  * Phase 0 publication acceptance tests: OS-held writer lock under SIGKILL, failed-build
- * safety, ref-count draining, retained `?releaseId=` reads with eviction, and manifest replay
+ * safety, retained `?releaseId=` reads with eviction, and manifest replay
  * with tamper detection. Local PGlite database in temp dirs; child writers are real processes.
  */
 import { spawn } from 'node:child_process';
@@ -60,16 +60,10 @@ async function makeDataDir(): Promise<string> {
   return dataDir;
 }
 
-function startManager(releasesDir: string, onBeforeQuery?: (releaseId: string) => Promise<void> | void): SnapshotManager {
-  const manager = new SnapshotManager({ releasesDir, pollIntervalMs: 60_000, onBeforeQuery });
+function startManager(releasesDir: string): SnapshotManager {
+  const manager = new SnapshotManager({ releasesDir, pollIntervalMs: 60_000 });
   cleanups.push(() => manager.close());
   return manager;
-}
-
-function deferred<T = void>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((r) => (resolve = r));
-  return { promise, resolve };
 }
 
 async function waitForFile(path: string, timeoutMs = 20_000): Promise<void> {
@@ -179,6 +173,70 @@ describe('Phase 0 publication', () => {
     );
   }, 60_000);
 
+  /** Leaves the lock file of a dead process, then starts a writer that pauses while reclaiming it. */
+  async function pausedReclaim(pauseAt: 'readFile' | 'unlink') {
+    const dataDir = await makeDataDir();
+    const lockPath = join(releasesDirFor(dataDir), '.build.lock');
+    await mkdir(releasesDirFor(dataDir));
+    const dead = spawn(process.execPath, ['--version'], { stdio: 'ignore' });
+    await new Promise((resolve) => dead.on('close', resolve));
+    await writeFile(lockPath, `${dead.pid}\n`);
+    const file = (name: string) => join(dataDir, name);
+    const slow = spawnTs(WORKER, [dataDir, 'rel-slow', file('slow.acquired'), file('go'), pauseAt, file('slow.paused')]);
+    await waitForFile(file('slow.paused-1'));
+    return { dataDir, lockPath, file, slow };
+  }
+
+  it('does not delete the lock of a writer that reclaimed the same stale lock file first', async () => {
+    const { dataDir, lockPath, file, slow } = await pausedReclaim('readFile');
+    const fast = spawnTs(WORKER, [dataDir, 'rel-fast', file('fast.acquired'), file('go')]);
+    await waitForFile(file('fast.acquired'));
+
+    await writeFile(file('slow.paused-2.resume'), '');
+    await writeFile(file('slow.paused-1.resume'), '');
+    // The slow writer must give up while the fast one still holds the lock.
+    await Promise.race([slow.exited, waitForFile(file('slow.acquired'))]);
+    expect(existsSync(file('slow.acquired'))).toBe(false);
+    expect((await slow.exited).stderr).toContain('Another build holds the release lock');
+    expect((await readFile(lockPath, 'utf8')).trim()).toBe(String(fast.child.pid));
+
+    await writeFile(file('go'), '');
+    const result = await fast.exited;
+    expect(result.code, result.stderr).toBe(0);
+    expect(await readdir(releasesDirFor(dataDir))).not.toContainEqual(expect.stringContaining('.lock'));
+  }, 60_000);
+
+  it('does not delete the lock of a writer that acquired while the previous holder was exiting', async () => {
+    const { dataDir, lockPath, file, slow } = await pausedReclaim('readFile');
+    const fast = spawnTs(WORKER, [dataDir, 'rel-fast', file('fast.acquired'), file('fast.go')]);
+    await waitForFile(file('fast.acquired'));
+    await writeFile(file('slow.paused-1.resume'), '');
+    await waitForFile(file('slow.paused-2')); // It has read the live PID of `fast` but not checked it yet.
+    await writeFile(file('fast.go'), '');
+    expect((await fast.exited).code).toBe(0);
+
+    const lock = await acquireBuildLock(releasesDirFor(dataDir));
+    try {
+      await writeFile(file('slow.paused-2.resume'), '');
+      await Promise.race([slow.exited, waitForFile(file('slow.acquired'))]);
+      expect(existsSync(file('slow.acquired'))).toBe(false);
+      expect((await slow.exited).stderr).toContain('Another build holds the release lock');
+      expect((await readFile(lockPath, 'utf8')).trim()).toBe(String(process.pid));
+    } finally {
+      await lock.release();
+    }
+  }, 60_000);
+
+  it('recovers when a writer dies while it is reclaiming a stale lock file', async () => {
+    const { dataDir, slow } = await pausedReclaim('unlink');
+    await expect(acquireBuildLock(releasesDirFor(dataDir))).rejects.toBeInstanceOf(BuildLockHeldError);
+    slow.child.kill('SIGKILL');
+    await slow.exited;
+    await buildRelease({ dataDir, releaseId: 'rel-next' });
+    expect(await currentReleaseId(releasesDirFor(dataDir))).toBe('rel-next');
+    expect(await readdir(releasesDirFor(dataDir))).not.toContainEqual(expect.stringContaining('.lock'));
+  }, 60_000);
+
   it('2. a build that fails before the swap leaves the release pointer and prior release intact', async () => {
     const dataDir = await makeDataDir();
     const releasesDir = releasesDirFor(dataDir);
@@ -210,15 +268,12 @@ describe('Phase 0 publication', () => {
     expect(await currentReleaseId(releasesDir)).toBe('rel-3');
   });
 
-  it('3. REPEATABLE READ query runs cleanly and evicted releases are pruned on publish', async () => {
+  it('3. each read uses the current release and evicted releases are pruned on publish', async () => {
     const dataDir = await makeDataDir();
     const releasesDir = releasesDirFor(dataDir);
     await buildRelease({ dataDir, releaseId: 'rel-a' });
 
-    const seen: string[] = [];
-    const manager = startManager(releasesDir, async (releaseId) => {
-      seen.push(releaseId);
-    });
+    const manager = startManager(releasesDir);
     await manager.start();
     const initial = await manager.getOverview();
     expect(initial.releaseId).toBe('rel-a');
@@ -237,7 +292,6 @@ describe('Phase 0 publication', () => {
     const latest = await manager.getOverview();
     expect(latest.releaseId).toBe('rel-c');
     expect(latest.data.items.map((i) => i.id)).toContain(EXTRA_ITEM.id);
-    expect(seen).toEqual(['rel-a', 'rel-c']);
     await expect(manager.getOverview({ releaseId: 'rel-a' })).rejects.toBeInstanceOf(ReleaseEvictedError);
   });
 
@@ -269,7 +323,7 @@ describe('Phase 0 publication', () => {
     expect(evicted).toMatchObject({ requestedReleaseId: 'rel-a', currentReleaseId: 'rel-c' });
     expect((await manager.getOverview({ releaseId: 'rel-b' })).releaseId).toBe('rel-b');
 
-    // Restarting SnapshotManager reconciles both current and prior releases recorded in current.json.
+    // Restarting SnapshotManager reconciles both current and prior releases recorded in the release pointer.
     const restarted = startManager(releasesDir);
     await restarted.start();
     expect(restarted.getRetainedReleaseIds()).toEqual(['rel-c', 'rel-b']);

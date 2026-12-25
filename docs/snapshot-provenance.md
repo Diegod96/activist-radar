@@ -12,14 +12,14 @@ Every new release records `sourceMode`, `builtAt`, and `filingCoverage` in `mani
 
 ## Bootstrap, replay, and export
 
-- `ACTIVIST_BOOTSTRAP_SAMPLE=true` can seed a sample when the target has no release directories, current pointer, or live input files. The sample uses `sample-inputs/` within the data directory, separate from `raw/`, `cache/`, and `config/`. Bootstrap holds the build lock and rechecks eligibility while holding the lock that serializes live ingest file commits. If live ingest commits during sample staging, startup leaves publication to the live build.
+- `ACTIVIST_BOOTSTRAP_SAMPLE=true` can seed a sample when the target database has no releases and the data directory has no release directories, legacy `current.json`, or live input files. The sample uses `sample-inputs/` within the data directory, separate from `raw/`, `cache/`, and `config/`. Bootstrap holds the build lock and rechecks eligibility while holding the lock that serializes live ingest file commits. If live ingest commits during sample staging, startup leaves publication to the live build.
 - After confirming the live roots contain only imported SEC inputs and their derived files, declare the source with `pnpm build --data-dir <dir> --source edgar_release`. Plain `pnpm build` uses `unknown`.
 - `pnpm build --data-dir <dir> --from-manifest <manifest>` preserves the original source and verifies its frozen inputs. Input paths are relative to `<dir>/sample-inputs` for tagged sample manifests and relative to `<dir>` for other manifests. Preserve the sample directory if you need to replay a sample release.
 - `pnpm build:demo-data` builds a sample in a temporary directory. `pnpm build:demo-data --data-dir <dir>` exports the current release and uses the manifest's source. The static app can open releases with some or all tour stops missing. Legacy demo JSON loads with `unknown` provenance if its manifest lacks a source.
 
-## Volumes seeded by an older bootstrap
+## Data directories seeded by an older bootstrap
 
-Older versions wrote fixtures under the live `raw/` and `cache/extractions/` roots. Treat any untagged release from those volumes as unknown. To switch to EDGAR data, use a clean data directory and import again, or back up the existing volume and move the old sample files outside all build input roots. Preserve confirmed EDGAR imports.
+Older versions wrote fixtures under the live `raw/` and `cache/extractions/` roots. Treat any untagged release from those directories as unknown. To switch to EDGAR data, use a clean data directory and import again, or back up the existing directory and move the old sample files outside all build input roots. Preserve confirmed EDGAR imports.
 
 The legacy sample bundles are `raw/13d/phase1-campaigns.json`, `raw/form4/phase3-form4.json`, and `raw/13f/phase4-13f.json`. The builder also recognizes renamed copies and known simulated Form 4 accession numbers, including those copied into an otherwise genuine bundle. To quarantine a rejected file, move it outside the input roots named above before resuming ingest or build.
 

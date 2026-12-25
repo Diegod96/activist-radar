@@ -426,19 +426,20 @@ describe('F0 -> A1 -> A2 -> A3 -> A4 chain', () => {
     expect(d.historyParagraphs).toHaveLength(10);
   });
 
-  it('sorts out-of-order input by acceptance time then amendment number', () => {
+  it('sorts out-of-order input by acceptance time, then amendment number, then accession', () => {
     const shuffled = run(A4, A2, F0, A3, A1);
     expect(shuffled.filings.map((f) => f.accession)).toEqual(['F0', 'A1', 'A2', 'A3', 'A4']);
     expect(canonicalJson(shuffled)).toBe(canonicalJson(run(F0, A1, A2, A3, A4)));
 
     const tieTime = '2025-06-01T12:00:00Z';
     const tied = run(
+      filing({ accession: 'T3', amendmentNo: 2, item4Blocks: [ADDITIVE, 'three'], edgarAcceptanceTime: tieTime }),
       filing({ accession: 'T2', amendmentNo: 2, item4Blocks: [ADDITIVE, 'two'], edgarAcceptanceTime: tieTime }),
       filing({ accession: 'T1', amendmentNo: 1, item4Blocks: [ADDITIVE, 'one'], edgarAcceptanceTime: tieTime }),
       filing({ accession: 'T0', amendmentNo: 0, item4Blocks: ['zero'], edgarAcceptanceTime: '2025-06-01T08:00:00-04:00' }),
     );
-    // 08:00-04:00 is 12:00Z: same instant, so amendmentNo breaks the tie.
-    expect(tied.filings.map((f) => f.accession)).toEqual(['T0', 'T1', 'T2']);
+    // 08:00-04:00 is 12:00Z: same instant, so amendmentNo, then accession, breaks the tie.
+    expect(tied.filings.map((f) => f.accession)).toEqual(['T0', 'T1', 'T2', 'T3']);
   });
 });
 

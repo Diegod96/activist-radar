@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { getRouteApi, Link, useNavigate } from '@tanstack/react-router';
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactElement } from 'react';
-import type { ApiEnvelope, OverviewData, OverviewItem, OverviewQueryOptions, Pillar } from '../shared/contracts.ts';
+import type { OverviewData, OverviewItem, OverviewQueryOptions, Pillar } from '../shared/contracts.ts';
 import { fetchOverview, type OverviewResult } from './api/client.ts';
 import { DetailPanel } from './detail-panel.tsx';
 import { FilterGroup, PinnedSnapshot, ResultsMeta, SearchField } from './filters.tsx';
@@ -11,38 +11,18 @@ import {
   PILLAR_LABEL,
   shortReleaseId,
   STATUS_LABEL,
+  plural,
 } from './format.ts';
 import { Icon } from './icons.tsx';
 import { pivotSearch } from './pivot-bar.tsx';
 import { keepSnapshotData, usePinnedRelease, type StatusFilter, type WorkspaceSearch } from './state.ts';
+import { EdgarLink } from './ui/edgar-link.tsx';
 import { CompactBreakdown, StatCard } from './ui/metrics.tsx';
 
 const rootApi = getRouteApi('__root__');
 const SEARCH_DEBOUNCE_MS = 250;
-
-const PILLAR_COPY: Record<Pillar, { title: string; lede: string; readinessTitle: string; readiness: string }> = {
-  '13d': {
-    title: '13D Campaigns',
-    lede: 'Activist stakes disclosed on Schedule 13D, with amendments tracked as the campaign develops.',
-    readinessTitle: 'No Schedule 13D campaigns in this snapshot',
-    readiness:
-      'This snapshot does not include any Schedule 13D filings yet. Campaign timelines, exhibit text and amendment changes will appear here once 13D coverage is published.',
-  },
-  form4: {
-    title: 'Form 4 Clusters',
-    lede: 'Reported officer purchases (no plan indicated), grouped when several insiders buy within the same window.',
-    readinessTitle: 'No Form 4 purchase clusters in this snapshot',
-    readiness:
-      'This snapshot does not include any Form 4 filings yet. Purchase clusters and the trades behind them will appear here once insider coverage is published.',
-  },
-  '13f': {
-    title: '13F Overlap',
-    lede: 'Quarterly holdings shared across tracked managers, with position changes between quarters.',
-    readinessTitle: 'No Form 13F overlap data in this snapshot',
-    readiness:
-      'This snapshot does not include any 13F holdings yet. Ranked overlap between managers and quarter-over-quarter changes will appear here once holdings coverage is published.',
-  },
-};
+/** Rows loaded at first. Search, filters and the summary still cover every filing. */
+const FIRST_PAGE = 100;
 
 const PILLAR_OPTIONS: { value: Pillar | undefined; label: string }[] = [
   { value: undefined, label: 'All' },
@@ -57,7 +37,7 @@ const STATUS_OPTIONS: { value: StatusFilter | undefined; label: string }[] = [
   { value: 'withheld', label: 'Withheld' },
 ];
 
-export function Workspace({ scope }: { scope: Pillar | null }): ReactElement {
+export function Workspace(): ReactElement {
   // Annotated: the root search schema is WorkspaceSearch (validateWorkspaceSearch).
   const search: WorkspaceSearch = rootApi.useSearch();
   const navigate = useNavigate();
@@ -85,17 +65,21 @@ export function Workspace({ scope }: { scope: Pillar | null }): ReactElement {
       setSearch({ q: next });
     }, SEARCH_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draft, search.q]);
 
   // --- Overview query against the pinned snapshot -----------------------------
   const urlReleaseId = search.releaseId;
-  const pillar = scope ?? search.pillar;
+  const releaseId = urlReleaseId ?? capturedReleaseId ?? undefined;
+  // "Show all" applies to one snapshot and set of filters; any change goes back to the first page.
+  const view = JSON.stringify([releaseId, search.q, search.pillar, search.status]);
+  const [expandedView, setExpandedView] = useState<string | null>(null);
+  const showAll = expandedView === view;
   const params: OverviewQueryOptions = {
-    releaseId: urlReleaseId ?? capturedReleaseId ?? undefined,
+    releaseId,
     q: search.q,
-    pillar,
+    pillar: search.pillar,
     status: search.status,
+    limit: showAll ? undefined : FIRST_PAGE,
   };
   const overview = useQuery<OverviewResult>({
     queryKey: ['overview', params],
@@ -106,67 +90,76 @@ export function Workspace({ scope }: { scope: Pillar | null }): ReactElement {
   });
   const result: OverviewResult | undefined = overview.data;
 
-  const [lastOk, setLastOk] = useState<ApiEnvelope<OverviewData> | null>(null);
+  const [lastOk, setLastOk] = useState<Extract<OverviewResult, { kind: 'ok' }> | null>(null);
   useEffect(() => {
     if (result?.kind !== 'ok' || overview.isPlaceholderData) return;
-    setLastOk(result.envelope);
+    setLastOk(result);
     if (!urlReleaseId && capturedReleaseId === null) {
       // Pin the first snapshot we read so later filters and drill-downs stay consistent.
       queryClient.setQueryData(['overview', { ...params, releaseId: result.envelope.releaseId }], result);
       setCapturedReleaseId(result.envelope.releaseId);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [result, overview.isPlaceholderData, urlReleaseId, capturedReleaseId]);
 
   const conflict = result?.kind === 'evicted' ? result.conflict : null;
-  const envelope = result?.kind === 'ok'
-    ? result.envelope
-    : conflict && lastOk?.releaseId === params.releaseId && params.releaseId === conflict.requestedReleaseId ? lastOk : null;
-
-  const clearUnpinnedOverviewCache = () => {
-    queryClient.removeQueries({
-      queryKey: ['overview'],
-      predicate: (query) => (query.queryKey[1] as OverviewQueryOptions | undefined)?.releaseId === undefined,
-    });
-  };
+  const shown = result?.kind === 'ok'
+    ? result
+    : conflict && lastOk?.envelope.releaseId === params.releaseId && params.releaseId === conflict.requestedReleaseId ? lastOk : null;
+  const envelope = shown?.envelope;
+  const hasMore = shown?.hasMore ?? false;
 
   const isRefreshingLatest = !urlReleaseId && capturedReleaseId === null && overview.isFetching;
 
   const refreshToLatest = () => {
     if (isRefreshingLatest) return;
-    clearUnpinnedOverviewCache();
+    queryClient.removeQueries({
+      queryKey: ['overview'],
+      predicate: (query) => (query.queryKey[1] as OverviewQueryOptions | undefined)?.releaseId === undefined,
+    });
     setCapturedReleaseId(null);
     if (urlReleaseId) setSearch({ releaseId: undefined });
     void queryClient.invalidateQueries({ queryKey: ['release', 'current'] });
   };
 
-  const loadLatest = refreshToLatest;
-  const returnToLatest = refreshToLatest;
-
-  const hasFilters = Boolean(search.q || search.status || (scope === null && search.pillar));
+  const hasFilters = Boolean(search.q || search.status || search.pillar);
   const resetFilters = () => {
     setDraft('');
     pushedQ.current = undefined;
     setSearch({ q: undefined, status: undefined, pillar: undefined });
   };
 
+  // A linked filing can sit past the first page.
+  const selectionMissing = Boolean(
+    search.selected && hasMore && !conflict && !overview.isPlaceholderData && !envelope?.data.items.some((item) => item.id === search.selected),
+  );
+  useEffect(() => {
+    if (selectionMissing) setExpandedView(view);
+  }, [selectionMissing, view]);
+
+  // The button goes away once every row is in, so move focus to the first new row, unless the user has moved on.
+  const primaryRef = useRef<HTMLDivElement>(null);
+  /** The view whose new rows should take focus. */
+  const focusNewRows = useRef<string | null>(null);
+  useEffect(() => {
+    if (conflict || focusNewRows.current !== view) focusNewRows.current = null;
+    if (focusNewRows.current === null || hasMore || overview.isPlaceholderData) return;
+    focusNewRows.current = null;
+    if (document.activeElement && document.activeElement !== document.body) return;
+    primaryRef.current?.querySelectorAll<HTMLElement>('.evidence-table tbody tr')[FIRST_PAGE]?.focus({ preventScroll: true });
+  }, [view, conflict, hasMore, overview.isPlaceholderData]);
+
   // --- Render ------------------------------------------------------------------
   if (result?.kind === 'no_release') return <NoReleaseCard />;
 
-  const copy = scope ? PILLAR_COPY[scope] : null;
   const items = envelope?.data.items ?? [];
   const selectedItem = search.selected ? items.find((item) => item.id === search.selected) : undefined;
 
   return (
     <div className="workspace overview">
-      <div className="workspace__primary">
+      <div className="workspace__primary" ref={primaryRef}>
         <section className="page-heading">
-          <h1>{copy ? copy.title : 'Filing overview'}</h1>
-          <p>
-            {copy
-              ? copy.lede
-              : 'Track activist campaigns, officer purchases and shared holdings.'}
-          </p>
+          <h1>Filing overview</h1>
+          <p>Track activist campaigns, officer purchases and shared holdings.</p>
         </section>
 
         {conflict && (
@@ -182,7 +175,7 @@ export function Workspace({ scope }: { scope: Pillar | null }): ReactElement {
               ) : null}
               . Your search, filters and selection are kept.
             </div>
-            <button type="button" className="button button--primary" disabled={isRefreshingLatest} onClick={loadLatest}>
+            <button type="button" className="button button--primary" disabled={isRefreshingLatest} onClick={refreshToLatest}>
               {isRefreshingLatest ? 'Loading latest…' : 'Load latest snapshot'}
             </button>
           </div>
@@ -197,41 +190,56 @@ export function Workspace({ scope }: { scope: Pillar | null }): ReactElement {
             value={draft}
             onChange={setDraft}
           />
-          {scope === null && (
-            <FilterGroup
-              label="Filing type"
-              options={PILLAR_OPTIONS}
-              value={search.pillar}
-              onChange={(value) => setSearch({ pillar: value, selected: undefined })}
-            />
-          )}
+          <FilterGroup
+            label="Filing type"
+            options={PILLAR_OPTIONS}
+            value={search.pillar}
+            onChange={(value) => setSearch({ pillar: value, selected: undefined })}
+          />
           <FilterGroup
             label="Evidence status"
             options={STATUS_OPTIONS}
             value={search.status}
             onChange={(value) => setSearch({ status: value })}
           />
-          <PinnedSnapshot onReturn={returnToLatest} />
+          <PinnedSnapshot onReturn={refreshToLatest} />
         </div>
 
-        {envelope ? (
+        {shown && envelope ? (
           <>
             <ResultsMeta
               builtAt={envelope.builtAt}
               updating={overview.isFetching}
               onReset={hasFilters && items.length > 0 ? resetFilters : undefined}
             >
-              {formatCount(items.length)} {items.length === 1 ? 'filing' : 'filings'} shown
+              {!hasMore
+                ? `${plural(items.length, 'filing', 'filings')} shown`
+                : shown.total === null
+                  ? `First ${formatCount(items.length)} matching filings shown`
+                  : `First ${formatCount(items.length)} of ${plural(shown.total, 'filing', 'filings')} shown`}
             </ResultsMeta>
             {items.length > 0 ? (
-              <EvidenceTable items={items} selectedId={search.selected} onSelect={(id) => setSearch({ selected: id })} />
+              <>
+                <EvidenceTable items={items} selectedId={search.selected} onSelect={(id) => setSearch({ selected: id })} />
+                {hasMore && !conflict && (
+                  <button
+                    type="button"
+                    className="button show-all"
+                    aria-disabled={showAll}
+                    onClick={() => {
+                      if (showAll) return;
+                      focusNewRows.current = view;
+                      setExpandedView(view);
+                    }}
+                    // React doesn't call this when the button itself goes away, only when the user leaves it.
+                    onBlur={() => { focusNewRows.current = null; }}
+                  >
+                    {showAll ? 'Loading all filings…' : 'Show all filings'}
+                  </button>
+                )}
+              </>
             ) : hasFilters ? (
-              <NoMatches search={search} scope={scope} onReset={resetFilters} />
-            ) : copy ? (
-              <div className="empty-card" data-testid="empty-pillar-pending">
-                <h2>{copy.readinessTitle}</h2>
-                <p>{copy.readiness}</p>
-              </div>
+              <NoMatches search={search} onReset={resetFilters} />
             ) : (
               <div className="empty-card" data-testid="empty-snapshot">
                 <h2>This snapshot has no filings yet</h2>
@@ -254,7 +262,7 @@ export function Workspace({ scope }: { scope: Pillar | null }): ReactElement {
               Snapshot {shortReleaseId(conflict.requestedReleaseId)} is no longer retained.
               Load the latest snapshot to view current filings with your filters kept.
             </p>
-            <button type="button" className="button button--primary" disabled={isRefreshingLatest} onClick={loadLatest}>
+            <button type="button" className="button button--primary" disabled={isRefreshingLatest} onClick={refreshToLatest}>
               {isRefreshingLatest ? 'Loading latest…' : 'Load latest snapshot'}
             </button>
           </div>
@@ -265,7 +273,7 @@ export function Workspace({ scope }: { scope: Pillar | null }): ReactElement {
         ) : null}
       </div>
 
-      {selectedItem && <EvidenceDrawer item={selectedItem} onLoadLatest={returnToLatest} onClose={() => setSearch({ selected: undefined })} />}
+      {selectedItem && <EvidenceDrawer item={selectedItem} onLoadLatest={refreshToLatest} onClose={() => setSearch({ selected: undefined })} />}
     </div>
   );
 }
@@ -317,20 +325,6 @@ function StatusBadge({ status }: { status: OverviewItem['status'] }) {
     >
       {STATUS_LABEL[status]}
     </span>
-  );
-}
-
-function EdgarLink({ url, compact = false }: { url: string; compact?: boolean }) {
-  return (
-    <a
-      className="edgar-link"
-      href={url}
-      target="_blank"
-      rel="noopener noreferrer"
-      onClick={(event) => event.stopPropagation()}
-    >
-      {compact ? 'SEC EDGAR ↗' : 'View on SEC EDGAR ↗'}
-    </a>
   );
 }
 
@@ -394,7 +388,7 @@ function EvidenceTable({
                     {item.edgarUrl && (
                       <>
                         {' '}
-                        <EdgarLink url={item.edgarUrl} compact />
+                        <EdgarLink url={item.edgarUrl} label="SEC EDGAR ↗" />
                       </>
                     )}
                   </div>
@@ -491,10 +485,10 @@ function IssuerLink({ item }: { item: OverviewItem }) {
   );
 }
 
-function NoMatches({ search, scope, onReset }: { search: WorkspaceSearch; scope: Pillar | null; onReset: () => void }) {
+function NoMatches({ search, onReset }: { search: WorkspaceSearch; onReset: () => void }) {
   const active: string[] = [];
   if (search.q) active.push(`Search “${search.q}”`);
-  if (scope === null && search.pillar) active.push(`Filing type: ${PILLAR_LABEL[search.pillar]}`);
+  if (search.pillar) active.push(`Filing type: ${PILLAR_LABEL[search.pillar]}`);
   if (search.status) active.push(`Status: ${STATUS_LABEL[search.status]}`);
   return (
     <div className="empty-card" data-testid="empty-no-matches">

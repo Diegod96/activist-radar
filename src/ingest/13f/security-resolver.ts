@@ -15,6 +15,7 @@
 import type {
   Form13fHoldingRawInput,
   Form13fFilingRawInput,
+  Form13fQuarterLabel,
   Form13fSecurityMappingInput,
   Form13fSecurityMappingSource,
   Form13fSecurityType,
@@ -22,9 +23,6 @@ import type {
 import { canonicalJson, sha256String } from '../../shared/hash.ts';
 import { inferSecurityType, type CompanyTickerEntry } from './bulk-tsv-parser.ts';
 import { IssuerEvidence, issuerNameKey, type IssuerEvidenceInputs } from './issuer-evidence.ts';
-
-/** Calendar-quarter label like `2025Q3` (`Form13fQuarterLabelSchema`). */
-export type Form13fQuarterLabel = string;
 
 export interface ResolvedSecurity {
   securityId: string;
@@ -69,17 +67,8 @@ export function periodToQuarterLabel(periodOfReport: string): Form13fQuarterLabe
   return `${match[1]}Q${Math.ceil(month / 3)}`;
 }
 
-/** `2026Q1` → `2025Q4`. */
-export function priorQuarterLabel(quarter: Form13fQuarterLabel): Form13fQuarterLabel {
-  const match = /^(\d{4})Q([1-4])$/.exec(quarter);
-  if (!match) throw new Error(`Invalid quarter label: ${JSON.stringify(quarter)}`);
-  const year = Number(match[1]);
-  const q = Number(match[2]);
-  return q === 1 ? `${year - 1}Q4` : `${year}Q${q - 1}`;
-}
-
 /** The identity hash of a holding: `hashCusip(cusip)`, else its `cusipHash`, else a name/class hash. */
-export function holdingCusipHash(holding: Pick<Form13fHoldingRawInput, 'cusip' | 'cusipHash' | 'nameOfIssuer' | 'titleOfClass'>): string {
+function holdingCusipHash(holding: Pick<Form13fHoldingRawInput, 'cusip' | 'cusipHash' | 'nameOfIssuer' | 'titleOfClass'>): string {
   if (holding.cusip) return hashCusip(holding.cusip);
   if (holding.cusipHash) return holding.cusipHash;
   return sha256String(`nocusip|${holding.nameOfIssuer.trim().toUpperCase()}|${holding.titleOfClass.trim().toUpperCase()}`).slice(0, 16);
@@ -628,14 +617,4 @@ export class SecurityResolver {
       source: mapping.source,
     };
   }
-}
-
-/** One-shot convenience wrapper around `SecurityResolver`. */
-export function resolveHoldingSecurity(
-  holding: Form13fHoldingRawInput,
-  periodOfReport: string,
-  mappings: ReadonlyArray<Form13fSecurityMappingInput> = [],
-  companyTickers: ReadonlyArray<CompanyTickerEntry> = [],
-): ResolvedSecurity {
-  return new SecurityResolver(mappings, companyTickers).resolve(holding, periodOfReport);
 }

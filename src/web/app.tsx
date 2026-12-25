@@ -9,7 +9,7 @@ import {
   type RouterHistory,
 } from '@tanstack/react-router';
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
-import { snapshotMetadata, type FilingCoverage, type SnapshotSourceMode } from '../shared/contracts.ts';
+import type { FilingCoverage, SnapshotSourceMode } from '../shared/contracts.ts';
 import { fetchCurrentRelease, fetchRelease } from './api/client.ts';
 import type { DemoModeInfo } from './demo/bootstrap.ts';
 import { Icon, RadarMark } from './icons.tsx';
@@ -67,7 +67,7 @@ function useSnapshotStatus(releaseId: string | undefined) {
     else if (!showPinned && current.data?.kind === 'no_release') label = 'No snapshot published';
     return { label };
   }
-  const { sourceMode, filingCoverage } = snapshotMetadata(release.manifest);
+  const { sourceMode, filingCoverage } = release;
   return { label: SOURCE_LABELS[sourceMode], sourceMode, filingCoverage, release };
 }
 
@@ -140,8 +140,8 @@ function SnapshotStatusPill({ status }: { status: ReturnType<typeof useSnapshotS
   );
 }
 
-/** Non-null only in the static GitHub Pages demo build. */
-export const DemoModeContext = createContext<DemoModeInfo | null>(null);
+/** Non-null only in the static demo build. */
+const DemoModeContext = createContext<DemoModeInfo | null>(null);
 
 const LOCAL_DEV_URL = 'https://github.com/Diegod96/activist-radar#local-development';
 
@@ -256,7 +256,7 @@ function Layout(): ReactElement {
 
 const rootRoute = createRootRoute({ validateSearch: validateWorkspaceSearch, component: Layout });
 const routeTree = rootRoute.addChildren([
-  createRoute({ getParentRoute: () => rootRoute, path: '/', component: () => <Workspace scope={null} /> }),
+  createRoute({ getParentRoute: () => rootRoute, path: '/', component: Workspace }),
   createRoute({ getParentRoute: () => rootRoute, path: '/campaigns', component: CampaignsWorkspace }),
   createRoute({ getParentRoute: () => rootRoute, path: '/clusters', component: ClustersWorkspace }),
   createRoute({ getParentRoute: () => rootRoute, path: '/overlap', component: OverlapView }),
@@ -266,7 +266,7 @@ export function createAppRouter(options: { history?: RouterHistory } = {}) {
   return createRouter({ routeTree, history: options.history });
 }
 
-export type AppRouter = ReturnType<typeof createAppRouter>;
+type AppRouter = ReturnType<typeof createAppRouter>;
 
 declare module '@tanstack/react-router' {
   interface Register {

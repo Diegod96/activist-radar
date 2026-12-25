@@ -4,12 +4,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ReconstructCampaignInput } from '../../src/ingest/13d/state-machine.ts';
 
-export const ACCESSION = '0000000001-25-000001';
+const ACCESSION = '0000000001-25-000001';
 export const P0 = `${ACCESSION}:item4:0`;
 export const P1 = `${ACCESSION}:item4:1`;
 export const P2 = `${ACCESSION}:item4:2`;
 
-export const ITEM4_BLOCKS = [
+const ITEM4_BLOCKS = [
   'The Reporting Persons intend to engage with the Board regarding a strategic review of the Issuer, including a potential sale of the Company.',
   'The Reporting Persons may seek board representation and intend to nominate director candidates at the next annual meeting.',
   'Except as set forth herein, the Reporting Persons have no present plans or proposals.',

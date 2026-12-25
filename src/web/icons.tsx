@@ -8,8 +8,6 @@ const paths = {
   right: 'm9 6 6 6-6 6',
   arrow: 'M4 12h16m-7-7 7 7-7 7',
   clock: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 7v5l3 2',
-  check: 'm5 12 4 4L19 6',
-  pause: 'M9 6v12m6-12v12',
   tour: 'M8 5v14l11-7z',
 };
 

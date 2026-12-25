@@ -1,6 +1,6 @@
 /**
  * Phase 1 Schedule 13D discovery: seed-scoped `master.idx` / `daily-index` parsing, exact
- * outbound EDGAR URL builders, deterministic campaign identity and filing order, and an
+ * outbound EDGAR URL builders, deterministic campaign identity, and an
  * EFTS helper for ad-hoc search only (EFTS is never the primary discovery path).
  */
 import { z } from 'zod';
@@ -81,7 +81,7 @@ export function buildFilingDocumentUrl(cik: string, accession: string, filename:
 }
 
 // ---------------------------------------------------------------------------
-// Campaign identity and ordering
+// Campaign identity
 // ---------------------------------------------------------------------------
 
 export function computeCampaignKey(issuerCik: string, leadReportingGroupKey: string): string {
@@ -89,7 +89,7 @@ export function computeCampaignKey(issuerCik: string, leadReportingGroupKey: str
   return `${normalizeCik(issuerCik)}:${leadReportingGroupKey}`;
 }
 
-export interface SeedActivistRef {
+interface SeedActivistRef {
   cik: string;
   name: string;
 }
@@ -149,28 +149,6 @@ export function resolveLeadReportingGroupKey(
   throw new Error('Cannot resolve a lead reporting group: no reporting person has a CIK or a name');
 }
 
-export interface FilingOrderKey {
-  edgarAcceptanceTime: string;
-  amendmentNo: number;
-  accession?: string;
-}
-
-function cmp<T extends string | number>(a: T, b: T): number {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
-
-/** Strict `(edgarAcceptanceTime ASC, amendmentNo ASC, accession ASC)`; instants compared across offsets. */
-export function compareFilingOrder(a: FilingOrderKey, b: FilingOrderKey): number {
-  const ta = Date.parse(a.edgarAcceptanceTime);
-  const tb = Date.parse(b.edgarAcceptanceTime);
-  const byTime =
-    Number.isFinite(ta) && Number.isFinite(tb) ? cmp(ta, tb) : cmp(a.edgarAcceptanceTime, b.edgarAcceptanceTime);
-  if (byTime !== 0) return byTime;
-  const byAmendment = cmp(a.amendmentNo, b.amendmentNo);
-  if (byAmendment !== 0) return byAmendment;
-  return cmp(a.accession ?? '', b.accession ?? '');
-}
-
 // ---------------------------------------------------------------------------
 // master.idx / daily-index
 // ---------------------------------------------------------------------------
@@ -189,7 +167,7 @@ export interface MasterIdxEntry {
   submissionTxtUrl: string;
 }
 
-export interface MasterIdxOptions {
+interface MasterIdxOptions {
   /** Inclusive lower bound on `dateFiled`. Default `XML_13D_MANDATE_DATE`. */
   minDateFiled?: string;
   /** Keep only rows whose normalized CIK is in this set (e.g. seed activist CIKs). */
@@ -289,13 +267,6 @@ export async function discoverForm4FromMasterIdx(
   });
 }
 
-/** SEC's quarterly Insider Transactions (Forms 3/4/5) bulk data set ZIP. */
-export function buildForm345BulkZipUrl(year: number, quarter: 1 | 2 | 3 | 4): string {
-  if (!Number.isInteger(year) || year < 2003) throw new Error(`Invalid Form 3/4/5 data set year: ${year}`);
-  if (![1, 2, 3, 4].includes(quarter)) throw new Error(`Invalid quarter: ${quarter}`);
-  return `https://www.sec.gov/files/structureddata/data/insider-transactions-data-sets/${year}q${quarter}_form345.zip`;
-}
-
 // ---------------------------------------------------------------------------
 // Form 13F discovery and snapshot inputs
 // ---------------------------------------------------------------------------
@@ -310,11 +281,198 @@ export function buildCompanyTickersUrl(): string {
   return 'https://www.sec.gov/files/company_tickers.json';
 }
 
-/** SEC's quarterly Form 13F bulk data set ZIP (2023 onward only). */
-export function buildForm13fBulkZipUrl(year: number, quarter: 1 | 2 | 3 | 4): string {
-  if (!Number.isInteger(year) || year < 2023) throw new Error(`Invalid Form 13F data set year (must be >= 2023): ${year}`);
+const FORM13F_DATA_SETS_BASE = 'https://www.sec.gov/files/structureddata/data/form-13f-data-sets';
+
+interface Form13fArchiveWindow {
+  /** Archive identifier (`YYYY-Q1`..`YYYY-Q4`). */
+  id: string;
+  year: number;
+  quarter: 1 | 2 | 3 | 4;
+  /** Inclusive filing-date start (`YYYY-MM-DD`). */
+  startDate: string;
+  /** Inclusive filing-date end (`YYYY-MM-DD`). */
+  endDate: string;
+  /** Exact ZIP filename published by SEC. */
+  filename: string;
+  /** Full SEC bulk archive URL. */
+  url: string;
+  /** Calendar-quarter EDGAR master indexes spanned by `[startDate, endDate]`. */
+  masterIndexQuarters: ReadonlyArray<{ year: number; quarter: 1 | 2 | 3 | 4 }>;
+}
+
+/**
+ * Resolves SEC's Form 13F bulk archive window for `(year, quarter)` (2023 onward):
+ * - 2023 used calendar-quarter filenames (`YYYYqN_form13f.zip`).
+ * - 2024 Q1 used the 2-month transition window (`01jan2024-29feb2024_form13f.zip`).
+ * - 2024 Q2 onward uses rolling 3-month filing windows aligned to 13F deadlines
+ *   (Dec–Feb, Mar–May, Jun–Aug, Sep–Nov), each spanning two calendar-quarter master indexes.
+ */
+export function form13fArchiveWindow(year: number, quarter: 1 | 2 | 3 | 4): Form13fArchiveWindow {
+  if (!Number.isInteger(year) || year < 2023) {
+    throw new Error(`Invalid Form 13F data set year (must be >= 2023): ${year}`);
+  }
   if (![1, 2, 3, 4].includes(quarter)) throw new Error(`Invalid quarter: ${quarter}`);
-  return `https://www.sec.gov/files/structureddata/data/form-13f-data-sets/${year}q${quarter}_form13f.zip`;
+
+  const id = `${year}-Q${quarter}`;
+  if (year === 2023) {
+    const bounds: Record<1 | 2 | 3 | 4, readonly [string, string]> = {
+      1: ['2023-01-01', '2023-03-31'],
+      2: ['2023-04-01', '2023-06-30'],
+      3: ['2023-07-01', '2023-09-30'],
+      4: ['2023-10-01', '2023-12-31'],
+    };
+    const [startDate, endDate] = bounds[quarter];
+    const filename = `${year}q${quarter}_form13f.zip`;
+    return {
+      id,
+      year,
+      quarter,
+      startDate,
+      endDate,
+      filename,
+      url: `${FORM13F_DATA_SETS_BASE}/${filename}`,
+      masterIndexQuarters: [{ year, quarter }],
+    };
+  }
+
+  if (year === 2024 && quarter === 1) {
+    const filename = '01jan2024-29feb2024_form13f.zip';
+    return {
+      id,
+      year,
+      quarter,
+      startDate: '2024-01-01',
+      endDate: '2024-02-29',
+      filename,
+      url: `${FORM13F_DATA_SETS_BASE}/${filename}`,
+      masterIndexQuarters: [{ year: 2024, quarter: 1 }],
+    };
+  }
+
+  if (quarter === 1) {
+    const febLastDay = new Date(Date.UTC(year, 2, 0)).getUTCDate();
+    const prevYear = year - 1;
+    const filename = `01dec${prevYear}-${febLastDay}feb${year}_form13f.zip`;
+    return {
+      id,
+      year,
+      quarter,
+      startDate: `${prevYear}-12-01`,
+      endDate: `${year}-02-${String(febLastDay).padStart(2, '0')}`,
+      filename,
+      url: `${FORM13F_DATA_SETS_BASE}/${filename}`,
+      masterIndexQuarters: [
+        { year: prevYear, quarter: 4 },
+        { year, quarter: 1 },
+      ],
+    };
+  }
+
+  if (quarter === 2) {
+    const filename = `01mar${year}-31may${year}_form13f.zip`;
+    return {
+      id,
+      year,
+      quarter,
+      startDate: `${year}-03-01`,
+      endDate: `${year}-05-31`,
+      filename,
+      url: `${FORM13F_DATA_SETS_BASE}/${filename}`,
+      masterIndexQuarters: [
+        { year, quarter: 1 },
+        { year, quarter: 2 },
+      ],
+    };
+  }
+
+  if (quarter === 3) {
+    const filename = `01jun${year}-31aug${year}_form13f.zip`;
+    return {
+      id,
+      year,
+      quarter,
+      startDate: `${year}-06-01`,
+      endDate: `${year}-08-31`,
+      filename,
+      url: `${FORM13F_DATA_SETS_BASE}/${filename}`,
+      masterIndexQuarters: [
+        { year, quarter: 2 },
+        { year, quarter: 3 },
+      ],
+    };
+  }
+
+  const filename = `01sep${year}-30nov${year}_form13f.zip`;
+  return {
+    id,
+    year,
+    quarter,
+    startDate: `${year}-09-01`,
+    endDate: `${year}-11-30`,
+    filename,
+    url: `${FORM13F_DATA_SETS_BASE}/${filename}`,
+    masterIndexQuarters: [
+      { year, quarter: 3 },
+      { year, quarter: 4 },
+    ],
+  };
+}
+
+/** Resolves the SEC Form 13F archive window containing an ISO filing date (`YYYY-MM-DD`, >= `2023-01-01`). */
+export function form13fArchiveWindowForDate(date: string): Form13fArchiveWindow {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date.trim());
+  if (!match) throw new Error(`Invalid date (expected YYYY-MM-DD): ${JSON.stringify(date)}`);
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const parsed = new Date(Date.UTC(year, month - 1, day));
+  if (
+    Number.isNaN(parsed.getTime()) ||
+    parsed.getUTCFullYear() !== year ||
+    parsed.getUTCMonth() !== month - 1 ||
+    parsed.getUTCDate() !== day
+  ) {
+    throw new Error(`Invalid date (expected YYYY-MM-DD): ${JSON.stringify(date)}`);
+  }
+  if (year < 2023) throw new Error(`Invalid Form 13F filing date (must be >= 2023-01-01): ${date}`);
+  if (year === 2023) {
+    return form13fArchiveWindow(2023, (Math.floor((month - 1) / 3) + 1) as 1 | 2 | 3 | 4);
+  }
+  if (month === 12) return form13fArchiveWindow(year + 1, 1);
+  if (month <= 2) return form13fArchiveWindow(year, 1);
+  if (month <= 5) return form13fArchiveWindow(year, 2);
+  if (month <= 8) return form13fArchiveWindow(year, 3);
+  return form13fArchiveWindow(year, 4);
+}
+
+const ROLLING_STEM_RE = /^01(jan|mar|jun|sep|dec)(\d{4})-(28|29|30|31)(feb|may|aug|nov)(\d{4})$/i;
+const ROLLING_END_MONTH_QUARTER: Record<string, 1 | 2 | 3 | 4> = {
+  feb: 1,
+  may: 2,
+  aug: 3,
+  nov: 4,
+};
+
+/**
+ * Maps a canonical SEC 13F archive stem (`2023q3` or `01jun2026-31aug2026`) to its normalized
+ * `YYYYqN` key, verifying exact canonical bounds against `form13fArchiveWindow`.
+ */
+export function form13fArchiveStemToQuarterKey(stem: string): string | null {
+  const lower = stem.toLowerCase();
+  const legacy = /^(\d{4})q([1-4])$/.exec(lower);
+  if (legacy) {
+    const year = Number(legacy[1]);
+    const quarter = Number(legacy[2]) as 1 | 2 | 3 | 4;
+    return year >= 2023 ? `${year}q${quarter}` : null;
+  }
+  const rolling = ROLLING_STEM_RE.exec(lower);
+  if (!rolling) return null;
+  const endMonth = rolling[4]!;
+  const endYear = Number(rolling[5]);
+  const quarter = ROLLING_END_MONTH_QUARTER[endMonth];
+  if (!quarter || endYear < 2024) return null;
+  const canonical = form13fArchiveWindow(endYear, quarter);
+  return canonical.filename === `${lower}_form13f.zip` ? `${endYear}q${quarter}` : null;
 }
 
 /**
@@ -354,7 +512,7 @@ export class EftsTruncatedResultError extends Error {
   }
 }
 
-export interface Efts13dSearchParams {
+interface Efts13dSearchParams {
   q?: string;
   entityName?: string;
   startdt?: string;
@@ -363,7 +521,7 @@ export interface Efts13dSearchParams {
   size?: number;
 }
 
-export interface EftsHit {
+interface EftsHit {
   id: string;
   accession: string | null;
   /** Document name inside the filing, from the `<accession>:<filename>` hit id. */
@@ -374,7 +532,7 @@ export interface EftsHit {
   displayNames: string[];
 }
 
-export interface EftsSearchResult {
+interface EftsSearchResult {
   url: string;
   total: number;
   relation: 'eq';

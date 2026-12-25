@@ -4,8 +4,6 @@ import {
   hashCusip,
   normalizeCusip,
   periodToQuarterLabel,
-  priorQuarterLabel,
-  resolveHoldingSecurity,
   SecurityResolver,
   validCusipHash,
 } from '../../../src/ingest/13f/security-resolver.ts';
@@ -42,6 +40,10 @@ function mapping(overrides: Partial<Form13fSecurityMappingInput> & Pick<Form13fS
   };
 }
 
+function resolveWith(row: Form13fHoldingRawInput, period: string, mappings: Form13fSecurityMappingInput[]) {
+  return new SecurityResolver(mappings).resolve(row, period);
+}
+
 const ALL_TIERS: Form13fSecurityMappingInput[] = [
   mapping({ source: 'openfigi', shareClassFigi: 'BBG001S5N8V8', compositeFigi: 'BBG000B9XRY4', figi: 'BBG000B9Y5X2' }),
   mapping({ source: 'infotable_figi' }),
@@ -65,10 +67,7 @@ describe('CUSIP helpers and quarter labels', () => {
     expect(periodToQuarterLabel(period)).toBe(label);
   });
 
-  it('steps back one quarter across the year boundary', () => {
-    expect(priorQuarterLabel('2026Q1')).toBe('2025Q4');
-    expect(priorQuarterLabel('2026Q3')).toBe('2026Q2');
-    expect(() => priorQuarterLabel('2026Q5')).toThrow();
+  it('rejects a period with an invalid month', () => {
     expect(() => periodToQuarterLabel('2026-13-01')).toThrow();
   });
 });
@@ -78,12 +77,12 @@ describe('SecurityResolver priority', () => {
     const order: string[] = [];
     let remaining = [...ALL_TIERS];
     for (let i = 0; i < 4; i++) {
-      const resolved = resolveHoldingSecurity(holding(), PERIOD, remaining);
+      const resolved = resolveWith(holding(), PERIOD, remaining);
       order.push(resolved.source);
       remaining = remaining.filter((m) => m.source !== resolved.source);
     }
     expect(order).toEqual(['13d_xml', 'company_tickers', 'infotable_figi', 'openfigi']);
-    expect(resolveHoldingSecurity(holding(), PERIOD, [])).toEqual({
+    expect(resolveWith(holding(), PERIOD, [])).toEqual({
       securityId: `cusip:${hashCusip(CUSIP)}`,
       mapped: false,
       issuerCik: null,
@@ -97,19 +96,19 @@ describe('SecurityResolver priority', () => {
   it('builds the OpenFIGI securityId from shareClassFigi, then compositeFigi, then figi', () => {
     const base = { source: 'openfigi' as const };
     expect(
-      resolveHoldingSecurity(holding(), PERIOD, [mapping({ ...base, shareClassFigi: 'SC1', compositeFigi: 'CO1', figi: 'F1' })]).securityId,
+      resolveWith(holding(), PERIOD, [mapping({ ...base, shareClassFigi: 'SC1', compositeFigi: 'CO1', figi: 'F1' })]).securityId,
     ).toBe('figi:SC1');
-    expect(resolveHoldingSecurity(holding(), PERIOD, [mapping({ ...base, compositeFigi: 'CO1', figi: 'F1' })]).securityId).toBe('figi:CO1');
-    expect(resolveHoldingSecurity(holding(), PERIOD, [mapping({ ...base, figi: 'F1' })]).securityId).toBe('figi:F1');
+    expect(resolveWith(holding(), PERIOD, [mapping({ ...base, compositeFigi: 'CO1', figi: 'F1' })]).securityId).toBe('figi:CO1');
+    expect(resolveWith(holding(), PERIOD, [mapping({ ...base, figi: 'F1' })]).securityId).toBe('figi:F1');
   });
 
   it('uses the row FIGI (directly or via an infotable_figi mapping) before OpenFIGI', () => {
     const openfigi = mapping({ source: 'openfigi', figi: 'BBGOPEN' });
-    const direct = resolveHoldingSecurity(holding({ figi: 'bbg000b9xry4' }), PERIOD, [openfigi]);
+    const direct = resolveWith(holding({ figi: 'bbg000b9xry4' }), PERIOD, [openfigi]);
     expect(direct).toMatchObject({ securityId: `cusip:${hashCusip(CUSIP)}`, mapped: true, source: 'infotable_figi' });
 
     const byFigi = mapping({ source: 'infotable_figi', cusip: undefined, figi: 'BBG000B9XRY4', securityId: 'sec:figi-map' });
-    expect(resolveHoldingSecurity(holding({ figi: 'BBG000B9XRY4' }), PERIOD, [byFigi, openfigi])).toMatchObject({
+    expect(resolveWith(holding({ figi: 'BBG000B9XRY4' }), PERIOD, [byFigi, openfigi])).toMatchObject({
       securityId: 'sec:figi-map',
       source: 'infotable_figi',
     });
@@ -131,18 +130,18 @@ describe('SecurityResolver priority', () => {
       mapping({ source: '13d_xml', securityId: 'mid', effectiveDate: '2026-06-30' }),
       mapping({ source: '13d_xml', securityId: 'future', effectiveDate: '2026-10-01' }),
     ];
-    expect(resolveHoldingSecurity(holding(), PERIOD, mappings).securityId).toBe('mid');
-    expect(resolveHoldingSecurity(holding(), '2025-12-31', mappings).securityId).toBe('old');
+    expect(resolveWith(holding(), PERIOD, mappings).securityId).toBe('mid');
+    expect(resolveWith(holding(), '2025-12-31', mappings).securityId).toBe('old');
     // A future-dated top-tier mapping does not block a lower tier that is already effective.
     const tiers = [mapping({ source: '13d_xml', effectiveDate: '2027-01-01' }), mapping({ source: 'company_tickers' })];
-    expect(resolveHoldingSecurity(holding(), PERIOD, tiers).source).toBe('company_tickers');
+    expect(resolveWith(holding(), PERIOD, tiers).source).toBe('company_tickers');
   });
 
   it('matches mappings that carry only a cusipHash, and holdings that carry only a cusipHash', () => {
     const hashed = mapping({ source: '13d_xml', cusip: undefined, cusipHash: hashCusip(CUSIP), securityId: 'hashed' });
-    expect(resolveHoldingSecurity(holding(), PERIOD, [hashed]).securityId).toBe('hashed');
+    expect(resolveWith(holding(), PERIOD, [hashed]).securityId).toBe('hashed');
     const hashOnlyHolding = holding({ cusip: undefined, cusipHash: hashCusip(CUSIP) });
-    expect(resolveHoldingSecurity(hashOnlyHolding, PERIOD, [mapping({ source: '13d_xml', securityId: 'raw' })]).securityId).toBe('raw');
+    expect(resolveWith(hashOnlyHolding, PERIOD, [mapping({ source: '13d_xml', securityId: 'raw' })]).securityId).toBe('raw');
   });
 
   it('fills a missing ticker or issuer CIK from company_tickers', () => {
@@ -157,7 +156,7 @@ describe('SecurityResolver priority', () => {
 
   it('never returns the raw CUSIP', () => {
     for (const mappings of [ALL_TIERS, []]) {
-      const resolved = resolveHoldingSecurity(holding(), PERIOD, mappings);
+      const resolved = resolveWith(holding(), PERIOD, mappings);
       expect(Object.keys(resolved)).not.toContain('cusip');
       expect(JSON.stringify(resolved)).not.toContain(CUSIP);
     }

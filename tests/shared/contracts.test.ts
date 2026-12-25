@@ -34,7 +34,6 @@ import {
   Form13fPortfolioStatusSchema,
   Form13fPositionSchema,
   Form13fQuarterLabelSchema,
-  Form13fSecurityMapRawInputSchema,
   Form13fSecurityMappingInputSchema,
   Form13fSharedHoldingSchema,
   Form13fUnitStatusSchema,
@@ -402,9 +401,12 @@ describe('tests/setup.ts offline guard', () => {
   });
   afterAll(() => new Promise<void>((resolve) => server.close(() => resolve())));
 
-  it('strips provider API keys and disables tracing', () => {
-    for (const key of ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'GOOGLE_API_KEY', 'LLAMA_CLOUD_API_KEY', 'LANGSMITH_API_KEY', 'OPENFIGI_API_KEY', 'ACTIVIST_ENABLE_LANGSMITH']) {
-      expect(process.env[key]).toBeUndefined();
+  it('strips provider API keys, database URLs and R2 settings, and disables tracing', () => {
+    for (const key of [
+      'ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'GOOGLE_API_KEY', 'LLAMA_CLOUD_API_KEY', 'LANGSMITH_API_KEY', 'OPENFIGI_API_KEY', 'ACTIVIST_ENABLE_LANGSMITH',
+      'DIRECT_URL', 'DATABASE_URL', 'R2_ACCOUNT_ID', 'R2_ENDPOINT', 'R2_BUCKET', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'R2_PREFIX',
+    ]) {
+      expect(process.env[key], key).toBeUndefined();
     }
     expect(process.env.LANGSMITH_TRACING).toBe('false');
     expect(process.env.LANGCHAIN_TRACING_V2).toBe('false');
@@ -619,7 +621,6 @@ describe('Phase 4 13F contracts', () => {
     });
     expect(bundle.filings[0]?.isSeedCohort).toBe(true);
     expect(bundle.filings[0]?.holdings[0]?.cusip).toBe('037833100');
-    expect(Form13fSecurityMapRawInputSchema).toBe(Form13fSecurityMappingInputSchema);
     expect(Form13fFilingRawInputSchema.safeParse({ ...RAW_FILING, isSeedCohort: false }).data?.isSeedCohort).toBe(false);
     expect(Form13fFilingRawInputSchema.safeParse({ ...RAW_FILING, periodOfReport: '09/30/2026' }).success).toBe(false);
     expect(Form13fFilingRawInputSchema.safeParse({ ...RAW_FILING, formType: '13F' }).success).toBe(false);

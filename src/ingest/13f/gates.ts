@@ -103,9 +103,9 @@ export interface ReferencePrice {
 export type ReferencePriceMap = Map<string, ReferencePrice>;
 
 export const PRIMARY_MIN_TRADES = 3;
-export const PRIMARY_MAX_DISPERSION = 0.35;
-export const PEER_MIN_FILINGS = 5;
-export const PEER_MAX_DISPERSION = 0.15;
+const PRIMARY_MAX_DISPERSION = 0.35;
+const PEER_MIN_FILINGS = 5;
+const PEER_MAX_DISPERSION = 0.15;
 
 export function referencePriceKey(securityId: string, quarterLabel: string): string {
   return `${securityId}|${quarterLabel}`;
@@ -210,8 +210,8 @@ export function computePeerReferencePrices(
 // Gate A: unit scale
 // ---------------------------------------------------------------------------
 
-export const BAND_1X: readonly [number, number] = [0.5, 2.0];
-export const BAND_1000X: readonly [number, number] = [0.0005, 0.002];
+const BAND_1X: readonly [number, number] = [0.5, 2.0];
+const BAND_1000X: readonly [number, number] = [0.0005, 0.002];
 const ACCEPT_1X: readonly [number, number] = [0.25, 4.0];
 const ACCEPT_1000X: readonly [number, number] = [0.00025, 0.004];
 const MAX_RATIO_DISPERSION = 0.25;
@@ -230,7 +230,7 @@ const within = (x: number, [lo, hi]: readonly [number, number]) => x >= lo && x 
 const countWithin = (ratios: number[], band: readonly [number, number]) => ratios.filter((r) => within(r, band)).length;
 
 /** Computes the anchor ratios `(sumValue / sumShares) / P_ref` per resolved security. */
-export function computeUnitRatios(entry: ResolvedFiling, refPrices: ReadonlyMap<string, ReferencePrice>): number[] {
+function computeUnitRatios(entry: ResolvedFiling, refPrices: ReadonlyMap<string, ReferencePrice>): number[] {
   const quarterLabel = periodToQuarterLabel(entry.filing.periodOfReport);
   const ratios: number[] = [];
   for (const [securityId, sum] of shareAggregates(entry)) {
@@ -295,8 +295,6 @@ const ANCHORED: ReadonlySet<Form13fUnitStatus> = new Set(['verified_anchored_1x'
 // ---------------------------------------------------------------------------
 // Bundle evaluation
 // ---------------------------------------------------------------------------
-
-export type { EvaluatedHoldingRow, EvaluatedManagerQuarter };
 
 export interface Form13fBundleEvaluation {
   managerQuarters: EvaluatedManagerQuarter[];
