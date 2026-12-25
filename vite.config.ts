@@ -17,7 +17,7 @@ function copyOgImage(): Plugin {
       root = config.root;
       outDir = config.build.outDir;
     },
-    closeBundle() {
+    writeBundle() {
       const source = resolve(root, 'docs/assets/og-image.png');
       if (!existsSync(source)) return;
       const targetDir = resolve(root, outDir);
