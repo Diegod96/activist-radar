@@ -1,0 +1,81 @@
+name: Refresh SEC data
+
+# Security rules for this job:
+# - It runs on main only. Also limit the activist-radar-refresh environment to the main branch,
+#   because a branch can edit the `if` below.
+# - It never restores or saves a cache, so no other run can plant files that it would execute.
+# - Each secret goes only to the step that uses it.
+
+on:
+  workflow_dispatch:
+  # Do not enable until the setup steps in docs/refresh.md are done.
+  # schedule:
+  #   - cron: '17 9 * * *' # daily, 09:17 UTC
+
+permissions:
+  contents: read
+
+jobs:
+  refresh:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    environment: activist-radar-refresh
+    # Never two at once, and never stop one halfway.
+    concurrency:
+      group: activist-radar-refresh
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22.14.0
+          package-manager-cache: false
+      - name: Enable pnpm via Corepack
+        run: corepack enable && corepack prepare pnpm@10.33.0 --activate
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Verify required refresh configuration
+        # Only true or false reaches this step, never a value.
+        env:
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT != '' }}
+          DIRECT_URL: ${{ secrets.DIRECT_URL != '' }}
+          R2_BUCKET: ${{ vars.R2_BUCKET != '' }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID != '' }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY != '' }}
+          R2_ACCOUNT_ID_OR_R2_ENDPOINT: ${{ secrets.R2_ACCOUNT_ID != '' || secrets.R2_ENDPOINT != '' }}
+        run: |
+          missing=""
+          for var in SEC_USER_AGENT DIRECT_URL R2_BUCKET R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY R2_ACCOUNT_ID_OR_R2_ENDPOINT; do
+            if [ "${!var}" != true ]; then
+              missing="$missing $var"
+            fi
+          done
+          if [ -n "$missing" ]; then
+            echo "Missing from the activist-radar-refresh environment:$missing" >&2
+            exit 1
+          fi
+      - name: Refresh SEC data and publish
+        env:
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+          DIRECT_URL: ${{ secrets.DIRECT_URL }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_PREFIX: ${{ vars.R2_PREFIX }}
+          ACTIVIST_13F_MODE: ${{ vars.ACTIVIST_13F_MODE }}
+          ACTIVIST_REPLACE_SAMPLE: ${{ vars.ACTIVIST_REPLACE_SAMPLE }}
+          # Used only when ACTIVIST_REFRESH_EXTRACT is true. Set the key for the chosen provider.
+          ACTIVIST_REFRESH_EXTRACT: ${{ vars.ACTIVIST_REFRESH_EXTRACT }}
+          ACTIVIST_AI_PROFILE: ${{ vars.ACTIVIST_AI_PROFILE }}
+          ANTHROPIC_API_KEY: ${{ vars.ACTIVIST_REFRESH_EXTRACT == 'true' && secrets.ANTHROPIC_API_KEY || '' }}
+          OPENAI_API_KEY: ${{ vars.ACTIVIST_REFRESH_EXTRACT == 'true' && secrets.OPENAI_API_KEY || '' }}
+          GOOGLE_API_KEY: ${{ vars.ACTIVIST_REFRESH_EXTRACT == 'true' && secrets.GOOGLE_API_KEY || '' }}
+        run: |
+          # GitHub passes an unset variable as an empty string, which the app rejects as a profile.
+          if [ -z "$ACTIVIST_AI_PROFILE" ]; then unset ACTIVIST_AI_PROFILE; fi
+          pnpm refresh --data-dir /tmp/activist-radar-data
