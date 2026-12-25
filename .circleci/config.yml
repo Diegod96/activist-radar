@@ -48,6 +48,8 @@ jobs:
     docker:
       - image: cimg/node:22.14
     resource_class: medium
+    # Each container runs a third of the test files. The first also runs the type check and builds.
+    parallelism: 3
     environment:
       # Node sees more CPUs than this container's 2. The extra Vitest workers exhaust its 4 GB and get killed.
       VITEST_MAX_WORKERS: 2
@@ -69,13 +71,13 @@ jobs:
             - .pnpm-store
       - run:
           name: Typecheck
-          command: pnpm typecheck
+          command: if [ "${CIRCLE_NODE_INDEX:-0}" = 0 ]; then pnpm typecheck; fi
       - run:
           name: Test (offline)
-          command: pnpm test
+          command: pnpm test --shard="$((CIRCLE_NODE_INDEX + 1))/$CIRCLE_NODE_TOTAL"
       - run:
           name: Build web and demo bundles
-          command: pnpm build:web && pnpm build:demo
+          command: if [ "${CIRCLE_NODE_INDEX:-0}" = 0 ]; then pnpm build:web && pnpm build:demo; fi
 
   refresh:
     # Form 13F archives need the 15 GB of a large VM (4 vCPU, 20 credits/min).
