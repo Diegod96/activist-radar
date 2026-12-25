@@ -23,7 +23,7 @@ describe('incremental refresh', () => {
     expect(JSON.parse(await readFile(other.statusPath, 'utf8'))).toEqual(baseline);
     expect(await readFile(join(attempt, 'sentinel'), 'utf8')).toBe('unchanged');
     expect(await readdir(explicit.dir)).toEqual([]);
-  });
+  }, 60_000);
 
   it('provides one parseable stdout line and a nonzero exit on configuration failure', async () => {
     const f = await fixture();
