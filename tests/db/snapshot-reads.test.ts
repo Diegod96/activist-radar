@@ -56,17 +56,25 @@ it('answers every read with one statement', async () => {
     return result!;
   };
 
+  /** The manifest can be hundreds of kilobytes, so only the release and health routes may fetch it. */
+  const dataRead = async <T>(read: () => Promise<T>): Promise<NonNullable<T>> => {
+    const result = await once(read);
+    expect(statements[0]).not.toContain('manifest_json');
+    return result;
+  };
+
   const { releaseId } = await once(() => manager.getCurrentInfo());
   await once(() => manager.getReleaseInfo(releaseId));
-  await once(() => manager.getOverview({ q: 'a', pillar: '13d', status: 'verified' }));
-  const campaign = (await once(() => manager.getCampaigns({ releaseId }))).data.campaigns[0]!;
-  await once(() => manager.getCampaignDetail(campaign.campaignKey));
-  const cluster = (await once(() => manager.getClusters())).data.clusters[0]!;
-  await once(() => manager.getClusterDetail(cluster.clusterId));
-  const edge = (await once(() => manager.getOverlap())).data.edges[0]!;
+  await dataRead(async () => (await manager.refresh(), true));
+  await dataRead(() => manager.getOverview({ q: 'a', pillar: '13d', status: 'verified' }));
+  const campaign = (await dataRead(() => manager.getCampaigns({ releaseId }))).data.campaigns[0]!;
+  await dataRead(() => manager.getCampaignDetail(campaign.campaignKey));
+  const cluster = (await dataRead(() => manager.getClusters())).data.clusters[0]!;
+  await dataRead(() => manager.getClusterDetail(cluster.clusterId));
+  const edge = (await dataRead(() => manager.getOverlap())).data.edges[0]!;
   const issuer = edge.sharedHoldings[0]!.issuerCik!;
-  expect((await once(() => manager.getOverlap({ q: edge.managerAName, issuer }))).data.edges.length).toBeGreaterThan(0);
-  await once(() => manager.getOverlapEdgeDetail(edge.edgeId));
-  await once(() => manager.getManagerHoldings(edge.managerACik));
-  await once(() => manager.getTickerPivot(issuer));
+  expect((await dataRead(() => manager.getOverlap({ q: edge.managerAName, issuer }))).data.edges.length).toBeGreaterThan(0);
+  await dataRead(() => manager.getOverlapEdgeDetail(edge.edgeId));
+  await dataRead(() => manager.getManagerHoldings(edge.managerACik));
+  await dataRead(() => manager.getTickerPivot(issuer));
 });
