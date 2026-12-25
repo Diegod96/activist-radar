@@ -1,9 +1,9 @@
 /**
  * Read side of the release pipeline backed by Postgres (`pg.Pool`) or local PGlite.
  *
- * Every table is explicitly qualified as `activist_radar.<table>`, and every query method
- * executes inside a `REPEATABLE READ READ ONLY` transaction so concurrent publishes and
- * pruning never tear an in-flight read.
+ * Every table is explicitly qualified as `activist_radar.<table>`. Every read is one SQL statement:
+ * a statement sees a single snapshot, so concurrent publishes and pruning never tear it, and it costs
+ * one network round trip where a transaction with several queries costs one per step.
  */
 import {
   AmendmentTransitionSchema,
@@ -44,6 +44,7 @@ import {
   type CampaignsListData,
   type CampaignsQueryOptions,
   type ClusterDetailQueryOptions,
+  type ClusterWindow,
   type ClustersListData,
   type ClusterOfficerSummary,
   type ClustersQueryOptions,
@@ -73,21 +74,21 @@ import {
   type TickerPivotData,
   type TickerPivotQueryOptions,
 } from '../shared/contracts.ts';
-import { openDatabase, type DatabaseHandle, type SqlExecutor } from './pg-client.ts';
+import { openDatabase, type DatabaseHandle } from './pg-client.ts';
 
 interface SnapshotManagerOptions {
   releasesDir?: string;
   databaseUrl?: string;
   /** Kept for compatibility with existing callers; Postgres reads are always live. */
   pollIntervalMs?: number;
-  onBeforeQuery?: (releaseId: string) => Promise<void> | void;
 }
 
 type Row = Record<string, unknown>;
 
-interface PointerState {
-  current: SnapshotHandleInfo;
-  retained: SnapshotHandleInfo[];
+/** The release a read ran against. Data reads skip its manifest, which lists every build input. */
+interface SelectedRelease {
+  releaseId: string;
+  builtAt: string;
 }
 
 function parseManifest(raw: unknown): ReleaseManifest {
@@ -95,46 +96,64 @@ function parseManifest(raw: unknown): ReleaseManifest {
   return ReleaseManifestSchema.parse(value);
 }
 
-async function readPointerState(conn: SqlExecutor): Promise<PointerState | null> {
-  const pointerRows = await conn.query<{
-    current_release_id: string;
-    previous_release_id: string | null;
-  }>('SELECT current_release_id, previous_release_id FROM activist_radar.release_pointer WHERE id = TRUE');
-  const ptr = pointerRows[0];
-  if (!ptr) return null;
+/** Resolves the pointer and the selected release: `$1` when it is still retained, or the current one when null. */
+const SELECTED_RELEASE_CTES = `
+  pointer AS (
+    SELECT p.current_release_id, prev.release_id AS previous_release_id
+    FROM activist_radar.release_pointer p
+    LEFT JOIN activist_radar.releases prev
+      ON prev.release_id = p.previous_release_id AND prev.release_id <> p.current_release_id
+    WHERE p.id = TRUE
+  ),
+  selected AS (
+    SELECT r.release_id, r.built_at
+    FROM pointer p
+    JOIN activist_radar.releases r ON r.release_id = coalesce($1::TEXT, p.current_release_id)
+    WHERE r.release_id IN (p.current_release_id, p.previous_release_id)
+  )`;
 
-  const ids =
-    ptr.previous_release_id && ptr.previous_release_id !== ptr.current_release_id
-      ? [ptr.current_release_id, ptr.previous_release_id]
-      : [ptr.current_release_id];
+/** The selected release's ID, for use inside a `ReadPlan`. */
+const RELEASE = '(SELECT release_id FROM selected)';
 
-  const releaseRows =
-    ids.length === 2
-      ? await conn.query<{ release_id: string; built_at: string; manifest_json: unknown }>(
-          'SELECT release_id, built_at, manifest_json FROM activist_radar.releases WHERE release_id IN ($1, $2)',
-          ids,
-        )
-      : await conn.query<{ release_id: string; built_at: string; manifest_json: unknown }>(
-          'SELECT release_id, built_at, manifest_json FROM activist_radar.releases WHERE release_id = $1',
-          [ids[0]],
-        );
+/** Adds a parameter to the statement and returns its placeholder. */
+type AddParam = (value: unknown) => string;
 
-  const byId = new Map<string, SnapshotHandleInfo>();
-  for (const row of releaseRows) {
-    byId.set(row.release_id, {
-      releaseId: row.release_id,
-      builtAt: row.built_at,
-      manifest: parseManifest(row.manifest_json),
-    });
-  }
+/** Result sets to read together, keyed by name. */
+interface ReadPlan<K extends string> {
+  /** Lookups that several sets share. */
+  ctes?: string;
+  sets: Record<K, string>;
+  /** A set that can reach megabytes. It streams as ordinary rows, which is faster than one large JSON value. */
+  streamed?: K;
+}
 
-  const current = byId.get(ptr.current_release_id);
-  if (!current) return null;
-  const previous = ptr.previous_release_id && ptr.previous_release_id !== ptr.current_release_id
-    ? (byId.get(ptr.previous_release_id) ?? null)
-    : null;
-  const retained = previous ? [current, previous] : [current];
-  return { current, retained };
+type ResultSets<K extends string> = Record<K, Row[]>;
+
+/**
+ * Combines a plan into one statement. The first row carries the release and every other set as a JSON
+ * array; the streamed set's rows follow. Each set keeps the order of its own query.
+ */
+function buildReadSql<K extends string>({ ctes, sets, streamed }: ReadPlan<K>): string {
+  const columns = Object.entries<string>(sets)
+    .filter(([name]) => name !== streamed)
+    .map(([name, sql]) => `(SELECT json_agg(result_row) FROM (${sql}) result_row) AS "set_${name}"`);
+  const header = `
+    SELECT ${[
+      'p.current_release_id AS header_current_id',
+      'p.previous_release_id AS header_previous_id',
+      's.release_id AS header_release_id',
+      's.built_at AS header_built_at',
+      ...columns,
+    ].join(',\n')}
+    FROM pointer p LEFT JOIN selected s ON TRUE`;
+  const withSql = `WITH ${SELECTED_RELEASE_CTES}${ctes ? `, ${ctes}` : ''}`;
+  if (!streamed) return `${withSql} ${header}`;
+  return `${withSql}
+    SELECT * FROM (${header}) header
+    FULL JOIN (
+      SELECT row_number() OVER () AS streamed_order, ordered.* FROM (${sets[streamed]}) ordered
+    ) streamed ON FALSE
+    ORDER BY streamed_order ASC NULLS FIRST`;
 }
 
 const SUMMARY_SQL = `
@@ -146,14 +165,13 @@ const SUMMARY_SQL = `
     (COUNT(*) FILTER (WHERE pillar = 'form4'))::INTEGER AS form4,
     (COUNT(*) FILTER (WHERE pillar = '13f'))::INTEGER AS f13
   FROM activist_radar.overview_items
-  WHERE release_id = $1`;
+  WHERE release_id = ${RELEASE}`;
 
 const ITEM_COLUMNS =
   'id, issuer_cik, ticker, issuer_name, pillar, headline, filed_at, status, withheld_reason, edgar_url';
 
 export class SnapshotManager implements SnapshotReaderInterface {
   private readonly options: SnapshotManagerOptions;
-  private readonly onBeforeQuery: SnapshotManagerOptions['onBeforeQuery'];
   private db: DatabaseHandle | null = null;
   private openPromise: Promise<DatabaseHandle> | null = null;
   private cachedRetainedIds: string[] = [];
@@ -161,7 +179,6 @@ export class SnapshotManager implements SnapshotReaderInterface {
 
   constructor(options: SnapshotManagerOptions) {
     this.options = options;
-    this.onBeforeQuery = options.onBeforeQuery;
   }
 
   async start(): Promise<void> {
@@ -172,25 +189,15 @@ export class SnapshotManager implements SnapshotReaderInterface {
 
   async refresh(): Promise<void> {
     if (this.closed) return;
-    const db = await this.ensureDb();
-    const state = await db.withConnection((conn) => readPointerState(conn));
-    this.cachedRetainedIds = state ? state.retained.map((h) => h.releaseId) : [];
+    await this.readRow(null, () => ({ sets: {} }));
   }
 
   async getCurrentInfo(): Promise<SnapshotHandleInfo | null> {
-    if (this.closed) return null;
-    const db = await this.ensureDb();
-    const state = await db.withConnection((conn) => readPointerState(conn));
-    this.cachedRetainedIds = state ? state.retained.map((h) => h.releaseId) : [];
-    return state?.current ?? null;
+    return this.closed ? null : this.readInfo(null);
   }
 
   async getReleaseInfo(releaseId: string): Promise<SnapshotHandleInfo | null> {
-    if (this.closed) return null;
-    const db = await this.ensureDb();
-    const state = await db.withConnection((conn) => readPointerState(conn));
-    this.cachedRetainedIds = state ? state.retained.map((h) => h.releaseId) : [];
-    return state?.retained.find((candidate) => candidate.releaseId === releaseId) ?? null;
+    return this.closed ? null : this.readInfo(releaseId);
   }
 
   getRetainedReleaseIds(): string[] {
@@ -198,85 +205,70 @@ export class SnapshotManager implements SnapshotReaderInterface {
   }
 
   async getOverview(options?: OverviewQueryOptions): Promise<ApiEnvelope<OverviewData>> {
-    return this.withSelectedRelease(options?.releaseId, async (conn, info) => ({
-      releaseId: info.releaseId,
-      builtAt: info.builtAt,
-      data: await queryOverview(conn, info.releaseId, options),
-    }));
+    return this.read(options?.releaseId, (param) => overviewPlan(param, options), toOverview);
   }
 
   async getCampaigns(options?: CampaignsQueryOptions): Promise<ApiEnvelope<CampaignsListData>> {
-    return this.withSelectedRelease(options?.releaseId, async (conn, info) => ({
-      releaseId: info.releaseId,
-      builtAt: info.builtAt,
-      data: await queryCampaigns(conn, info.releaseId, options),
-    }));
+    return this.read(options?.releaseId, (param) => campaignsPlan(param, options), toCampaigns);
   }
 
   async getCampaignDetail(
     campaignKey: string,
     options?: CampaignDetailQueryOptions,
   ): Promise<ApiEnvelope<CampaignDetail> | null> {
-    return this.withSelectedRelease(options?.releaseId, async (conn, info) => {
-      const data = await queryCampaignDetail(conn, info.releaseId, campaignKey);
-      return data ? { releaseId: info.releaseId, builtAt: info.builtAt, data } : null;
-    });
+    return found(await this.read(options?.releaseId, (param) => campaignDetailPlan(param, campaignKey), toCampaignDetail));
   }
 
   async getClusters(options?: ClustersQueryOptions): Promise<ApiEnvelope<ClustersListData>> {
-    return this.withSelectedRelease(options?.releaseId, async (conn, info) => ({
-      releaseId: info.releaseId,
-      builtAt: info.builtAt,
-      data: await queryClusters(conn, info.releaseId, options),
-    }));
+    const window = options?.window ?? '14d';
+    return this.read(options?.releaseId, (param) => clustersPlan(param, window, options), (sets) => toClusters(sets, window));
   }
 
   async getClusterDetail(
     clusterId: string,
     options?: ClusterDetailQueryOptions,
   ): Promise<ApiEnvelope<Form4ClusterDetail> | null> {
-    return this.withSelectedRelease(options?.releaseId, async (conn, info) => {
-      const data = await queryClusterDetail(conn, info.releaseId, clusterId);
-      return data ? { releaseId: info.releaseId, builtAt: info.builtAt, data } : null;
-    });
+    return found(await this.read(options?.releaseId, (param) => clusterDetailPlan(param, clusterId), toClusterDetail));
   }
 
   async getOverlap(options?: OverlapQueryOptions): Promise<ApiEnvelope<OverlapListData>> {
-    return this.withSelectedRelease(options?.releaseId, async (conn, info) => ({
-      releaseId: info.releaseId,
-      builtAt: info.builtAt,
-      data: await queryOverlap(conn, info.releaseId, options),
-    }));
+    return this.read(options?.releaseId, (param) => overlapPlan(param, options), (sets) => toOverlap(sets, options));
   }
 
   async getOverlapEdgeDetail(
     edgeId: string,
     options?: OverlapEdgeDetailQueryOptions,
   ): Promise<ApiEnvelope<OverlapEdgeDetail> | null> {
-    return this.withSelectedRelease(options?.releaseId, async (conn, info) => {
-      const data = await queryOverlapEdgeDetail(conn, info.releaseId, edgeId, Boolean(options?.commonStockOnly));
-      return data ? { releaseId: info.releaseId, builtAt: info.builtAt, data } : null;
-    });
+    const commonStockOnly = Boolean(options?.commonStockOnly);
+    return found(
+      await this.read(options?.releaseId, (param) => overlapEdgeDetailPlan(param, edgeId, commonStockOnly), toOverlapEdgeDetail),
+    );
   }
 
   async getManagerHoldings(
     managerCik: string,
     options?: ManagerHoldingsQueryOptions,
   ): Promise<ApiEnvelope<ManagerHoldingsDetail> | null> {
-    return this.withSelectedRelease(options?.releaseId, async (conn, info) => {
-      const data = await queryManagerHoldings(conn, info.releaseId, managerCik, options);
-      return data ? { releaseId: info.releaseId, builtAt: info.builtAt, data } : null;
-    });
+    return found(
+      await this.read(
+        options?.releaseId,
+        (param) => managerHoldingsPlan(param, managerCik, options),
+        (sets) => toManagerHoldings(sets, Boolean(options?.commonStockOnly)),
+      ),
+    );
   }
 
   async getTickerPivot(
     issuerCik: string,
     options?: TickerPivotQueryOptions,
   ): Promise<ApiEnvelope<TickerPivotData> | null> {
-    return this.withSelectedRelease(options?.releaseId, async (conn, info) => {
-      const data = await queryTickerPivot(conn, info.releaseId, issuerCik, options);
-      return data ? { releaseId: info.releaseId, builtAt: info.builtAt, data } : null;
-    });
+    return found(
+      await this.read(
+        options?.releaseId,
+        (param) => tickerPivotPlan(param, issuerCik, options),
+        (sets) => toTickerPivot(sets, issuerCik),
+      ),
+    );
   }
 
   async close(): Promise<void> {
@@ -307,33 +299,65 @@ export class SnapshotManager implements SnapshotReaderInterface {
     return this.openPromise;
   }
 
-  private async withSelectedRelease<T>(
-    requestedReleaseId: string | undefined,
-    run: (conn: SqlExecutor, info: SnapshotHandleInfo) => Promise<T>,
-  ): Promise<T> {
+  /** Runs one statement; null when nothing is published, `release: null` when the requested release is gone. */
+  private async readRow<K extends string>(
+    requestedReleaseId: string | null,
+    buildPlan: (param: AddParam) => ReadPlan<K>,
+  ): Promise<{ currentReleaseId: string; release: SelectedRelease | null; sets: ResultSets<K> } | null> {
+    const params: unknown[] = [requestedReleaseId];
+    const plan = buildPlan((value) => `$${params.push(value)}`);
     const db = await this.ensureDb();
-    return db.withReadTransaction(async (conn) => {
-      const state = await readPointerState(conn);
-      if (!state) {
-        this.cachedRetainedIds = [];
-        throw new NoReleasePublishedError();
-      }
-      this.cachedRetainedIds = state.retained.map((h) => h.releaseId);
-      const selected = requestedReleaseId
-        ? state.retained.find((h) => h.releaseId === requestedReleaseId)
-        : state.current;
-      if (!selected) {
-        throw new ReleaseEvictedError(requestedReleaseId!, state.current.releaseId);
-      }
-      await this.onBeforeQuery?.(selected.releaseId);
-      return run(conn, selected);
-    });
+    const [header, ...streamedRows] = await db.withConnection((conn) => conn.query(buildReadSql(plan), params));
+    if (!header) {
+      this.cachedRetainedIds = [];
+      return null;
+    }
+    const currentReleaseId = String(header.header_current_id);
+    const previousReleaseId = header.header_previous_id;
+    this.cachedRetainedIds = previousReleaseId === null ? [currentReleaseId] : [currentReleaseId, String(previousReleaseId)];
+    return {
+      currentReleaseId,
+      release:
+        header.header_release_id === null
+          ? null
+          : { releaseId: String(header.header_release_id), builtAt: String(header.header_built_at) },
+      sets: Object.fromEntries(
+        Object.keys(plan.sets).map((name) => [
+          name,
+          name === plan.streamed ? streamedRows : jsonArray(header[`set_${name}`]),
+        ]),
+      ) as ResultSets<K>,
+    };
+  }
+
+  private async readInfo(releaseId: string | null): Promise<SnapshotHandleInfo | null> {
+    const result = await this.readRow(releaseId, () => ({
+      sets: { manifest: `SELECT manifest_json FROM activist_radar.releases WHERE release_id = ${RELEASE}` },
+    }));
+    const row = result?.sets.manifest[0];
+    return result?.release && row ? { ...result.release, manifest: parseManifest(row.manifest_json) } : null;
+  }
+
+  private async read<K extends string, T>(
+    requestedReleaseId: string | undefined,
+    buildPlan: (param: AddParam) => ReadPlan<K>,
+    toData: (sets: ResultSets<K>) => T,
+  ): Promise<ApiEnvelope<T>> {
+    const result = await this.readRow(requestedReleaseId || null, buildPlan);
+    if (!result) throw new NoReleasePublishedError();
+    if (!result.release) throw new ReleaseEvictedError(requestedReleaseId!, result.currentReleaseId);
+    return { ...result.release, data: toData(result.sets) };
   }
 }
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+/** Turns an envelope around missing data into the null that routes answer with 404. */
+function found<T>(envelope: ApiEnvelope<T | null>): ApiEnvelope<T> | null {
+  return envelope.data === null ? null : { ...envelope, data: envelope.data };
+}
 
 function jsonArray(value: unknown): unknown[] {
   if (Array.isArray(value)) return value;
@@ -360,37 +384,34 @@ function groupBy<T>(entries: ReadonlyArray<readonly [string, T]>): Map<string, T
 // Phase 0: Overview
 // ---------------------------------------------------------------------------
 
-async function queryOverview(
-  conn: SqlExecutor,
-  releaseId: string,
-  options: OverviewQueryOptions | undefined,
-): Promise<OverviewData> {
-  const where: string[] = ['release_id = $1'];
-  const params: unknown[] = [releaseId];
-  let idx = 2;
+function overviewPlan(param: AddParam, options: OverviewQueryOptions | undefined): ReadPlan<'summary' | 'items'> {
+  const where: string[] = [`release_id = ${RELEASE}`];
 
   const q = options?.q?.trim().toLowerCase();
   if (q) {
-    const p = `$${idx++}`;
+    const p = param(q);
     where.push(
       `(strpos(lower(coalesce(ticker, '')), ${p}) > 0 OR strpos(lower(issuer_name), ${p}) > 0 OR strpos(lower(issuer_cik), ${p}) > 0 OR strpos(lower(headline), ${p}) > 0)`,
     );
-    params.push(q);
   }
   if (options?.pillar) {
-    where.push(`pillar = $${idx++}`);
-    params.push(options.pillar);
+    where.push(`pillar = ${param(options.pillar)}`);
   }
   if (options?.status) {
-    where.push(`status = $${idx++}`);
-    params.push(options.status);
+    where.push(`status = ${param(options.status)}`);
   }
 
-  const itemsSql = `SELECT ${ITEM_COLUMNS} FROM activist_radar.overview_items WHERE ${where.join(' AND ')} ORDER BY filed_at DESC, id ASC`;
-  const summaryRows = await conn.query(SUMMARY_SQL, [releaseId]);
-  const summaryRow = summaryRows[0] ?? {};
-  const itemRows = await conn.query(itemsSql, params);
+  return {
+    streamed: 'items',
+    sets: {
+      summary: SUMMARY_SQL,
+      items: `SELECT ${ITEM_COLUMNS} FROM activist_radar.overview_items WHERE ${where.join(' AND ')} ORDER BY filed_at DESC, id ASC`,
+    },
+  };
+}
 
+function toOverview(sets: ResultSets<'summary' | 'items'>): OverviewData {
+  const summaryRow = sets.summary[0] ?? {};
   return {
     summary: {
       totalItems: Number(summaryRow.total_items ?? 0),
@@ -402,7 +423,7 @@ async function queryOverview(
         f13: Number(summaryRow.f13 ?? 0),
       },
     },
-    items: itemRows.map(rowToItem),
+    items: sets.items.map(rowToItem),
   };
 }
 
@@ -436,51 +457,48 @@ const CAMPAIGNS_SUMMARY_SQL = `
     (COUNT(*) FILTER (WHERE ${HAS_EXHIBIT_WARNING_SQL}))::INTEGER AS with_exhibit_warnings_count,
     (COUNT(*) FILTER (WHERE has_13g_switch))::INTEGER AS switch_from_13g_count
   FROM activist_radar.campaigns_13d
-  WHERE release_id = $1`;
+  WHERE release_id = ${RELEASE}`;
 
 const CAMPAIGN_COLUMNS = `campaign_key, issuer_cik, ticker, issuer_name, lead_reporting_group_key, lead_activist_name,
   latest_form_type, latest_amendment_no, latest_filing_date, latest_acceptance_time, filing_count, exhibit_count,
   has_13g_switch, pre_xml_legacy_base, uncertainty_state, extraction_scope, exhibit_warnings_json,
   resolved_exhibits_digest, latest_edgar_url, extraction_status, catalyst_count`;
 
-async function queryCampaigns(
-  conn: SqlExecutor,
-  releaseId: string,
-  options: CampaignsQueryOptions | undefined,
-): Promise<CampaignsListData> {
-  const where: string[] = ['release_id = $1'];
-  const params: unknown[] = [releaseId];
-  let idx = 2;
+function campaignsPlan(param: AddParam, options: CampaignsQueryOptions | undefined): ReadPlan<'summary' | 'campaigns'> {
+  const where: string[] = [`release_id = ${RELEASE}`];
 
   const q = options?.q?.trim().toLowerCase();
   if (q) {
-    const p = `$${idx++}`;
+    const p = param(q);
     where.push(
       `(strpos(lower(coalesce(ticker, '')), ${p}) > 0 OR strpos(lower(issuer_name), ${p}) > 0 OR strpos(lower(issuer_cik), ${p}) > 0` +
         ` OR strpos(lower(lead_activist_name), ${p}) > 0 OR strpos(lower(campaign_key), ${p}) > 0)`,
     );
-    params.push(q);
   }
   if (options?.uncertaintyState) {
-    where.push(`uncertainty_state = $${idx++}`);
-    params.push(options.uncertaintyState);
+    where.push(`uncertainty_state = ${param(options.uncertaintyState)}`);
   }
   if (options?.hasExhibitWarning === 'true') where.push(HAS_EXHIBIT_WARNING_SQL);
   if (options?.hasExhibitWarning === 'false') where.push(`NOT ${HAS_EXHIBIT_WARNING_SQL}`);
   if (options?.extractionStatus) {
-    where.push(`extraction_status = $${idx++}`);
-    params.push(options.extractionStatus);
+    where.push(`extraction_status = ${param(options.extractionStatus)}`);
   }
   if (options?.issuer) {
-    where.push(`issuer_cik = $${idx++}`);
-    params.push(options.issuer);
+    where.push(`issuer_cik = ${param(options.issuer)}`);
   }
 
-  const listSql = `SELECT ${CAMPAIGN_COLUMNS} FROM activist_radar.campaigns_13d WHERE ${where.join(' AND ')}
-    ORDER BY CAST(latest_acceptance_time AS TIMESTAMPTZ) DESC, campaign_key ASC`;
+  return {
+    streamed: 'campaigns',
+    sets: {
+      summary: CAMPAIGNS_SUMMARY_SQL,
+      campaigns: `SELECT ${CAMPAIGN_COLUMNS} FROM activist_radar.campaigns_13d WHERE ${where.join(' AND ')}
+        ORDER BY CAST(latest_acceptance_time AS TIMESTAMPTZ) DESC, campaign_key ASC`,
+    },
+  };
+}
 
-  const s = (await conn.query(CAMPAIGNS_SUMMARY_SQL, [releaseId]))[0] ?? {};
-  const rows = await conn.query(listSql, params);
+function toCampaigns(sets: ResultSets<'summary' | 'campaigns'>): CampaignsListData {
+  const s = sets.summary[0] ?? {};
   return CampaignsListDataSchema.parse({
     summary: {
       totalCampaigns: Number(s.total_campaigns ?? 0),
@@ -490,57 +508,39 @@ async function queryCampaigns(
       withExhibitWarningsCount: Number(s.with_exhibit_warnings_count ?? 0),
       switchFrom13gCount: Number(s.switch_from_13g_count ?? 0),
     },
-    campaigns: rows.map(rowToCampaignSummary),
+    campaigns: sets.campaigns.map(rowToCampaignSummary),
   });
 }
 
-async function queryCampaignDetail(
-  conn: SqlExecutor,
-  releaseId: string,
-  campaignKey: string,
-): Promise<CampaignDetail | null> {
-  const campaignRow = (
-    await conn.query(
-      `SELECT ${CAMPAIGN_COLUMNS} FROM activist_radar.campaigns_13d WHERE release_id = $1 AND campaign_key = $2`,
-      [releaseId, campaignKey],
-    )
-  )[0];
+type CampaignDetailSet = 'campaign' | 'filings' | 'persons' | 'exhibits' | 'paragraphs' | 'transitions' | 'extraction';
+
+function campaignDetailPlan(param: AddParam, campaignKey: string): ReadPlan<CampaignDetailSet> {
+  const match = `WHERE release_id = ${RELEASE} AND campaign_key = ${param(campaignKey)}`;
+  return {
+    sets: {
+      campaign: `SELECT ${CAMPAIGN_COLUMNS} FROM activist_radar.campaigns_13d ${match}`,
+      filings: `SELECT * FROM activist_radar.campaign_filings_13d ${match} ORDER BY filing_order ASC`,
+      persons: `SELECT * FROM activist_radar.campaign_reporting_persons_13d ${match} ORDER BY accession ASC, row_index ASC`,
+      exhibits: `SELECT * FROM activist_radar.campaign_exhibits_13d ${match} ORDER BY accession ASC, exhibit_index ASC`,
+      paragraphs: `SELECT * FROM activist_radar.campaign_paragraphs_13d ${match} ORDER BY history_order ASC`,
+      transitions: `SELECT * FROM activist_radar.campaign_transitions_13d ${match} ORDER BY transition_order ASC`,
+      extraction: `SELECT * FROM activist_radar.campaign_extractions_13d ${match}`,
+    },
+  };
+}
+
+function toCampaignDetail(sets: ResultSets<CampaignDetailSet>): CampaignDetail | null {
+  const campaignRow = sets.campaign[0];
   if (!campaignRow) return null;
   const campaign = rowToCampaignSummary(campaignRow);
+  const extractionRow = sets.extraction[0];
 
-  const filingRows = await conn.query(
-    'SELECT * FROM activist_radar.campaign_filings_13d WHERE release_id = $1 AND campaign_key = $2 ORDER BY filing_order ASC',
-    [releaseId, campaignKey],
-  );
-  const personRows = await conn.query(
-    'SELECT * FROM activist_radar.campaign_reporting_persons_13d WHERE release_id = $1 AND campaign_key = $2 ORDER BY accession ASC, row_index ASC',
-    [releaseId, campaignKey],
-  );
-  const exhibitRows = await conn.query(
-    'SELECT * FROM activist_radar.campaign_exhibits_13d WHERE release_id = $1 AND campaign_key = $2 ORDER BY accession ASC, exhibit_index ASC',
-    [releaseId, campaignKey],
-  );
-  const paragraphRows = await conn.query(
-    'SELECT * FROM activist_radar.campaign_paragraphs_13d WHERE release_id = $1 AND campaign_key = $2 ORDER BY history_order ASC',
-    [releaseId, campaignKey],
-  );
-  const transitionRows = await conn.query(
-    'SELECT * FROM activist_radar.campaign_transitions_13d WHERE release_id = $1 AND campaign_key = $2 ORDER BY transition_order ASC',
-    [releaseId, campaignKey],
-  );
-  const extractionRow = (
-    await conn.query(
-      'SELECT * FROM activist_radar.campaign_extractions_13d WHERE release_id = $1 AND campaign_key = $2',
-      [releaseId, campaignKey],
-    )
-  )[0];
-
-  const personsByAccession = groupBy(personRows.map((r) => [String(r.accession), rowToReportingPerson(r)] as const));
-  const exhibitsByAccession = groupBy(exhibitRows.map((r) => [String(r.accession), rowToExhibit(r)] as const));
-  const filings = filingRows.map((r) =>
+  const personsByAccession = groupBy(sets.persons.map((r) => [String(r.accession), rowToReportingPerson(r)] as const));
+  const exhibitsByAccession = groupBy(sets.exhibits.map((r) => [String(r.accession), rowToExhibit(r)] as const));
+  const filings = sets.filings.map((r) =>
     rowToFiling(r, personsByAccession.get(String(r.accession)) ?? [], exhibitsByAccession.get(String(r.accession)) ?? []),
   );
-  const historyParagraphs = paragraphRows.map(rowToParagraph);
+  const historyParagraphs = sets.paragraphs.map(rowToParagraph);
   const currentState = campaign.uncertaintyState === 'certain' ? 'active' : 'verified_incremental';
 
   return CampaignDetailSchema.parse({
@@ -549,7 +549,7 @@ async function queryCampaignDetail(
     filings,
     currentActiveEvidence: historyParagraphs.filter((p) => p.state === currentState),
     historyParagraphs,
-    transitions: transitionRows.map(rowToTransition),
+    transitions: sets.transitions.map(rowToTransition),
     ...(extractionRow && { extraction: rowToExtraction(extractionRow) }),
   });
 }
@@ -690,7 +690,7 @@ const CLUSTER_COLUMNS = `cluster_id, issuer_cik, ticker, issuer_name, window_key
   officer_titles_json, footnote_verified_open_market, open_market_verified_count, withheld_trade_count,
   withheld_reasons_json, amendment_reconciled_count, latest_filing_date, latest_acceptance_time, latest_edgar_url`;
 
-const CLUSTERS_SUMMARY_SQL = `
+const clustersSummarySql = (windowParam: string) => `
   SELECT
     COUNT(*)::INTEGER AS total_clusters,
     (COUNT(*) FILTER (WHERE status = 'verified'))::INTEGER AS verified_clusters,
@@ -699,57 +699,58 @@ const CLUSTERS_SUMMARY_SQL = `
     ROUND(COALESCE(SUM(total_usd) FILTER (WHERE status = 'verified'), 0)::NUMERIC, 2)::DOUBLE PRECISION AS total_usd,
     (COUNT(*) FILTER (WHERE status = 'verified' AND footnote_verified_open_market))::INTEGER AS open_market_verified_clusters
   FROM activist_radar.form4_clusters
-  WHERE release_id = $1 AND window_key = $2`;
+  WHERE release_id = ${RELEASE} AND window_key = ${windowParam}`;
 
-const AVAILABLE_TITLES_SQL = `
+const availableTitlesSql = (windowParam: string) => `
   SELECT DISTINCT trim(t.val) AS title
   FROM activist_radar.form4_clusters c,
     jsonb_array_elements_text(c.officer_titles_json) AS t(val)
-  WHERE c.release_id = $1 AND c.window_key = $2 AND trim(t.val) <> ''
+  WHERE c.release_id = ${RELEASE} AND c.window_key = ${windowParam} AND trim(t.val) <> ''
   ORDER BY title ASC`;
 
-async function queryClusters(
-  conn: SqlExecutor,
-  releaseId: string,
+function clustersPlan(
+  param: AddParam,
+  window: ClusterWindow,
   options: ClustersQueryOptions | undefined,
-): Promise<ClustersListData> {
-  const window = options?.window ?? '14d';
-  const where: string[] = ['release_id = $1', 'window_key = $2'];
-  const params: unknown[] = [releaseId, window];
-  let idx = 3;
+): ReadPlan<'summary' | 'titles' | 'clusters'> {
+  const windowParam = param(window);
+  const where: string[] = [`release_id = ${RELEASE}`, `window_key = ${windowParam}`];
 
   const q = options?.q?.trim().toLowerCase();
   if (q) {
-    const p = `$${idx++}`;
+    const p = param(q);
     where.push(
       `(strpos(lower(coalesce(ticker, '')), ${p}) > 0 OR strpos(lower(issuer_name), ${p}) > 0 OR strpos(lower(issuer_cik), ${p}) > 0` +
         ` OR strpos(lower(officer_titles_json::TEXT), ${p}) > 0 OR strpos(lower(cluster_id), ${p}) > 0)`,
     );
-    params.push(q);
   }
   if (options?.status) {
-    where.push(`status = $${idx++}`);
-    params.push(options.status);
+    where.push(`status = ${param(options.status)}`);
   }
   if (options?.issuer) {
-    where.push(`issuer_cik = $${idx++}`);
-    params.push(options.issuer);
+    where.push(`issuer_cik = ${param(options.issuer)}`);
   }
   const title = options?.title?.trim().toLowerCase();
   if (title) {
     where.push(
-      `EXISTS (SELECT 1 FROM jsonb_array_elements_text(officer_titles_json) AS t(val) WHERE lower(trim(t.val)) = $${idx++})`,
+      `EXISTS (SELECT 1 FROM jsonb_array_elements_text(officer_titles_json) AS t(val) WHERE lower(trim(t.val)) = ${param(title)})`,
     );
-    params.push(title);
   }
 
-  const listSql = `SELECT ${CLUSTER_COLUMNS} FROM activist_radar.form4_clusters WHERE ${where.join(' AND ')}
-    ORDER BY CASE WHEN status = 'verified' THEN 0 ELSE 1 END ASC, total_usd DESC,
-      CAST(latest_acceptance_time AS TIMESTAMPTZ) DESC, cluster_id ASC`;
+  return {
+    streamed: 'clusters',
+    sets: {
+      summary: clustersSummarySql(windowParam),
+      titles: availableTitlesSql(windowParam),
+      clusters: `SELECT ${CLUSTER_COLUMNS} FROM activist_radar.form4_clusters WHERE ${where.join(' AND ')}
+        ORDER BY CASE WHEN status = 'verified' THEN 0 ELSE 1 END ASC, total_usd DESC,
+          CAST(latest_acceptance_time AS TIMESTAMPTZ) DESC, cluster_id ASC`,
+    },
+  };
+}
 
-  const s = (await conn.query(CLUSTERS_SUMMARY_SQL, [releaseId, window]))[0] ?? {};
-  const titles = await conn.query(AVAILABLE_TITLES_SQL, [releaseId, window]);
-  const rows = await conn.query(listSql, params);
+function toClusters(sets: ResultSets<'summary' | 'titles' | 'clusters'>, window: ClusterWindow): ClustersListData {
+  const s = sets.summary[0] ?? {};
   return ClustersListDataSchema.parse({
     window,
     summary: {
@@ -760,45 +761,38 @@ async function queryClusters(
       totalUsd: Number(s.total_usd ?? 0),
       openMarketVerifiedClusters: Number(s.open_market_verified_clusters ?? 0),
     },
-    availableTitles: titles.map((r) => String(r.title)),
-    clusters: rows.map(rowToClusterSummary),
+    availableTitles: sets.titles.map((r) => String(r.title)),
+    clusters: sets.clusters.map(rowToClusterSummary),
   });
 }
 
-async function queryClusterDetail(
-  conn: SqlExecutor,
-  releaseId: string,
-  clusterId: string,
-): Promise<Form4ClusterDetail | null> {
-  const clusterRow = (
-    await conn.query(
-      `SELECT ${CLUSTER_COLUMNS} FROM activist_radar.form4_clusters WHERE release_id = $1 AND cluster_id = $2`,
-      [releaseId, clusterId],
-    )
-  )[0];
-  if (!clusterRow) return null;
+type ClusterDetailSet = 'cluster' | 'officers' | 'trades' | 'reconciliations';
 
-  const officerRows = await conn.query(
-    'SELECT * FROM activist_radar.form4_cluster_officers WHERE release_id = $1 AND cluster_id = $2 ORDER BY officer_order ASC',
-    [releaseId, clusterId],
-  );
-  const tradeRows = await conn.query(
-    `SELECT t.* FROM activist_radar.form4_cluster_trades ct
-     JOIN activist_radar.form4_trades t ON t.release_id = ct.release_id AND t.trade_id = ct.trade_id
-     WHERE ct.release_id = $1 AND ct.cluster_id = $2 ORDER BY ct.trade_order ASC`,
-    [releaseId, clusterId],
-  );
-  const recRows = await conn.query(
-    `SELECT r.* FROM activist_radar.form4_cluster_reconciliations cr
-     JOIN activist_radar.form4_reconciliations r ON r.release_id = cr.release_id AND r.id = cr.reconciliation_id
-     WHERE cr.release_id = $1 AND cr.cluster_id = $2 ORDER BY cr.rec_order ASC`,
-    [releaseId, clusterId],
-  );
+function clusterDetailPlan(param: AddParam, clusterId: string): ReadPlan<ClusterDetailSet> {
+  const id = param(clusterId);
+  return {
+    sets: {
+      cluster: `SELECT ${CLUSTER_COLUMNS} FROM activist_radar.form4_clusters WHERE release_id = ${RELEASE} AND cluster_id = ${id}`,
+      officers: `SELECT * FROM activist_radar.form4_cluster_officers
+        WHERE release_id = ${RELEASE} AND cluster_id = ${id} ORDER BY officer_order ASC`,
+      trades: `SELECT t.* FROM activist_radar.form4_cluster_trades ct
+        JOIN activist_radar.form4_trades t ON t.release_id = ct.release_id AND t.trade_id = ct.trade_id
+        WHERE ct.release_id = ${RELEASE} AND ct.cluster_id = ${id} ORDER BY ct.trade_order ASC`,
+      reconciliations: `SELECT r.* FROM activist_radar.form4_cluster_reconciliations cr
+        JOIN activist_radar.form4_reconciliations r ON r.release_id = cr.release_id AND r.id = cr.reconciliation_id
+        WHERE cr.release_id = ${RELEASE} AND cr.cluster_id = ${id} ORDER BY cr.rec_order ASC`,
+    },
+  };
+}
+
+function toClusterDetail(sets: ResultSets<ClusterDetailSet>): Form4ClusterDetail | null {
+  const clusterRow = sets.cluster[0];
+  if (!clusterRow) return null;
   return Form4ClusterDetailSchema.parse({
     cluster: rowToClusterSummary(clusterRow),
-    officers: officerRows.map(rowToClusterOfficer),
-    trades: tradeRows.map(rowToForm4Trade),
-    reconciliations: recRows.map(rowToReconciliation),
+    officers: sets.officers.map(rowToClusterOfficer),
+    trades: sets.trades.map(rowToForm4Trade),
+    reconciliations: sets.reconciliations.map(rowToReconciliation),
   });
 }
 
@@ -992,63 +986,52 @@ function rowToOverlapEdge(row: Row): Form13fOverlapEdgeSummary {
 
 const MANAGER_ORDER_SQL = `ORDER BY CASE WHEN status = 'verified' THEN 0 ELSE 1 END ASC, manager_name ASC, manager_cik ASC`;
 
-async function queryOverlap(
-  conn: SqlExecutor,
-  releaseId: string,
-  options: OverlapQueryOptions | undefined,
-): Promise<OverlapListData> {
+type OverlapSet = 'quarters' | 'chosen' | 'edges' | 'managers' | 'queryHolders' | 'issuerHolders';
+
+function overlapPlan(param: AddParam, options: OverlapQueryOptions | undefined): ReadPlan<OverlapSet> {
   const commonStockOnly = Boolean(options?.commonStockOnly);
-  const empty = (quarter: string | null, availableQuarters: string[]) =>
-    OverlapListDataSchema.parse({
-      quarter,
-      availableQuarters,
-      commonStockOnly,
-      summary: { verifiedManagers: 0, withheldManagers: 0, overlapPairs: 0, maxOverlapPct: null, uniqueSharedSecurities: 0 },
-      edges: [],
-      managers: [],
-    });
+  const quarter = '(SELECT quarter_label FROM chosen)';
+  /** Managers with a current position that matches; no rows when that filter is off. */
+  const holders = (predicate: string | null) =>
+    predicate === null
+      ? 'SELECT NULL AS manager_cik WHERE FALSE'
+      : `SELECT DISTINCT manager_cik FROM activist_radar.form13f_positions
+         WHERE release_id = ${RELEASE} AND quarter_label = ${quarter} AND delta_status <> 'exited'${commonStockOnly ? ` AND security_type = 'common_stock'` : ''}
+           AND ${predicate}`;
+  const q = options?.q?.trim().toLowerCase();
+  const qParam = q && param(q);
+  return {
+    ctes: `chosen AS (
+      SELECT coalesce(${param(options?.quarter ?? null)}::TEXT, (
+        SELECT max(quarter_label) FROM activist_radar.form13f_managers WHERE release_id = ${RELEASE}
+      )) AS quarter_label
+    )`,
+    streamed: 'edges',
+    sets: {
+      quarters: `SELECT DISTINCT quarter_label FROM activist_radar.form13f_managers WHERE release_id = ${RELEASE} ORDER BY quarter_label DESC`,
+      chosen: 'SELECT quarter_label FROM chosen',
+      edges: `SELECT * FROM activist_radar.form13f_overlap_edges
+        WHERE release_id = ${RELEASE} AND quarter_label = ${quarter} AND common_stock_only = ${param(commonStockOnly)} ORDER BY edge_order ASC`,
+      managers: `SELECT * FROM activist_radar.form13f_managers WHERE release_id = ${RELEASE} AND quarter_label = ${quarter} ${MANAGER_ORDER_SQL}`,
+      queryHolders: holders(
+        qParam
+          ? `(strpos(lower(coalesce(ticker, '')), ${qParam}) > 0 OR strpos(lower(issuer_name), ${qParam}) > 0 OR strpos(lower(coalesce(issuer_cik, '')), ${qParam}) > 0)`
+          : null,
+      ),
+      issuerHolders: holders(options?.issuer ? `issuer_cik = ${param(options.issuer)}` : null),
+    },
+  };
+}
 
-  const availableQuarters = (
-    await conn.query(
-      'SELECT DISTINCT quarter_label FROM activist_radar.form13f_managers WHERE release_id = $1 ORDER BY quarter_label DESC',
-      [releaseId],
-    )
-  ).map((r) => String(r.quarter_label));
-  const quarter = options?.quarter ?? availableQuarters[0] ?? null;
-  if (quarter === null) return empty(null, availableQuarters);
-
-  let edges = (
-    await conn.query(
-      'SELECT * FROM activist_radar.form13f_overlap_edges WHERE release_id = $1 AND quarter_label = $2 AND common_stock_only = $3 ORDER BY edge_order ASC',
-      [releaseId, quarter, commonStockOnly],
-    )
-  ).map(rowToOverlapEdge);
-  let managers = (
-    await conn.query(
-      `SELECT * FROM activist_radar.form13f_managers WHERE release_id = $1 AND quarter_label = $2 ${MANAGER_ORDER_SQL}`,
-      [releaseId, quarter],
-    )
-  ).map(rowToManagerSummary);
-
-  const holdersMatching = async (predicate: string, params: unknown[]) =>
-    new Set(
-      (
-        await conn.query(
-          `SELECT DISTINCT manager_cik FROM activist_radar.form13f_positions
-           WHERE release_id = $1 AND quarter_label = $2 AND delta_status <> 'exited'${commonStockOnly ? ` AND security_type = 'common_stock'` : ''}
-             AND ${predicate}`,
-          [releaseId, quarter, ...params],
-        )
-      ).map((r) => String(r.manager_cik)),
-    );
+function toOverlap(sets: ResultSets<OverlapSet>, options: OverlapQueryOptions | undefined): OverlapListData {
+  const managerCiks = (rows: Row[]) => new Set(rows.map((r) => String(r.manager_cik)));
+  let edges = sets.edges.map(rowToOverlapEdge);
+  let managers = sets.managers.map(rowToManagerSummary);
 
   const q = options?.q?.trim().toLowerCase();
   if (q) {
     const has = (value: string | null) => value !== null && value.toLowerCase().includes(q);
-    const holders = await holdersMatching(
-      `(strpos(lower(coalesce(ticker, '')), $3) > 0 OR strpos(lower(issuer_name), $3) > 0 OR strpos(lower(coalesce(issuer_cik, '')), $3) > 0)`,
-      [q],
-    );
+    const holders = managerCiks(sets.queryHolders);
     edges = edges.filter(
       (e) =>
         has(e.managerAName) ||
@@ -1061,16 +1044,16 @@ async function queryOverlap(
   }
   const issuer = options?.issuer;
   if (issuer) {
-    const holders = await holdersMatching('issuer_cik = $3', [issuer]);
+    const holders = managerCiks(sets.issuerHolders);
     edges = edges.filter((e) => e.sharedHoldings.some((h) => h.issuerCik === issuer));
     managers = managers.filter((m) => holders.has(m.managerCik));
   }
 
   const verifiedManagers = managers.filter((m) => m.status === 'verified').length;
   return OverlapListDataSchema.parse({
-    quarter,
-    availableQuarters,
-    commonStockOnly,
+    quarter: sets.chosen[0]?.quarter_label ?? null,
+    availableQuarters: sets.quarters.map((r) => String(r.quarter_label)),
+    commonStockOnly: Boolean(options?.commonStockOnly),
     summary: {
       verifiedManagers,
       withheldManagers: managers.length - verifiedManagers,
@@ -1083,53 +1066,40 @@ async function queryOverlap(
   });
 }
 
-async function readManager(
-  conn: SqlExecutor,
-  releaseId: string,
-  managerCik: string,
-  quarter: string,
-): Promise<Form13fManagerSummary | null> {
-  const row = (
-    await conn.query(
-      'SELECT * FROM activist_radar.form13f_managers WHERE release_id = $1 AND manager_cik = $2 AND quarter_label = $3',
-      [releaseId, managerCik, quarter],
-    )
-  )[0];
-  return row ? rowToManagerSummary(row) : null;
+const managerSql = (cik: string, quarter: string) =>
+  `SELECT * FROM activist_radar.form13f_managers WHERE release_id = ${RELEASE} AND manager_cik = ${cik} AND quarter_label = ${quarter}`;
+
+const filingAuditsSql = (cik: string, quarter: string) =>
+  `SELECT * FROM activist_radar.form13f_filings
+   WHERE release_id = ${RELEASE} AND manager_cik = ${cik} AND quarter_label = ${quarter} ORDER BY filing_order ASC`;
+
+type OverlapEdgeDetailSet = 'edge' | 'managerA' | 'managerB' | 'managerAFilings' | 'managerBFilings';
+
+function overlapEdgeDetailPlan(param: AddParam, edgeId: string, commonStockOnly: boolean): ReadPlan<OverlapEdgeDetailSet> {
+  const [cikA, cikB, quarter] = ['manager_a_cik', 'manager_b_cik', 'quarter_label'].map((column) => `(SELECT ${column} FROM edge)`) as [string, string, string];
+  return {
+    ctes: `edge AS (
+      SELECT * FROM activist_radar.form13f_overlap_edges
+      WHERE release_id = ${RELEASE} AND edge_id = ${param(edgeId)} AND common_stock_only = ${param(commonStockOnly)}
+    )`,
+    sets: {
+      edge: 'SELECT * FROM edge',
+      managerA: managerSql(cikA, quarter),
+      managerB: managerSql(cikB, quarter),
+      managerAFilings: filingAuditsSql(cikA, quarter),
+      managerBFilings: filingAuditsSql(cikB, quarter),
+    },
+  };
 }
 
-async function readFilingAudits(
-  conn: SqlExecutor,
-  releaseId: string,
-  managerCik: string,
-  quarter: string,
-): Promise<Form13fFilingAudit[]> {
-  return (
-    await conn.query(
-      'SELECT * FROM activist_radar.form13f_filings WHERE release_id = $1 AND manager_cik = $2 AND quarter_label = $3 ORDER BY filing_order ASC',
-      [releaseId, managerCik, quarter],
-    )
-  ).map(rowToFilingAudit);
-}
-
-async function queryOverlapEdgeDetail(
-  conn: SqlExecutor,
-  releaseId: string,
-  edgeId: string,
-  commonStockOnly: boolean,
-): Promise<OverlapEdgeDetail | null> {
-  const row = (
-    await conn.query(
-      'SELECT * FROM activist_radar.form13f_overlap_edges WHERE release_id = $1 AND edge_id = $2 AND common_stock_only = $3',
-      [releaseId, edgeId, commonStockOnly],
-    )
-  )[0];
+function toOverlapEdgeDetail(sets: ResultSets<OverlapEdgeDetailSet>): OverlapEdgeDetail | null {
+  const row = sets.edge[0];
   if (!row) return null;
   const edge = rowToOverlapEdge(row);
-  const managerA = await readManager(conn, releaseId, edge.managerACik, edge.quarterLabel);
-  const managerB = await readManager(conn, releaseId, edge.managerBCik, edge.quarterLabel);
+  const managerA = sets.managerA.map(rowToManagerSummary)[0];
+  const managerB = sets.managerB.map(rowToManagerSummary)[0];
   if (!managerA || !managerB) {
-    throw new Error(`13F edge ${edgeId} references a manager-quarter missing from the release`);
+    throw new Error(`13F edge ${edge.edgeId} references a manager-quarter missing from the release`);
   }
   const comparisonPriorQuarter =
     managerA.priorStatus === 'verified' && managerB.priorStatus === 'verified' ? managerA.priorQuarterLabel : null;
@@ -1137,119 +1107,107 @@ async function queryOverlapEdgeDetail(
     edge,
     managerA,
     managerB,
-    managerAFilings: await readFilingAudits(conn, releaseId, edge.managerACik, edge.quarterLabel),
-    managerBFilings: await readFilingAudits(conn, releaseId, edge.managerBCik, edge.quarterLabel),
+    managerAFilings: sets.managerAFilings.map(rowToFilingAudit),
+    managerBFilings: sets.managerBFilings.map(rowToFilingAudit),
     comparisonPriorQuarter,
   });
 }
 
-async function queryManagerHoldings(
-  conn: SqlExecutor,
-  releaseId: string,
+type ManagerHoldingsSet = 'manager' | 'positions' | 'filings';
+
+function managerHoldingsPlan(
+  param: AddParam,
   managerCik: string,
   options: ManagerHoldingsQueryOptions | undefined,
-): Promise<ManagerHoldingsDetail | null> {
-  const commonStockOnly = Boolean(options?.commonStockOnly);
-  const quarter =
-    options?.quarter ??
-    ((
-      await conn.query(
-        'SELECT max(quarter_label) AS quarter_label FROM activist_radar.form13f_managers WHERE release_id = $1 AND manager_cik = $2',
-        [releaseId, managerCik],
-      )
-    )[0]?.quarter_label as string | null | undefined);
-  if (!quarter) return null;
-  const manager = await readManager(conn, releaseId, managerCik, quarter);
-  if (!manager) return null;
+): ReadPlan<ManagerHoldingsSet> {
+  const cik = param(managerCik);
+  const quarter = '(SELECT quarter_label FROM chosen)';
+  return {
+    ctes: `chosen AS (
+      SELECT coalesce(${param(options?.quarter ?? null)}::TEXT, (
+        SELECT max(quarter_label) FROM activist_radar.form13f_managers WHERE release_id = ${RELEASE} AND manager_cik = ${cik}
+      )) AS quarter_label
+    )`,
+    streamed: 'positions',
+    sets: {
+      manager: managerSql(cik, quarter),
+      positions: `SELECT * FROM activist_radar.form13f_positions
+        WHERE release_id = ${RELEASE} AND manager_cik = ${cik} AND quarter_label = ${quarter}${options?.commonStockOnly ? ` AND security_type = 'common_stock'` : ''}
+        ORDER BY CASE WHEN delta_status = 'exited' THEN 1 ELSE 0 END ASC,
+          CASE WHEN delta_status = 'exited' THEN NULL ELSE conviction_rank END ASC NULLS LAST,
+          CASE WHEN delta_status = 'exited' THEN NULL ELSE normalized_value_usd END DESC NULLS LAST,
+          CASE WHEN delta_status = 'exited' THEN weight_delta_bps ELSE NULL END ASC NULLS LAST,
+          security_id ASC`,
+      filings: filingAuditsSql(cik, quarter),
+    },
+  };
+}
 
-  const positions = (
-    await conn.query(
-      `SELECT * FROM activist_radar.form13f_positions
-       WHERE release_id = $1 AND manager_cik = $2 AND quarter_label = $3${commonStockOnly ? ` AND security_type = 'common_stock'` : ''}
-       ORDER BY CASE WHEN delta_status = 'exited' THEN 1 ELSE 0 END ASC,
-         CASE WHEN delta_status = 'exited' THEN NULL ELSE conviction_rank END ASC NULLS LAST,
-         CASE WHEN delta_status = 'exited' THEN NULL ELSE normalized_value_usd END DESC NULLS LAST,
-         CASE WHEN delta_status = 'exited' THEN weight_delta_bps ELSE NULL END ASC NULLS LAST,
-         security_id ASC`,
-      [releaseId, managerCik, quarter],
-    )
-  ).map(rowToPosition);
+function toManagerHoldings(sets: ResultSets<ManagerHoldingsSet>, commonStockOnly: boolean): ManagerHoldingsDetail | null {
+  const manager = sets.manager.map(rowToManagerSummary)[0];
+  if (!manager) return null;
   return ManagerHoldingsDetailSchema.parse({
     manager,
     commonStockOnly,
-    positions,
-    filings: await readFilingAudits(conn, releaseId, managerCik, quarter),
+    positions: sets.positions.map(rowToPosition),
+    filings: sets.filings.map(rowToFilingAudit),
   });
 }
 
-async function queryTickerPivot(
-  conn: SqlExecutor,
-  releaseId: string,
+type TickerPivotSet = 'holders' | 'clusters' | 'campaigns';
+
+function tickerPivotPlan(
+  param: AddParam,
   issuerCik: string,
   options: TickerPivotQueryOptions | undefined,
-): Promise<TickerPivotData | null> {
-  let f13Holders: TickerPivot13fHolder[] = [];
-  let f13Issuer: { issuerName: string | null; ticker: string | null } = { issuerName: null, ticker: null };
+): ReadPlan<TickerPivotSet> {
+  const issuer = param(issuerCik);
+  return {
+    ctes: `chosen AS (
+      SELECT coalesce(${param(options?.quarter ?? null)}::TEXT, (
+        SELECT coalesce(max(quarter_label) FILTER (WHERE delta_status <> 'exited'), max(quarter_label))
+        FROM activist_radar.form13f_positions WHERE release_id = ${RELEASE} AND issuer_cik = ${issuer}
+      )) AS quarter_label
+    )`,
+    sets: {
+      holders: `SELECT p.*, m.manager_name, m.period_of_report, m.status
+        FROM activist_radar.form13f_positions p
+        JOIN activist_radar.form13f_managers m
+          ON m.release_id = p.release_id AND m.manager_cik = p.manager_cik AND m.quarter_label = p.quarter_label
+        WHERE p.release_id = ${RELEASE} AND p.issuer_cik = ${issuer} AND p.quarter_label = (SELECT quarter_label FROM chosen)
+        ORDER BY CASE WHEN p.delta_status = 'exited' THEN 1 ELSE 0 END ASC, p.weight_pct DESC NULLS LAST,
+          m.manager_name ASC, p.manager_cik ASC, p.security_id ASC`,
+      clusters: `SELECT ${CLUSTER_COLUMNS} FROM activist_radar.form4_clusters WHERE release_id = ${RELEASE} AND issuer_cik = ${issuer}
+        ORDER BY CASE WHEN status = 'verified' THEN 0 ELSE 1 END ASC, total_usd DESC, window_key ASC, cluster_id ASC`,
+      campaigns: `SELECT ${CAMPAIGN_COLUMNS} FROM activist_radar.campaigns_13d WHERE release_id = ${RELEASE} AND issuer_cik = ${issuer}
+        ORDER BY CAST(latest_acceptance_time AS TIMESTAMPTZ) DESC, campaign_key ASC`,
+    },
+  };
+}
 
-  const quarter =
-    options?.quarter ??
-    ((
-      await conn.query(
-        `SELECT coalesce(max(quarter_label) FILTER (WHERE delta_status <> 'exited'), max(quarter_label)) AS quarter_label
-         FROM activist_radar.form13f_positions WHERE release_id = $1 AND issuer_cik = $2`,
-        [releaseId, issuerCik],
-      )
-    )[0]?.quarter_label as string | null | undefined);
-  if (quarter) {
-    const rows = await conn.query(
-      `SELECT p.*, m.manager_name, m.period_of_report, m.status
-       FROM activist_radar.form13f_positions p
-       JOIN activist_radar.form13f_managers m
-         ON m.release_id = p.release_id AND m.manager_cik = p.manager_cik AND m.quarter_label = p.quarter_label
-       WHERE p.release_id = $1 AND p.issuer_cik = $2 AND p.quarter_label = $3
-       ORDER BY CASE WHEN p.delta_status = 'exited' THEN 1 ELSE 0 END ASC, p.weight_pct DESC NULLS LAST,
-         m.manager_name ASC, p.manager_cik ASC, p.security_id ASC`,
-      [releaseId, issuerCik, quarter],
-    );
-    f13Holders = rows.map((r) =>
-      TickerPivot13fHolderSchema.parse({
-        managerCik: r.manager_cik,
-        managerName: r.manager_name,
-        periodOfReport: r.period_of_report,
-        quarterLabel: r.quarter_label,
-        status: r.status,
-        weightPct: nullableNumber(r.weight_pct),
-        convictionScoreRaw: nullableNumber(r.conviction_score_raw),
-        deltaStatus: r.delta_status,
-        shareDeltaPct: nullableNumber(r.share_delta_pct),
-        weightDeltaBps: nullableNumber(r.weight_delta_bps),
-        comparisonPriorQuarter: r.comparison_prior_quarter,
-        latestSourceUrl: r.latest_source_url,
-      }),
-    );
-    const first = rows[0];
-    if (first) {
-      f13Issuer = {
-        issuerName: (first.issuer_name as string | null) ?? null,
-        ticker: (rows.find((r) => r.ticker !== null)?.ticker as string | undefined) ?? null,
-      };
-    }
-  }
-
-  const form4Clusters = (
-    await conn.query(
-      `SELECT ${CLUSTER_COLUMNS} FROM activist_radar.form4_clusters WHERE release_id = $1 AND issuer_cik = $2
-       ORDER BY CASE WHEN status = 'verified' THEN 0 ELSE 1 END ASC, total_usd DESC, window_key ASC, cluster_id ASC`,
-      [releaseId, issuerCik],
-    )
-  ).map(rowToClusterSummary);
-  const campaigns13d = (
-    await conn.query(
-      `SELECT ${CAMPAIGN_COLUMNS} FROM activist_radar.campaigns_13d WHERE release_id = $1 AND issuer_cik = $2
-       ORDER BY CAST(latest_acceptance_time AS TIMESTAMPTZ) DESC, campaign_key ASC`,
-      [releaseId, issuerCik],
-    )
-  ).map(rowToCampaignSummary);
+function toTickerPivot(sets: ResultSets<TickerPivotSet>, issuerCik: string): TickerPivotData | null {
+  const f13Holders = sets.holders.map((r) =>
+    TickerPivot13fHolderSchema.parse({
+      managerCik: r.manager_cik,
+      managerName: r.manager_name,
+      periodOfReport: r.period_of_report,
+      quarterLabel: r.quarter_label,
+      status: r.status,
+      weightPct: nullableNumber(r.weight_pct),
+      convictionScoreRaw: nullableNumber(r.conviction_score_raw),
+      deltaStatus: r.delta_status,
+      shareDeltaPct: nullableNumber(r.share_delta_pct),
+      weightDeltaBps: nullableNumber(r.weight_delta_bps),
+      comparisonPriorQuarter: r.comparison_prior_quarter,
+      latestSourceUrl: r.latest_source_url,
+    }),
+  );
+  const f13Issuer = {
+    issuerName: sets.holders[0]?.issuer_name as string | null | undefined,
+    ticker: sets.holders.find((r) => r.ticker !== null)?.ticker as string | undefined,
+  };
+  const form4Clusters = sets.clusters.map(rowToClusterSummary);
+  const campaigns13d = sets.campaigns.map(rowToCampaignSummary);
 
   if (f13Holders.length === 0 && form4Clusters.length === 0 && campaigns13d.length === 0) return null;
   const pick = (...values: Array<string | null | undefined>) => values.find((v): v is string => typeof v === 'string') ?? null;
