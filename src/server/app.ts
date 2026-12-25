@@ -64,6 +64,15 @@ function noRelease(message = NO_RELEASE_MESSAGE): NoReleaseResponse {
   return { error: 'no_release_published', message };
 }
 
+function releaseEvicted(err: ReleaseEvictedError): ReleaseConflictResponse {
+  return {
+    error: 'release_evicted',
+    requestedReleaseId: err.requestedReleaseId,
+    currentReleaseId: err.currentReleaseId,
+    message: err.message,
+  };
+}
+
 function invalidQuery(issues: z.core.$ZodIssue[]): InvalidQueryResponse {
   return {
     error: 'invalid_query',
@@ -109,14 +118,7 @@ export function createApp(snapshotReader: SnapshotReaderInterface) {
       '/api/overview',
       validator('query', (value, c) => {
         const parsed = OverviewQueryOptionsSchema.safeParse(value);
-        if (!parsed.success) {
-          const body: InvalidQueryResponse = {
-            error: 'invalid_query',
-            message: 'One or more query parameters are invalid.',
-            issues: parsed.error.issues.map((issue) => ({ path: issue.path.join('.'), message: issue.message })),
-          };
-          return c.json(body, 400);
-        }
+        if (!parsed.success) return c.json(invalidQuery(parsed.error.issues), 400);
         return parsed.data;
       }),
       async (c) => {
@@ -126,15 +128,7 @@ export function createApp(snapshotReader: SnapshotReaderInterface) {
           return c.json(envelope, 200);
         } catch (err) {
           if (err instanceof NoReleasePublishedError) return c.json(noRelease(err.message), 503);
-          if (err instanceof ReleaseEvictedError) {
-            const body: ReleaseConflictResponse = {
-              error: 'release_evicted',
-              requestedReleaseId: err.requestedReleaseId,
-              currentReleaseId: err.currentReleaseId,
-              message: err.message,
-            };
-            return c.json(body, 409);
-          }
+          if (err instanceof ReleaseEvictedError) return c.json(releaseEvicted(err), 409);
           throw err;
         }
       },
@@ -143,14 +137,7 @@ export function createApp(snapshotReader: SnapshotReaderInterface) {
       '/api/campaigns',
       validator('query', (value, c) => {
         const parsed = CampaignsQueryOptionsSchema.safeParse(value);
-        if (!parsed.success) {
-          const body: InvalidQueryResponse = {
-            error: 'invalid_query',
-            message: 'One or more query parameters are invalid.',
-            issues: parsed.error.issues.map((issue) => ({ path: issue.path.join('.'), message: issue.message })),
-          };
-          return c.json(body, 400);
-        }
+        if (!parsed.success) return c.json(invalidQuery(parsed.error.issues), 400);
         return parsed.data;
       }),
       async (c) => {
@@ -160,15 +147,7 @@ export function createApp(snapshotReader: SnapshotReaderInterface) {
           return c.json(envelope, 200);
         } catch (err) {
           if (err instanceof NoReleasePublishedError) return c.json(noRelease(err.message), 503);
-          if (err instanceof ReleaseEvictedError) {
-            const body: ReleaseConflictResponse = {
-              error: 'release_evicted',
-              requestedReleaseId: err.requestedReleaseId,
-              currentReleaseId: err.currentReleaseId,
-              message: err.message,
-            };
-            return c.json(body, 409);
-          }
+          if (err instanceof ReleaseEvictedError) return c.json(releaseEvicted(err), 409);
           throw err;
         }
       },
@@ -177,14 +156,7 @@ export function createApp(snapshotReader: SnapshotReaderInterface) {
       '/api/campaigns/:campaignKey',
       validator('query', (value, c) => {
         const parsed = CampaignDetailQueryOptionsSchema.safeParse(value);
-        if (!parsed.success) {
-          const body: InvalidQueryResponse = {
-            error: 'invalid_query',
-            message: 'One or more query parameters are invalid.',
-            issues: parsed.error.issues.map((issue) => ({ path: issue.path.join('.'), message: issue.message })),
-          };
-          return c.json(body, 400);
-        }
+        if (!parsed.success) return c.json(invalidQuery(parsed.error.issues), 400);
         return parsed.data;
       }),
       async (c) => {
@@ -206,15 +178,7 @@ export function createApp(snapshotReader: SnapshotReaderInterface) {
           return c.json(envelope, 200);
         } catch (err) {
           if (err instanceof NoReleasePublishedError) return c.json(noRelease(err.message), 503);
-          if (err instanceof ReleaseEvictedError) {
-            const body: ReleaseConflictResponse = {
-              error: 'release_evicted',
-              requestedReleaseId: err.requestedReleaseId,
-              currentReleaseId: err.currentReleaseId,
-              message: err.message,
-            };
-            return c.json(body, 409);
-          }
+          if (err instanceof ReleaseEvictedError) return c.json(releaseEvicted(err), 409);
           throw err;
         }
       },
@@ -223,14 +187,7 @@ export function createApp(snapshotReader: SnapshotReaderInterface) {
       '/api/clusters',
       validator('query', (value, c) => {
         const parsed = ClustersQueryOptionsSchema.safeParse(value);
-        if (!parsed.success) {
-          const body: InvalidQueryResponse = {
-            error: 'invalid_query',
-            message: 'One or more query parameters are invalid.',
-            issues: parsed.error.issues.map((issue) => ({ path: issue.path.join('.'), message: issue.message })),
-          };
-          return c.json(body, 400);
-        }
+        if (!parsed.success) return c.json(invalidQuery(parsed.error.issues), 400);
         return parsed.data;
       }),
       async (c) => {
@@ -240,15 +197,7 @@ export function createApp(snapshotReader: SnapshotReaderInterface) {
           return c.json(envelope, 200);
         } catch (err) {
           if (err instanceof NoReleasePublishedError) return c.json(noRelease(err.message), 503);
-          if (err instanceof ReleaseEvictedError) {
-            const body: ReleaseConflictResponse = {
-              error: 'release_evicted',
-              requestedReleaseId: err.requestedReleaseId,
-              currentReleaseId: err.currentReleaseId,
-              message: err.message,
-            };
-            return c.json(body, 409);
-          }
+          if (err instanceof ReleaseEvictedError) return c.json(releaseEvicted(err), 409);
           throw err;
         }
       },
@@ -257,14 +206,7 @@ export function createApp(snapshotReader: SnapshotReaderInterface) {
       '/api/clusters/:clusterId',
       validator('query', (value, c) => {
         const parsed = ClusterDetailQueryOptionsSchema.safeParse(value);
-        if (!parsed.success) {
-          const body: InvalidQueryResponse = {
-            error: 'invalid_query',
-            message: 'One or more query parameters are invalid.',
-            issues: parsed.error.issues.map((issue) => ({ path: issue.path.join('.'), message: issue.message })),
-          };
-          return c.json(body, 400);
-        }
+        if (!parsed.success) return c.json(invalidQuery(parsed.error.issues), 400);
         return parsed.data;
       }),
       async (c) => {
@@ -286,15 +228,7 @@ export function createApp(snapshotReader: SnapshotReaderInterface) {
           return c.json(envelope, 200);
         } catch (err) {
           if (err instanceof NoReleasePublishedError) return c.json(noRelease(err.message), 503);
-          if (err instanceof ReleaseEvictedError) {
-            const body: ReleaseConflictResponse = {
-              error: 'release_evicted',
-              requestedReleaseId: err.requestedReleaseId,
-              currentReleaseId: err.currentReleaseId,
-              message: err.message,
-            };
-            return c.json(body, 409);
-          }
+          if (err instanceof ReleaseEvictedError) return c.json(releaseEvicted(err), 409);
           throw err;
         }
       },
@@ -313,15 +247,7 @@ export function createApp(snapshotReader: SnapshotReaderInterface) {
           return c.json(envelope, 200);
         } catch (err) {
           if (err instanceof NoReleasePublishedError) return c.json(noRelease(err.message), 503);
-          if (err instanceof ReleaseEvictedError) {
-            const body: ReleaseConflictResponse = {
-              error: 'release_evicted',
-              requestedReleaseId: err.requestedReleaseId,
-              currentReleaseId: err.currentReleaseId,
-              message: err.message,
-            };
-            return c.json(body, 409);
-          }
+          if (err instanceof ReleaseEvictedError) return c.json(releaseEvicted(err), 409);
           throw err;
         }
       },
@@ -349,15 +275,7 @@ export function createApp(snapshotReader: SnapshotReaderInterface) {
           return c.json(envelope, 200);
         } catch (err) {
           if (err instanceof NoReleasePublishedError) return c.json(noRelease(err.message), 503);
-          if (err instanceof ReleaseEvictedError) {
-            const body: ReleaseConflictResponse = {
-              error: 'release_evicted',
-              requestedReleaseId: err.requestedReleaseId,
-              currentReleaseId: err.currentReleaseId,
-              message: err.message,
-            };
-            return c.json(body, 409);
-          }
+          if (err instanceof ReleaseEvictedError) return c.json(releaseEvicted(err), 409);
           throw err;
         }
       },
@@ -393,15 +311,7 @@ export function createApp(snapshotReader: SnapshotReaderInterface) {
           return c.json(envelope, 200);
         } catch (err) {
           if (err instanceof NoReleasePublishedError) return c.json(noRelease(err.message), 503);
-          if (err instanceof ReleaseEvictedError) {
-            const body: ReleaseConflictResponse = {
-              error: 'release_evicted',
-              requestedReleaseId: err.requestedReleaseId,
-              currentReleaseId: err.currentReleaseId,
-              message: err.message,
-            };
-            return c.json(body, 409);
-          }
+          if (err instanceof ReleaseEvictedError) return c.json(releaseEvicted(err), 409);
           throw err;
         }
       },
@@ -434,15 +344,7 @@ export function createApp(snapshotReader: SnapshotReaderInterface) {
           return c.json(envelope, 200);
         } catch (err) {
           if (err instanceof NoReleasePublishedError) return c.json(noRelease(err.message), 503);
-          if (err instanceof ReleaseEvictedError) {
-            const body: ReleaseConflictResponse = {
-              error: 'release_evicted',
-              requestedReleaseId: err.requestedReleaseId,
-              currentReleaseId: err.currentReleaseId,
-              message: err.message,
-            };
-            return c.json(body, 409);
-          }
+          if (err instanceof ReleaseEvictedError) return c.json(releaseEvicted(err), 409);
           throw err;
         }
       },

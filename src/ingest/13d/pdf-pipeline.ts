@@ -28,6 +28,7 @@ import {
   type ParsedExhibitArtifact,
 } from '../../shared/contracts.ts';
 import { canonicalJson, sha256Buffer, sha256String } from '../../shared/hash.ts';
+import { formatExhibitBlockId } from './xml-parser.ts';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -213,10 +214,6 @@ function canonicalBlockText(block: SerializableBlock): string {
   return normalizeWhitespace(block.text ?? serializeTableMarkdown(block) ?? '');
 }
 
-export function exhibitBlockId(filingAccession: string, exhibitSeq: string, pageNum: number, blockIndex: number): string {
-  return `${filingAccession}-${exhibitSeq}-p${pageNum}-b${blockIndex}`;
-}
-
 /** SHA-256 of `canonicalJson(blocks.map(({ id, sha256 }) => ({ id, sha256 })))`, order preserved. */
 export function computeResolvedExhibitsDigest(blocks: ReadonlyArray<Pick<ExhibitBlock, 'id' | 'sha256'>>): string {
   const json = canonicalJson(blocks.map(({ id, sha256 }) => ({ id, sha256 })));
@@ -246,7 +243,7 @@ function rebindArtifactBlocks(
     ...artifact,
     blocks: artifact.blocks.map((block) => ({
       ...block,
-      id: exhibitBlockId(filingAccession, exhibitSeq, block.pageNum, block.blockIndex),
+      id: formatExhibitBlockId(filingAccession, exhibitSeq, block.pageNum, block.blockIndex),
       filingAccession,
       exhibitSeq,
     })),
@@ -565,7 +562,7 @@ export async function parseExhibitPdf(options: ParseExhibitPdfOptions): Promise<
     for (const draft of drafts) {
       draft.texts.forEach((text, blockIndex) => {
         blocks.push({
-          id: exhibitBlockId(filingAccession, exhibitSeq, draft.pageNum, blockIndex),
+          id: formatExhibitBlockId(filingAccession, exhibitSeq, draft.pageNum, blockIndex),
           filingAccession,
           exhibitSeq,
           pageNum: draft.pageNum,
