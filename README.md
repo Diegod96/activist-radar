@@ -88,7 +88,7 @@ Open `http://127.0.0.1:4173/` to explore the offline read-only demo bundle. For 
 Copy `.env.example` to `.env`, configure `DATABASE_URL`, `DIRECT_URL`, and `SEC_USER_AGENT` with your organization and contact email (never commit `.env`), then use the full pipeline:
 
 ```sh
-pnpm ingest   # SEC EDGAR Schedule 13D, rate-limited; add --source form4, 13f or all for the rest
+pnpm ingest   # SEC EDGAR Schedule 13D, rate-limited; pass --source form4|13f|all for the rest
 pnpm build    # deterministic Postgres release publish
 pnpm dev      # Hono API on 127.0.0.1:3001 + Vite UI on localhost:5173
 ```

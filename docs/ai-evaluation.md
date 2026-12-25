@@ -53,4 +53,4 @@ The evaluation suppresses automatic tracing and SDK debug logs. Live mode sends 
 
 The local report records publication success or failure. CLI output, reports and publication omit API keys, prompts, raw model responses, refusal text and provider error messages.
 
-Run `pnpm test tests/cli/eval.test.ts tests/cli/eval-transport.test.ts tests/ai` for offline verification. Tests exercise all three provider adapters with mocked HTTP, deterministic grades, destination checks, and CLI and report redaction.
+Run `pnpm test tests/cli/eval.test.ts tests/cli/eval-transport.test.ts tests/ai` for offline verification. Tests exercise all three provider adapters with mocked HTTP, deterministic grades, destination checks, and CLI and report redaction. They do not cover live provider or LangSmith access.

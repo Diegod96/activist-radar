@@ -1,6 +1,6 @@
 # Snapshot refresh operations
 
-Run the operations CLI from the application checkout against the database that the refresh job publishes to. It connects to `DIRECT_URL`, or to `DATABASE_URL` if `DIRECT_URL` is unset, and does not load `.env`. With neither set, it uses local PGlite under `<data-dir>/releases/pglite`. `--data-dir` takes precedence over `ACTIVIST_DATA_DIR`, which defaults to `data`.
+Run the operations CLI from the application checkout against the database that the refresh job publishes to. It connects to `DIRECT_URL`, or to `DATABASE_URL` if `DIRECT_URL` is unset, and does not load `.env`. Export the variable, or add `--env-file-if-exists=.env` after `tsx`. With neither set, it uses local PGlite under `<data-dir>/releases/pglite`. `--data-dir` takes precedence over `ACTIVIST_DATA_DIR`, which defaults to `data`.
 
 ## Monitor a scheduled refresh
 
@@ -20,7 +20,7 @@ The monitor prints one JSON line with `status`, `stage`, `completedAt`, `release
 | `missing` | `1` | Confirm that the scheduler ran and that the job and monitor use the same database. Check `activist_radar.refresh_status` / `refresh-status.json` or `activist_radar.release_pointer` as indicated by `stage`. |
 | `failed` | `1` | Inspect the refresh job exit and logs for the reported stage. Resolve the cause before retrying. |
 | `stale` | `1` | Check the job schedule and the last completion time. Then run a refresh. |
-| `invalid` | `1` | Check the status record, clock, pointer, or release metadata named by the diagnostic. A release mismatch can follow a rollback, manual build, unfinished refresh, or failure to write the new status. Check the refresh job result as well as the record. |
+| `invalid` | `1` | Check the status record, clock, pointer, release metadata, or database size named by the diagnostic. A release mismatch can follow a rollback, manual build, unfinished refresh, or failure to write the new status. Check the refresh job result as well as the record. |
 | `invalid` at `arguments` | `2` | Correct the monitor command or its freshness threshold. |
 
 Configure the job runner to alert on nonzero exits from both the refresh command and `check`. The refresh exit catches a status write failure immediately. The monitor can catch a mismatch after publication or a status record that becomes stale. The monitor measures refresh completion age, while the snapshot's build time and filing coverage describe the published data.
@@ -33,7 +33,7 @@ Configure the job runner to alert on nonzero exits from both the refresh command
    SELECT current_release_id, previous_release_id FROM activist_radar.release_pointer;
    ```
 
-2. Use `current_release_id` for `--expected-current` and `previous_release_id` for `--to`. For example, if `release-b` is active and `release-a` is the retained prior snapshot, run the following command. Set `DIRECT_URL` to the publisher role that refresh uses, on session port `5432`, because rollback holds session advisory locks.
+2. Use `current_release_id` for `--expected-current` and `previous_release_id` for `--to`. Set `DIRECT_URL` to the session-pooler URL (port `5432`) and role that refresh uses, because rollback holds session advisory locks. Then, if `release-b` is active and `release-a` is the retained prior snapshot, run the following command.
 
    ```sh
    pnpm exec tsx src/cli/refresh-operations.ts rollback \

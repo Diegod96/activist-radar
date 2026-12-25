@@ -13,6 +13,8 @@ pnpm build:web && pnpm build:demo
 node scripts/verify-deployment.mjs
 ```
 
+`verify-deployment.mjs` currently stops at its first step because it still copies the removed `sql/` directory. Until the script is repaired, none of the checks below run, so rely on the live checks in the next section.
+
 The verifier runs `pnpm build:web`, `pnpm start`, and `pnpm build:demo` in a temporary directory. HTTP checks use loopback, and builds and runtime checks use the committed sample fixtures. The verifier uses separate directories for the two bootstrap modes and removes its temporary files after the run.
 
 - The server shell and assets load, including direct requests to `/campaigns`, `/clusters`, and `/overlap`.
