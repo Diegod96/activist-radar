@@ -1,0 +1,50 @@
+name: Refresh health check
+
+# Follows the same security rules as refresh.yml: main only, no caches, and the database URL goes
+# only to the step that uses it. Limit the activist-radar-monitor environment to the main branch.
+
+on:
+  workflow_dispatch:
+  # Do not enable until the setup steps in docs/refresh.md are done. Keep it a few hours after the
+  # refresh.
+  # schedule:
+  #   - cron: '17 14 * * *' # daily, 14:17 UTC
+
+permissions:
+  contents: read
+
+jobs:
+  refresh-health-check:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: activist-radar-monitor
+    # Separate from the refresh group, so a stuck refresh cannot hold up the check that reports it.
+    concurrency:
+      group: activist-radar-monitor
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22.14.0
+          package-manager-cache: false
+      - name: Enable pnpm via Corepack
+        run: corepack enable && corepack prepare pnpm@10.33.0 --activate
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Verify required monitor database configuration
+        # Only true or false reaches this step, never the URL.
+        env:
+          HAS_DATABASE_URL: ${{ secrets.DATABASE_URL != '' }}
+        run: |
+          if [ "$HAS_DATABASE_URL" != true ]; then
+            echo "Missing from the activist-radar-monitor environment: DATABASE_URL" >&2
+            exit 1
+          fi
+      - name: Check snapshot freshness
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: pnpm exec tsx src/cli/refresh-operations.ts check --max-age-hours 26 --data-dir /tmp/activist-radar-data

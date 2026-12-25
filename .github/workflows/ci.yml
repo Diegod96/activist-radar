@@ -1,0 +1,89 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main, develop]
+
+permissions:
+  contents: read
+
+# A new push to a PR cancels its older run. Runs on main and develop always finish.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Typecheck and build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22.14.0
+      - name: Enable pnpm via Corepack
+        run: corepack enable && corepack prepare pnpm@10.33.0 --activate
+      - name: Cache the pnpm store
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .pnpm-store
+          key: pnpm-store-v1-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: pnpm-store-v1-
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --store-dir .pnpm-store
+      - name: Typecheck
+        run: pnpm typecheck
+      - name: Build web and demo bundles
+        run: pnpm build:web && pnpm build:demo
+
+  test:
+    name: Test (${{ matrix.shard }}/3)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    env:
+      # Private repos get 2 CPUs. More workers ran out of memory on CircleCI and could push the slow
+      # refresh tests past their time limits.
+      VITEST_MAX_WORKERS: 2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22.14.0
+      - name: Enable pnpm via Corepack
+        run: corepack enable && corepack prepare pnpm@10.33.0 --activate
+      - name: Cache the pnpm store
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .pnpm-store
+          key: pnpm-store-v1-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: pnpm-store-v1-
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --store-dir .pnpm-store
+      - name: Test (offline)
+        run: pnpm test --shard=${{ matrix.shard }}/3
+
+  # The one check to require. always() matters: GitHub counts a skipped required check as passed.
+  verify:
+    name: verify
+    if: always()
+    needs: [build, test]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every part to have passed
+        env:
+          BUILD_RESULT: ${{ needs.build.result }}
+          TEST_RESULT: ${{ needs.test.result }}
+        run: |
+          echo "build: $BUILD_RESULT, test: $TEST_RESULT"
+          [ "$BUILD_RESULT" = success ] && [ "$TEST_RESULT" = success ]
