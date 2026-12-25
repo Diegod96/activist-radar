@@ -1125,7 +1125,6 @@ code {
 
 .callout--uncertain {
   background: var(--c-surface-3);
-  border: 0;
   box-shadow: inset 3px 0 0 var(--hairline-strong), var(--ring);
 }
 
@@ -1646,9 +1645,6 @@ code {
   padding: 0;
   border: 0;
   background: none;
-  font: inherit;
-  text-transform: inherit;
-  letter-spacing: inherit;
   color: inherit;
 }
 
@@ -2447,8 +2443,6 @@ button.holding-chip:hover {
   padding: 2px 8px;
 }
 
-
-
 .workspace__primary,
 .detail-sheet__content,
 .chip,
@@ -2610,8 +2604,6 @@ button.holding-chip:hover {
   .workspace__primary > .table-frame th[aria-sort] {
     padding: 0;
     border: none;
-    text-transform: none;
-    letter-spacing: normal;
   }
 
   .sort-button { min-height: 36px; }

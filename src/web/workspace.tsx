@@ -11,6 +11,7 @@ import {
   PILLAR_LABEL,
   shortReleaseId,
   STATUS_LABEL,
+  plural,
 } from './format.ts';
 import { Icon } from './icons.tsx';
 import { pivotSearch } from './pivot-bar.tsx';
@@ -181,7 +182,7 @@ export function Workspace(): ReactElement {
               updating={overview.isFetching}
               onReset={hasFilters && items.length > 0 ? resetFilters : undefined}
             >
-              {formatCount(items.length)} {items.length === 1 ? 'filing' : 'filings'} shown
+              {plural(items.length, 'filing', 'filings')} shown
             </ResultsMeta>
             {items.length > 0 ? (
               <EvidenceTable items={items} selectedId={search.selected} onSelect={(id) => setSearch({ selected: id })} />

@@ -43,6 +43,7 @@ import {
   shortManagerName,
   shortReleaseId,
   UNCERTAINTY_LABEL,
+  plural,
 } from './format.ts';
 import { PivotIssuerButton, TickerPivotBar } from './pivot-bar.tsx';
 import { keepSnapshotData, usePinnedRelease, type ExhibitWarningFilter, type WorkspaceSearch } from './state.ts';
@@ -274,7 +275,7 @@ export function CampaignsWorkspace(): ReactElement {
               builtAt={envelope.builtAt}
               updating={campaigns.isFetching}
             >
-              {formatCount(rows.length)} {rows.length === 1 ? 'campaign' : 'campaigns'} shown
+              {plural(rows.length, 'campaign', 'campaigns')} shown
             </ResultsMeta>
             {rows.length > 0 ? (
               <CampaignTable
@@ -406,7 +407,7 @@ function ExtractionStatusBadge({ status }: { status: CampaignExtractionStatus })
 
 function catalystCountLabel(count: number): string {
   if (count === 0) return 'No catalysts stated';
-  return `${formatCount(count)} ${count === 1 ? 'catalyst' : 'catalysts'}`;
+  return plural(count, 'catalyst', 'catalysts');
 }
 
 function CampaignKpis({ summary }: { summary: CampaignsListData['summary'] }) {
@@ -497,7 +498,7 @@ function CampaignTable({
                     <span>{formatFormLabel(campaign.latestFormType, campaign.latestAmendmentNo)}</span>
                     <span className="subtle">
                       {' '}
-                      · {formatCount(campaign.filingCount)} {campaign.filingCount === 1 ? 'filing' : 'filings'}
+                      · {plural(campaign.filingCount, 'filing', 'filings')}
                     </span>
                   </div>
                   {campaign.has13gSwitch && (
