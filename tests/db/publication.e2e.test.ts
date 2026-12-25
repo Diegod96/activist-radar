@@ -220,6 +220,7 @@ describe('Phase 0 publication', () => {
       await writeFile(file('slow.paused-2.resume'), '');
       await Promise.race([slow.exited, waitForFile(file('slow.acquired'))]);
       expect(existsSync(file('slow.acquired'))).toBe(false);
+      expect((await slow.exited).stderr).toContain('Another build holds the release lock');
       expect((await readFile(lockPath, 'utf8')).trim()).toBe(String(process.pid));
     } finally {
       await lock.release();

@@ -217,7 +217,7 @@ async function reclaimStaleLockfile(lockPath: string): Promise<boolean> {
   try {
     const current = await readLockfile(lockPath);
     if (current === null) return true;
-    // The second check covers a new holder that was given the same PID.
+    // The second check covers a live holder that was given the same PID.
     if (current !== stale || !namesDeadProcess(current)) return false;
     await unlink(lockPath);
     return true;
