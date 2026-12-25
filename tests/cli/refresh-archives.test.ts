@@ -98,7 +98,7 @@ describe('incremental refresh', () => {
       throughQuarter: '2026-Q3',
       archives: { '2026-Q3': { checkedOn: '2026-11-16' } },
     });
-  }, 15_000);
+  });
 
   it('starts archive eligibility on the 21st UTC day after each rolling window ends', () => {
     expect(() => archiveWindow(null, '2023-10-20', '2023-Q3', 1)).toThrow('Invalid refresh archive range');

@@ -136,7 +136,7 @@ describe('bounded history retention', () => {
     expect(pruned.releaseId).not.toBe(base.releaseId);
     expect(await form4Inputs(pruned.releaseId!)).toEqual([]);
     expect(await f.run('--max-days', '31', '--retain-form4-days', '31')).toEqual(pruned);
-  }, 15_000);
+  });
 
   it('applies the retention flags to a published release and accepts the original --from-quarter afterwards', async () => {
     const f = await fixture({ keepDatabaseOpen: true });
