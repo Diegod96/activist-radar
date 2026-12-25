@@ -6,17 +6,13 @@
  * and `pg` uses unnamed statements so connections work cleanly over Supavisor :6543.
  */
 import { existsSync, rmSync } from 'node:fs';
-import { cp, mkdir, mkdtemp, readdir, readFile, realpath, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rename, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { Pool, type PoolClient } from 'pg';
 import type { PGlite } from '@electric-sql/pglite';
 
 export const MIGRATIONS_DIR_URL = new URL('../../supabase/migrations/', import.meta.url);
-export const MIGRATION_SQL_URL = new URL(
-  '../../supabase/migrations/20261220000000_activist_radar_schema.sql',
-  import.meta.url,
-);
 
 export const PGLITE_DIR_NAME = 'pglite';
 
@@ -242,6 +238,33 @@ function getPgliteTemplateDir(): Promise<string> {
   return templateDirPromise;
 }
 
+/**
+ * Copies the template in parallel, which is several times faster than `fs.cp` for its ~1,000 files.
+ * The root PG_VERSION marks a directory as initialized, so it lands last and atomically: an
+ * interrupted copy is redone on the next open.
+ */
+export async function copyPgliteTemplate(templateDir: string, targetDir: string): Promise<void> {
+  const entries = (await readdir(templateDir, { recursive: true, withFileTypes: true })).map((entry) => ({
+    path: relative(templateDir, join(entry.parentPath, entry.name)),
+    isDirectory: entry.isDirectory(),
+  }));
+  for (const { path, isDirectory } of entries) {
+    if (isDirectory) await mkdir(join(targetDir, path), { recursive: true });
+  }
+  // Each copyFile opens and closes its files within one libuv thread, so the thread pool bounds open files.
+  // Wait for every copy even after a failure, so none is still writing when the caller retries.
+  const results = await Promise.allSettled(
+    entries
+      .filter(({ path, isDirectory }) => !isDirectory && path !== 'PG_VERSION')
+      .map(({ path }) => copyFile(join(templateDir, path), join(targetDir, path))),
+  );
+  const failure = results.find((result) => result.status === 'rejected');
+  if (failure) throw failure.reason;
+  const pendingVersion = join(targetDir, 'PG_VERSION.tmp');
+  await copyFile(join(templateDir, 'PG_VERSION'), pendingVersion);
+  await rename(pendingVersion, join(targetDir, 'PG_VERSION'));
+}
+
 function runExclusive<T>(entry: PgliteRegistryEntry, task: (conn: SqlExecutor) => Promise<T>): Promise<T> {
   const next = entry.queue.then(async () => task(await entry.exec));
   entry.queue = next.then(
@@ -263,7 +286,7 @@ async function openPgliteRegistryEntry(releasesDir: string): Promise<{ key: stri
     const dbPromise = (async () => {
       if (needsInit) {
         const templateDir = await getPgliteTemplateDir();
-        await cp(templateDir, key, { recursive: true });
+        await copyPgliteTemplate(templateDir, key);
       }
       const { PGlite: PGliteCtor } = await import('@electric-sql/pglite');
       return PGliteCtor.create(key);
