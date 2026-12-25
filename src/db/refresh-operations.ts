@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import { CurrentReleasePointerSchema, ReleaseManifestSchema, type CurrentReleasePointer, type ReleaseManifest } from '../shared/contracts.ts';
 import { SCHEMA_VERSION, isValidReleaseId, releasesDirFor } from './builder.ts';
-import { acquireBuildLock, BuildLockHeldError } from './lock.ts';
+import { acquireBuildLock, BuildLockHeldError, type BuildLockHandle } from './lock.ts';
 import { getDatabaseSizeBytes, openDatabase, PGLITE_DIR_NAME, type SqlExecutor } from './pg-client.ts';
 
 const RELEASE_ID = z.string().refine(isValidReleaseId);
@@ -442,13 +442,14 @@ export async function rollbackSnapshot({
   }
 
   try {
-    return await rollbackWithPublicationLock(releasesDir, databaseUrl, expectedCurrent, targetReleaseId);
+    return await rollbackWithPublicationLock(refreshLock, releasesDir, databaseUrl, expectedCurrent, targetReleaseId);
   } finally {
     await refreshLock.release();
   }
 }
 
 async function rollbackWithPublicationLock(
+  refreshLock: BuildLockHandle,
   releasesDir: string,
   databaseUrl: string | undefined,
   expectedCurrent: string,
@@ -486,6 +487,13 @@ async function rollbackWithPublicationLock(
           await verifyRelease(conn, targetReleaseId, { verifyContents: true });
         } catch {
           return operationsError('invalid', 'verification', 'The prior snapshot could not be verified. Check its manifest and database rows.');
+        }
+
+        try {
+          await refreshLock.fence(conn);
+          await lock.fence(conn);
+        } catch {
+          return operationsError('blocked', 'lock', 'The refresh or snapshot lock was lost, so nothing changed. Recheck the active pointer and retry.');
         }
 
         try {
