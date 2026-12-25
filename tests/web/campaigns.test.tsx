@@ -850,6 +850,8 @@ describe('/campaigns extracted thesis', () => {
 
     expect(within(thesis).getByRole('heading', { name: 'Thesis & catalysts' })).toBeTruthy();
     expect(within(thesis).getByTestId('badge-thesis').textContent).toBe('Verified thesis');
+    expect(thesis.textContent).toContain('2 catalysts');
+    expect(thesis.textContent).toContain('Extracted ');
     expect(thesis.textContent).toContain('2 catalysts · Extracted ');
     expect(within(thesis).getByTestId('thesis-incremental-note').textContent).toBe(
       'Extracted strictly from verified incremental amendment text; unverified prior baseline paragraphs were excluded.',

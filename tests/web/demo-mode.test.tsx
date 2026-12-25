@@ -77,7 +77,7 @@ async function bootDemo(): Promise<DemoModeInfo> {
 }
 
 describe('createDemoFetch', () => {
-  it('serves relative, absolute and unknown API URLs from the static snapshot', async () => {
+  it('serves relative, absolute GitHub Pages and unknown API URLs from the static snapshot', async () => {
     const demoFetch = createDemoFetch(payload);
 
     const health = await demoFetch('/api/health');

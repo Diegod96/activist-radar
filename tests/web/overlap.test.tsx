@@ -662,6 +662,7 @@ describe('13F formatting and search state', () => {
     expect(links[0]).toMatchObject({ source: ELLIOTT, target: STARBOARD, label: '42.5%', weight: 42.5 });
     expect(nodes.map((node) => node.id)).toEqual([SABA, STARBOARD, ELLIOTT].sort());
     expect(nodes.find((node) => node.id === ELLIOTT)).toMatchObject({ label: 'Elliott', verified: true, positionCountN: 6 });
+    expect(nodes.some((node) => node.id === ICAHN)).toBe(false);
 
     // S2 regression: when managers is filtered (e.g. by q), paired verified managers still get N and denominator from edges.
     const filtered = buildOverlapElements([ES], [managerSummary(ELLIOTT)]);
