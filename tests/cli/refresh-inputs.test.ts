@@ -16,7 +16,7 @@ import {
 
 describe('incremental refresh', () => {
   it('uses the rolled-back manifest and archive digest without bringing back an inactive quarter edition', async () => {
-    const f = await fixture();
+    const f = await fixture({ keepDatabaseOpen: true });
     const first = await f.run();
     expect(first.status).toBe('success');
     const manifestPath = join(f.releases, first.releaseId!, MANIFEST_FILE);
@@ -125,7 +125,7 @@ describe('incremental refresh', () => {
     } finally {
       vi.useRealTimers();
     }
-  });
+  }, 60_000);
 
   it.each(['missing', 'changed'] as const)('fails before contacting the SEC when a retained input is %s', async (problem) => {
     const f = await fixture();

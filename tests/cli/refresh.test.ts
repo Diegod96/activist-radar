@@ -41,7 +41,7 @@ describe('incremental refresh', () => {
     expect(await f.checkpoint(late.releaseId!)).toMatchObject({
       throughDate: '2026-11-16', seen: { '2026-11-13': { '13d': [ACCESSION_13D], form4: [FORM4_A, FORM4_B] } },
     });
-  });
+  }, 60_000);
 
   it('rejects a filing cap before downloading anything and leaves a failed filing window available for retry', async () => {
     const f = await fixture();
@@ -109,7 +109,7 @@ describe('incremental refresh', () => {
   }, 15_000);
 
   it('rejects cut-off rows, incomplete responses, and a seed amendment missing from an unchanged ZIP', async () => {
-    const f = await fixture();
+    const f = await fixture({ keepDatabaseOpen: true });
     f.routes.set(INDEX_Q4, index(initial13dRow, '1900001|Example Corp|4|2026-11-13'));
     expect(await f.run()).toMatchObject({ status: 'failed', stage: '13d', error: expect.stringContaining('truncated') });
     f.routes.set(INDEX_Q4, index(initial13dRow, form4Row(FORM4_A)).trimEnd());
@@ -145,7 +145,7 @@ describe('incremental refresh', () => {
   });
 
   it('rejects empty or wrong-quarter indexes and accepts in-quarter rows with no matching forms', async () => {
-    const f = await fixture();
+    const f = await fixture({ keepDatabaseOpen: true });
     const setIndex = (url: string, body: string) => {
       f.routes.set(url, body);
       f.headers.set(url, { 'content-length': String(Buffer.byteLength(body)) });

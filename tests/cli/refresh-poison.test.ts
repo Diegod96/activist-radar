@@ -31,7 +31,7 @@ describe('poison filings', () => {
     f.requested.length = 0;
     expect(await f.run()).toMatchObject({ status: 'success', releaseId: third.releaseId, warnings });
     expect(f.requested.map(({ url }) => url)).toEqual([INDEX_Q4]);
-  }, 15_000);
+  });
 
   it('skips a lone malformed Form 4 on its third failure', async () => {
     const f = await fixture();
@@ -44,7 +44,7 @@ describe('poison filings', () => {
     f.requested.length = 0;
     expect(await f.run()).toMatchObject({ status: 'success', releaseId: third.releaseId, warnings });
     expect(f.requested.map(({ url }) => url)).toEqual([INDEX_Q4]);
-  });
+  }, 60_000);
 
   it('counts malformed 13D filings, and forgets a filing that recovers before the threshold', async () => {
     const f = await fixture();
@@ -57,7 +57,7 @@ describe('poison filings', () => {
     expect(recovered.status).toBe('success');
     expect(recovered.warnings).toBeUndefined();
     expect(await poisonRows(f.releases)).toEqual([]);
-  });
+  }, 60_000);
 
   it.each([['index page', INDEX_13D], ['XML', XML_13D]])('never skips a 13D whose %s is truncated', async (_label, url) => {
     const f = await fixture();

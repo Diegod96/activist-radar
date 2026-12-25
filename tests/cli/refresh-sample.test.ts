@@ -25,7 +25,7 @@ describe('sample cutover', () => {
     expect(await readCurrentPointer(f.releases)).toEqual(sample);
     f.statuses.clear();
     expect(await f.run('--replace-sample')).toMatchObject({ status: 'success' });
-  }, 15_000);
+  });
 
   it('keeps the sample when a peer-only 13F archive yields zero seed filings and no daily filings exist', async () => {
     const f = await fixture({ keepDatabaseOpen: true });

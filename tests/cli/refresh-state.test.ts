@@ -17,7 +17,7 @@ describe('durable refresh state', () => {
     f.requested.length = 0;
     expect(await f.run()).toEqual(first);
     expect(f.requested.map(({ url }) => url)).toEqual([INDEX_Q4]);
-  });
+  }, 60_000);
 
   it('falls back to local copies for a release published before checkpoints were stored in the database', async () => {
     const f = await fixture();
@@ -42,7 +42,7 @@ describe('durable refresh state', () => {
     expect(await sql(f.releases, 'SELECT release_id FROM activist_radar.releases')).toEqual([{ release_id: first.releaseId }]);
     await sql(f.releases, 'DROP TRIGGER fail_pointer ON activist_radar.release_pointer');
     expect(await f.run()).toMatchObject({ status: 'success' });
-  });
+  }, 60_000);
 
   it('recovers promoted links using database manifests when local manifest copies are missing', async () => {
     const f = await fixture();

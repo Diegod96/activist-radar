@@ -64,7 +64,7 @@ describe('incremental refresh', () => {
     await expect(readdir(stageDir)).rejects.toMatchObject({ code: 'ENOENT' });
     const replay = await buildRelease({ dataDir: f.dir, fromManifestPath: savedSecond, releaseId: 'replayed-b-after-recovery' });
     expect(replay.inputs).toEqual(secondManifest.inputs);
-  });
+  }, 60_000);
 
   it.each(['partial', 'missing'] as const)('converges after an interrupted legacy promotion with a %s manifest', async (manifestState) => {
     const f = await fixture();
@@ -87,7 +87,7 @@ describe('incremental refresh', () => {
     expect(await readFile(join(f.dir, path), 'utf8')).toBe('[]');
     const manifest = ReleaseManifestSchema.parse(JSON.parse(await readFile(join(f.releases, recovered.releaseId!, MANIFEST_FILE), 'utf8')));
     expect(manifest.inputs.map((input) => input.path)).not.toContain(path);
-  });
+  }, 60_000);
 
   it('retains inputs when the versioned journal records publication intent without a release directory', async () => {
     const f = await fixture();

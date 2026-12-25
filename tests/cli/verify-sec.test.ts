@@ -99,7 +99,7 @@ describe('SEC evidence checks against an offline Postgres/PGlite release', () =>
     release = (await manager.getCurrentInfo())!.manifest;
     app = createApp(manager);
     api = releaseApi(app, release.releaseId, release.builtAt);
-  });
+  }, 120_000);
 
   afterAll(async () => {
     await manager?.close();

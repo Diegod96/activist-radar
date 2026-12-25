@@ -71,7 +71,7 @@ describe('remote refresh runner', () => {
       await remote.db.close();
       remote.db = null;
     }
-  }, 15_000);
+  });
 
   it('rejects a transaction pooler URL before touching the disk, the database or the SEC', async () => {
     const f = await fixture();
