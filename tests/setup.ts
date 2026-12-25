@@ -1,6 +1,8 @@
 /**
  * Global Vitest setup: keeps every test offline and free of real credentials.
  * - Disables LangSmith/LangChain tracing and strips provider API keys.
+ * - Strips database and R2 settings. Tests spawn real CLIs that inherit this environment, and the
+ *   network guard below does not reach child processes.
  * - Blocks outbound network via `fetch` and node:http/https `request`/`get`, except loopback
  *   hosts so local Hono server tests still work. Tests may replace `fetch` with
  *   `vi.stubGlobal('fetch', ...)`; it is restored to this guard after each test.
@@ -19,6 +21,14 @@ for (const key of [
   'LANGSMITH_API_KEY',
   'OPENFIGI_API_KEY',
   'ACTIVIST_ENABLE_LANGSMITH',
+  'DIRECT_URL',
+  'DATABASE_URL',
+  'R2_ACCOUNT_ID',
+  'R2_ENDPOINT',
+  'R2_BUCKET',
+  'R2_ACCESS_KEY_ID',
+  'R2_SECRET_ACCESS_KEY',
+  'R2_PREFIX',
 ]) {
   delete process.env[key];
 }
