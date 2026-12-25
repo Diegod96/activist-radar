@@ -33,6 +33,10 @@ export function formatCount(value: number): string {
   return numberFormat.format(value);
 }
 
+export function plural(count: number, one: string, many: string): string {
+  return `${formatCount(count)} ${count === 1 ? one : many}`;
+}
+
 export function formatDateTime(iso: string): string {
   const date = new Date(iso);
   return Number.isNaN(date.getTime()) ? iso : dateTimeFormat.format(date);
@@ -57,7 +61,7 @@ export const STATUS_LABEL: Record<EvidenceStatus, string> = {
 };
 
 // ---------------------------------------------------------------------------
-// Phase 1: Schedule 13D campaigns
+// Schedule 13D campaigns
 // ---------------------------------------------------------------------------
 
 const shareFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
@@ -110,7 +114,7 @@ export const EXHIBIT_QUALITY_LABEL: Record<ExhibitParseQuality, string> = {
   rejected_cloud_4xx: 'Withheld (document rejected)',
 };
 
-export type ExhibitQualityTone = 'clean' | 'caution' | 'unresolved' | 'withheld';
+type ExhibitQualityTone = 'clean' | 'caution' | 'unresolved' | 'withheld';
 
 export const EXHIBIT_QUALITY_TONE: Record<ExhibitParseQuality, ExhibitQualityTone> = {
   local_clean: 'clean',
@@ -148,7 +152,7 @@ export function paragraphStateLabel(state: ParagraphEvidenceState, supersededByA
 }
 
 // ---------------------------------------------------------------------------
-// Phase 2: extracted Schedule 13D theses
+// Extracted Schedule 13D theses
 // ---------------------------------------------------------------------------
 
 export const EXTRACTION_STATUS_LABEL: Record<CampaignExtractionStatus, string> = {
@@ -159,7 +163,7 @@ export const EXTRACTION_STATUS_LABEL: Record<CampaignExtractionStatus, string> =
   skipped_empty_scope: 'No text in scope',
 };
 
-export type ExtractionStatusTone = 'verified' | 'pending' | 'withheld' | 'neutral';
+type ExtractionStatusTone = 'verified' | 'pending' | 'withheld' | 'neutral';
 
 export const EXTRACTION_STATUS_TONE: Record<CampaignExtractionStatus, ExtractionStatusTone> = {
   citations_valid: 'verified',
@@ -225,7 +229,7 @@ export function formatParagraphCitation(paragraph: CampaignParagraph | undefined
 }
 
 // ---------------------------------------------------------------------------
-// Phase 3: Form 4 officer purchase clusters
+// Form 4 officer purchase clusters
 // ---------------------------------------------------------------------------
 
 const usdFormat = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
@@ -315,7 +319,7 @@ export function formatDateRange(start: string, end: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// Phase 4: Form 13F holdings and manager overlap
+// Form 13F holdings and manager overlap
 // ---------------------------------------------------------------------------
 
 const EM_DASH = '—';

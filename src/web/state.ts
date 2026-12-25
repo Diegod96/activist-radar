@@ -113,7 +113,7 @@ export function validateWorkspaceSearch(raw: Record<string, unknown>): Workspace
     thesis: thesis.success ? thesis.data : undefined,
     campaign: asText(raw.campaign),
     window: clusterWindow.success ? clusterWindow.data : undefined,
-    title: title || undefined,
+    title,
     cluster: asText(raw.cluster),
     quarter: typeof raw.quarter === 'string' && QUARTER_PATTERN.test(raw.quarter) ? raw.quarter : undefined,
     commonStockOnly: asBoolean(raw.commonStockOnly),
@@ -128,7 +128,7 @@ export function validateWorkspaceSearch(raw: Record<string, unknown>): Workspace
 // Pinned snapshot: the release captured on first load, shared across tabs
 // ---------------------------------------------------------------------------
 
-export interface PinnedRelease {
+interface PinnedRelease {
   filingCoverage: FilingCoverage | null;
   capturedReleaseId: string | null;
   setCapturedReleaseId: (releaseId: string | null) => void;

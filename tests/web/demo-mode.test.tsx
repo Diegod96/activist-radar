@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /**
- * GitHub Pages demo mode: the in-browser Hono app over the sample demo snapshot, the demo banner and
+ * Static demo mode: the in-browser Hono app over the sample demo snapshot, the demo banner and
  * its guided tour chips. Offline: the sample release is built from committed fixtures in a temp dir.
  */
 import { QueryClient } from '@tanstack/react-query';

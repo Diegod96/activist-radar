@@ -3,7 +3,6 @@
   scrollbar-gutter: stable;
   --c-font: "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --c-mono: ui-monospace, "SF Mono", "SFMono-Regular", Menlo, Consolas, monospace;
-  --c-bg: #ffffff;
   --c-surface: #ffffff;
   --c-surface-2: #fafafa;
   --c-surface-3: #f4f4f5;
@@ -14,31 +13,20 @@
   --c-text-2: #3f3f46;
   --c-muted: #5f5f68;
   --c-faint: #6f6f78;
-  --c-accent: var(--c-teal);
   --c-accent-strong: #0f766e;
   --c-accent-soft: var(--c-teal-soft);
-  --c-accent-border: var(--c-teal-border);
   --c-green: #15803d;
-  --c-green-soft: #ecfdf3;
-  --c-green-border: #bbf7d0;
   --c-amber: #b45309;
-  --c-amber-soft: #fffbeb;
-  --c-amber-border: #fde68a;
   --c-teal: #0d9488;
   --c-teal-soft: #f0fdfa;
   --c-teal-border: #99f6e4;
   --c-overlay: rgba(17, 17, 20, 0.38);
-  --c-on-accent: #ffffff;
   --c-radius-xs: 6px;
   --c-radius-sm: 8px;
   --c-radius-md: 11px;
   --c-radius-lg: 15px;
-  --c-radius-xl: 20px;
   --c-radius-pill: 999px;
-  --c-control-h: 34px;
-  --c-control-h-sm: 28px;
   --c-pad-card: 16px;
-  --c-shadow-xs: 0 1px 2px rgba(16, 24, 40, 0.05);
   --c-shadow-card: 0 1px 2px rgba(16, 24, 40, 0.04), 0 6px 18px -10px rgba(16, 24, 40, 0.12), 0 0 0 1px var(--c-border);
   --c-shadow-pop: 0 2px 6px rgba(16, 24, 40, 0.06), 0 18px 40px -14px rgba(16, 24, 40, 0.22), 0 0 0 1px var(--c-border);
 
@@ -56,7 +44,6 @@
   --accent-soft: var(--c-accent-soft);
   --verified: var(--c-green);
   --withheld: var(--c-amber);
-  --pending: var(--c-muted);
   --pending-soft: var(--c-surface-3);
   --radius-sm: var(--c-radius-xs);
   --radius: var(--c-radius-md);
@@ -470,7 +457,6 @@ code {
   padding: 12px 16px;
   border-radius: var(--radius);
   background: var(--paper);
-  box-shadow: var(--shadow-card);
 }
 
 .banner--warning {
@@ -893,7 +879,7 @@ code {
   text-underline-offset: 2px;
 }
 
-/* Badges: one tone per meaning. Each modifier only sets --tone. */
+/* Badges: one tone per meaning. */
 .badge {
   display: inline-flex;
   align-items: center;
@@ -928,7 +914,6 @@ code {
   padding-inline: 0;
   background: none;
   box-shadow: none;
-  color: var(--ink-2);
 }
 
 /* ---- Drawer ------------------------------------------------------------ */
@@ -988,10 +973,6 @@ code {
   border-radius: var(--radius);
   background: var(--c-surface-3);
   border: 1px solid var(--hairline);
-}
-
-.drawer__section--withheld h3 {
-  color: var(--ink-3);
 }
 
 /* ---- Empty & onboarding states ---------------------------------------- */
@@ -1140,12 +1121,10 @@ code {
 .callout {
   padding: 14px 18px;
   border-radius: var(--radius);
-  border: 1px solid var(--hairline);
 }
 
 .callout--uncertain {
   background: var(--c-surface-3);
-  border: 0;
   box-shadow: inset 3px 0 0 var(--hairline-strong), var(--ring);
 }
 
@@ -1370,7 +1349,6 @@ code {
 }
 
 .evidence-scope__note--plain {
-  color: var(--ink-3);
   background: none;
   padding: 0;
 }
@@ -1537,7 +1515,6 @@ code {
   color: var(--ink);
   font-size: inherit;
   font-weight: 500;
-  cursor: pointer;
 }
 
 .citation-chip__inspect:hover {
@@ -1668,11 +1645,6 @@ code {
   padding: 0;
   border: 0;
   background: none;
-  font: inherit;
-  font-size: inherit;
-  font-weight: inherit;
-  text-transform: inherit;
-  letter-spacing: inherit;
   color: inherit;
 }
 
@@ -1941,13 +1913,11 @@ code {
 
 .section-head h2 {
   font-size: 15px;
-  font-weight: 600;
   letter-spacing: -0.015em;
 }
 
 .section-head p {
   margin: 0;
-  color: var(--ink-3);
   font-size: 12.5px;
 }
 
@@ -2124,8 +2094,6 @@ button.holding-chip:hover {
 }
 
 .overlap-graph__legend {
-  display: flex;
-  flex-direction: column;
   gap: 14px;
 }
 
@@ -2238,7 +2206,6 @@ button.holding-chip:hover {
 .manager-card__stats {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px 12px;
   margin: 0;
 }
 
@@ -2253,7 +2220,6 @@ button.holding-chip:hover {
   margin: 2px 0 0;
   font-weight: 600;
   white-space: nowrap;
-  font-variant-numeric: tabular-nums;
 }
 
 .manager-card__foot {
@@ -2302,10 +2268,6 @@ button.holding-chip:hover {
   margin: 2px 0 0;
 }
 
-.overlap-holdings-table td {
-  vertical-align: top;
-}
-
 .holding-identity .issuer {
   margin-right: 6px;
 }
@@ -2341,7 +2303,6 @@ button.holding-chip:hover {
   background: var(--paper);
   color: var(--accent);
   font-family: var(--font-sans);
-  font-size: 11px;
   font-weight: 600;
   padding: 0 6px;
   white-space: nowrap;
@@ -2469,7 +2430,6 @@ button.holding-chip:hover {
 
 .overview-table .issuer {
   font-size: 14px;
-  color: var(--ink);
 }
 
 .overview-table td:nth-child(2) { width: 18%; }
@@ -2482,10 +2442,6 @@ button.holding-chip:hover {
   vertical-align: middle;
   padding: 2px 8px;
 }
-
-.overview-table .badge svg { display: none; }
-
-.table-frame:focus-visible { outline-offset: 2px; }
 
 .workspace__primary,
 .detail-sheet__content,
@@ -2532,9 +2488,7 @@ button.holding-chip:hover {
   .clusters .filter-select { max-width: none; }
   .filter-pill { padding-inline: 9px; }
   .kpi { padding: 10px 12px; }
-  .results-meta__snapshot { font-size: 12px; }
   .overlap .toolbar > .button { flex: auto; }
-  .toolbar { gap: 10px 12px; }
 }
 
 @media (max-width: 720px) {
@@ -2545,12 +2499,10 @@ button.holding-chip:hover {
   .brand svg { width: 24px; height: 24px; }
   .main { padding-block: 18px 28px; }
   .workspace__primary { gap: 14px; }
-  .page-heading p { font-size: 14px; }
   .overview .page-heading p, .results-meta__snapshot { display: none; }
   .kpis, .campaigns .kpis, .kpis--five { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .kpis--five .kpi:last-child { grid-column: span 2; }
   .kpi { padding: 10px 14px; }
-  .kpi dt { font-size: 12px; }
   .kpi dd { font-size: 18px; }
   .toolbar .filter-field { flex-basis: 100%; }
   .campaigns .filter-field, .overlap .filter-field { flex: 1 1 135px; }
@@ -2569,7 +2521,6 @@ button.holding-chip:hover {
   .holding-chip { align-items: center; }
   .manager-roster, .overlap-graph-panel { padding: 14px; }
   .officer-list__stats, .detail-sheet__content .facts--four, .detail-sheet__content .facts--three { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .detail-sheet__content .pair-managers { grid-template-columns: minmax(0, 1fr); }
   .diff-view__arrow { display: none; }
   .campaign-detail__actions, .campaign-detail__actions a { white-space: normal; }
   .detail-sheet__content .detail-tabs { display: grid; grid-template-columns: 1fr 1fr; }
@@ -2653,9 +2604,6 @@ button.holding-chip:hover {
   .workspace__primary > .table-frame th[aria-sort] {
     padding: 0;
     border: none;
-    font-size: 12px;
-    text-transform: none;
-    letter-spacing: normal;
   }
 
   .sort-button { min-height: 36px; }

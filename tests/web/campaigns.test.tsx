@@ -339,8 +339,8 @@ function stubApi(handlers: { campaigns: Handler; detail?: Handler; current: Hand
 
 const current = (releaseId: string) => () => json({ releaseId, builtAt: BUILT_AT, manifest: manifest(releaseId) });
 
-function renderCampaigns(path = '/campaigns') {
-  const router = createAppRouter({ history: createMemoryHistory({ initialEntries: [path] }) });
+function renderCampaigns() {
+  const router = createAppRouter({ history: createMemoryHistory({ initialEntries: ['/campaigns'] }) });
   const appDefaults = createAppQueryClient().getDefaultOptions().queries;
   const queryClient = new QueryClient({ defaultOptions: { queries: { ...appDefaults, retry: false } } });
   render(<App router={router} queryClient={queryClient} />);
@@ -737,7 +737,7 @@ describe('/campaigns snapshot pinning', () => {
 });
 
 // ---------------------------------------------------------------------------
-// Phase 2: extracted thesis display
+// Extracted thesis display
 // ---------------------------------------------------------------------------
 
 const ITEM4_CITE = `${G2}:item4:0`;
@@ -852,6 +852,7 @@ describe('/campaigns extracted thesis', () => {
     expect(within(thesis).getByTestId('badge-thesis').textContent).toBe('Verified thesis');
     expect(thesis.textContent).toContain('2 catalysts');
     expect(thesis.textContent).toContain('Extracted ');
+    expect(thesis.textContent).toContain('2 catalysts · Extracted ');
     expect(within(thesis).getByTestId('thesis-incremental-note').textContent).toBe(
       'Extracted strictly from verified incremental amendment text; unverified prior baseline paragraphs were excluded.',
     );
