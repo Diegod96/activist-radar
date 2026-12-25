@@ -15,25 +15,22 @@ const API_KEY = 'test-key-not-real';
 
 interface RecordedCall {
   url: string;
-  method: string;
   headers: Headers;
   body: Record<string, unknown>;
 }
 
-/** A fetch stub that records each request and answers with `respond(call, index)`. */
-function mockFetch(respond: (call: RecordedCall, index: number) => Response) {
+/** A fetch stub that records each request and answers with `respond()`. */
+function mockFetch(respond: () => Response) {
   const calls: RecordedCall[] = [];
   const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
     const request = input instanceof Request ? input : new Request(String(input), init);
     const text = await request.clone().text();
-    const call: RecordedCall = {
+    calls.push({
       url: request.url,
-      method: request.method,
       headers: request.headers,
       body: text ? (JSON.parse(text) as Record<string, unknown>) : {},
-    };
-    calls.push(call);
-    return respond(call, calls.length - 1);
+    });
+    return respond();
   }) as typeof globalThis.fetch;
   return { calls, fetch: fetchImpl };
 }

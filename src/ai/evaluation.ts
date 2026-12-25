@@ -30,7 +30,7 @@ const EvalCaseSchema = z
   .strict();
 export type EvalCase = z.infer<typeof EvalCaseSchema>;
 
-export const EvalDatasetSchema = z
+const EvalDatasetSchema = z
   .object({
     datasetVersion: z.string().min(1),
     description: z.string().min(1),
@@ -51,7 +51,7 @@ export async function loadEvalDataset(path: string) {
   return EvalDatasetSchema.parse(JSON.parse(await readFile(path, 'utf8')));
 }
 
-export type Score = 0 | 1;
+type Score = 0 | 1;
 
 export interface EvalCaseGrade {
   schemaAndCitationsValid: Score;

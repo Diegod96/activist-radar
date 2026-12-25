@@ -180,7 +180,7 @@ function footnoteIdsFromRow(row: TsvRow): string[] {
   return ids;
 }
 
-function groupBy(rows: TsvRow[]): Map<string, TsvRow[]> {
+export function groupByAccession(rows: TsvRow[]): Map<string, TsvRow[]> {
   const map = new Map<string, TsvRow[]>();
   for (const row of rows) {
     const accession = row.ACCESSION_NUMBER;
@@ -198,9 +198,9 @@ function groupBy(rows: TsvRow[]): Map<string, TsvRow[]> {
 
 /** Builds one validated `Form4FilingInput` per Form 4 / 4/A submission, sorted by accession. */
 export function parseForm345TsvTables(tables: Form345TsvTables): Form4FilingInput[] {
-  const owners = groupBy(parseTsv(tables.reportingOwnerTsv));
-  const trans = groupBy(parseTsv(tables.nonDerivTransTsv));
-  const notes = groupBy(parseTsv(tables.footnotesTsv));
+  const owners = groupByAccession(parseTsv(tables.reportingOwnerTsv));
+  const trans = groupByAccession(parseTsv(tables.nonDerivTransTsv));
+  const notes = groupByAccession(parseTsv(tables.footnotesTsv));
   const filings: Form4FilingInput[] = [];
 
   for (const sub of parseTsv(tables.submissionTsv)) {

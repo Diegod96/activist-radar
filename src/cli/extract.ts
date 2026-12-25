@@ -15,7 +15,7 @@
  * Exit codes: 0 every campaign finished, 1 usage/profile error, a corrupt cache file, or at
  * least one campaign failed.
  */
-import { readdir, readFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
@@ -25,14 +25,20 @@ import { MAX_EXTRACTION_PROMPT_CHARS, resolveAiProfileConfig, type PinnedAiProfi
 import { type CampaignExtractionRunResult, createExtractionGraph, runCampaignExtraction } from '../ai/graph.ts';
 import type { ExtractionModelInvoker } from '../ai/providers.ts';
 import { buildExtractionMessages, estimatePromptInputTokens } from '../ai/schemas.ts';
-import { RawCampaignBundleSchema, isCampaign13dInput } from '../db/builder.ts';
+import {
+  RawCampaignBundleSchema,
+  compareFilingHealth,
+  comparePaths,
+  isCampaign13dInput,
+  listFiles,
+} from '../db/builder.ts';
 import type { ReconstructCampaignInput } from '../ingest/13d/state-machine.ts';
 import type { CampaignExtractionStatus } from '../shared/contracts.ts';
 import { disableLangSmithUnlessEnabled } from './env.ts';
 
-export const DEFAULT_CONCURRENCY = 2;
-export const DEFAULT_MAX_CAMPAIGNS = 25;
-export const DEFAULT_MAX_INPUT_TOKENS = 500_000;
+const DEFAULT_CONCURRENCY = 2;
+const DEFAULT_MAX_CAMPAIGNS = 25;
+const DEFAULT_MAX_INPUT_TOKENS = 500_000;
 
 export interface ExtractCampaignsOptions {
   dataDir: string;
@@ -53,7 +59,7 @@ export interface ExtractCampaignsOptions {
 }
 
 /** How the runner planned a campaign before dispatch. */
-export type ExtractPlan =
+type ExtractPlan =
   | 'llm'
   | 'cached_valid'
   | 'cached_withheld'
@@ -62,7 +68,7 @@ export type ExtractPlan =
   | 'budget_skipped_campaigns'
   | 'budget_skipped_tokens';
 
-export interface ExtractCampaignResult {
+interface ExtractCampaignResult {
   campaignKey: string;
   cacheKey: string;
   plan: ExtractPlan;
@@ -75,9 +81,9 @@ export interface ExtractCampaignResult {
   error: string | null;
 }
 
-export type ExtractStoppedReason = 'max_campaigns' | 'max_input_tokens';
+type ExtractStoppedReason = 'max_campaigns' | 'max_input_tokens';
 
-export interface ExtractRunSummary {
+interface ExtractRunSummary {
   aiProfile: string;
   dataDir: string;
   cacheDir: string;
@@ -99,48 +105,14 @@ export interface ExtractRunSummary {
 }
 
 // ---------------------------------------------------------------------------
-// Raw bundle discovery (mirrors src/db/builder.ts scanInputs + mergeCampaignInputs)
+// Raw bundle discovery (follows src/db/builder.ts scanInputs + mergeCampaignInputs)
 // ---------------------------------------------------------------------------
-
-function comparePaths(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
-
-async function listFiles(root: string, relPrefix: string): Promise<string[]> {
-  let entries;
-  try {
-    entries = await readdir(root, { withFileTypes: true });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
-    throw error;
-  }
-  const out: string[] = [];
-  for (const entry of entries) {
-    if (entry.name.startsWith('.')) continue;
-    const rel = `${relPrefix}/${entry.name}`;
-    if (entry.isDirectory()) out.push(...(await listFiles(join(root, entry.name), rel)));
-    else if (entry.isFile()) out.push(rel);
-  }
-  return out;
-}
 
 type RawFiling = ReconstructCampaignInput['filings'][number];
 
-/** Same precedence as the builder: fewer degraded exhibits, then more clean ones, then more blocks. */
-function compareFilingHealth(existing: RawFiling, candidate: RawFiling): number {
-  const degradedCount = (f: RawFiling) => f.exhibits.filter((e) => e.parseState === 'degraded_cloud_failed').length;
-  const cleanCount = (f: RawFiling) => f.exhibits.filter((e) => e.parseState === 'clean').length;
-  return (
-    degradedCount(existing) - degradedCount(candidate) ||
-    cleanCount(candidate) - cleanCount(existing) ||
-    candidate.exhibitBlocks.length - existing.exhibitBlocks.length
-  );
-}
-
 /**
  * Loads every raw 13D campaign bundle (`raw/13d/*.json`, `raw/**\/campaigns-13d*.json`) and
- * unions them by `campaignKey`, filings by accession, exactly as `pnpm build` does. Sorted by
- * `campaignKey`.
+ * unions them by `campaignKey`, filings by accession. Sorted by `campaignKey`.
  */
 export async function loadRawCampaignInputs(dataDir: string): Promise<ReconstructCampaignInput[]> {
   const paths = (await listFiles(join(dataDir, 'raw'), 'raw'))
@@ -186,7 +158,7 @@ function requireInteger(name: string, value: number, min: number): number {
 interface CampaignPlan {
   campaignKey: string;
   cacheKey: string;
-  plan: Exclude<ExtractPlan, 'llm' | 'budget_skipped_campaigns' | 'budget_skipped_tokens'> | 'llm';
+  plan: Exclude<ExtractPlan, 'budget_skipped_campaigns' | 'budget_skipped_tokens'>;
   estimatedTokens: number;
 }
 
@@ -238,7 +210,6 @@ export async function extractCampaigns(options: ExtractCampaignsOptions): Promis
     now: options.now,
     retryInitialIntervalMs: options.retryInitialIntervalMs,
     retryJitter: options.retryJitter,
-    checkpointer: undefined,
   });
 
   const campaigns = await loadRawCampaignInputs(options.dataDir);

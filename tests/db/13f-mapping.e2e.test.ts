@@ -145,10 +145,12 @@ async function importRawInputs(dataDir: string, options: FixtureOptions) {
         </formData>
       </edgarSubmission>`],
   ]);
+  let clock = 0;
   const fetcher = new SecFetcher({
     userAgent: 'ActivistRadarTest/0.1 test@example.org',
     maxRetries: 0,
-    sleep: async () => {},
+    now: () => clock,
+    sleep: async (ms) => { clock += ms; },
     fetchImpl: async (input) => {
       const body = responses.get(String(input));
       if (body === undefined) throw new Error('Unexpected network request during offline ingest');

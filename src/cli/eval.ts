@@ -31,7 +31,7 @@ import { reconstructCampaign } from '../ingest/13d/state-machine.ts';
 import { canonicalJson, sha256String } from '../shared/hash.ts';
 
 export const DEFAULT_EVAL_PROFILES = ['anthropic:claude-sonnet-5-5', 'openai:gpt-5.2-2026-08-01'];
-export const DEFAULT_EVAL_DATASET = 'tests/fixtures/eval-13d.json';
+const DEFAULT_EVAL_DATASET = 'tests/fixtures/eval-13d.json';
 const DEFAULT_CONCURRENCY = 2;
 const MAX_CONCURRENCY = 4;
 const DEFAULT_REQUEST_BUDGET = 240;
@@ -112,7 +112,7 @@ interface EvalReport {
   upload: 'disabled' | 'completed' | 'failed';
 }
 
-export interface RunEvalOptions {
+interface RunEvalOptions {
   live?: boolean;
   profiles?: ReadonlyArray<string>;
   singleProfile?: string;

@@ -205,7 +205,7 @@ export class SecFetcher {
   }
 }
 
-export interface ContentAddressedSnapshot {
+interface ContentAddressedSnapshot {
   filePath: string;
   sha256: string;
   bytes: number;

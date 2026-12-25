@@ -19,7 +19,7 @@ import {
 import { buildFilingIndexUrl, normalizeAccession, normalizeCik } from '../../sec/edgar-index.ts';
 import { normalizeAcceptanceDateTime, parseSgmlAcceptanceDateTime } from '../13d/xml-parser.ts';
 
-export interface ParseForm4XmlOptions {
+interface ParseForm4XmlOptions {
   accession: string;
   /** `YYYY-MM-DD` EDGAR filing date (from `master.idx`). */
   filingDate: string;

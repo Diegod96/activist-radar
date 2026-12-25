@@ -20,7 +20,7 @@ import {
   type Form13fSecurityType,
 } from '../../shared/contracts.ts';
 import { buildFilingIndexUrl, normalizeAccession, normalizeCik } from '../../sec/edgar-index.ts';
-import { openZipEntries, parseSecDate, parseTsv, type TsvRow } from '../form4/bulk-tsv-parser.ts';
+import { groupByAccession, openZipEntries, parseSecDate, parseTsv, type TsvRow } from '../form4/bulk-tsv-parser.ts';
 
 export interface Form13fTsvTables {
   submissionTsv: string;
@@ -102,18 +102,6 @@ export function inferSecurityType(titleOfClass: string | null | undefined): Form
   return 'other';
 }
 
-function byAccession(rows: TsvRow[]): Map<string, TsvRow[]> {
-  const map = new Map<string, TsvRow[]>();
-  for (const row of rows) {
-    const accession = row.ACCESSION_NUMBER;
-    if (!accession) continue;
-    const list = map.get(accession) ?? [];
-    list.push(row);
-    map.set(accession, list);
-  }
-  return map;
-}
-
 function holdingFromRow(row: TsvRow): Form13fHoldingRawInput {
   const titleOfClass = row.TITLEOFCLASS ?? '';
   return {
@@ -179,7 +167,7 @@ function parseForm13fTables(
   }
   const selective = options.sample !== undefined || (!includeNonSeed && options.seedCiks !== undefined);
   const coverAccessions = selective ? new Set(submissions.map((entry) => entry.rawAccession)) : undefined;
-  const covers = byAccession(parseTsv(read('coverPageTsv'), coverAccessions));
+  const covers = groupByAccession(parseTsv(read('coverPageTsv'), coverAccessions));
   const selected = submissions.flatMap((entry) => {
     const { sub, rawAccession, accessionNumber } = entry;
     const cover = covers.get(rawAccession)?.[0] ?? {};
@@ -192,8 +180,8 @@ function parseForm13fTables(
     throw new Error(`Selected 13F filings exceed the limit of ${options.sample.maxFilings}. Choose a different scope.`);
   }
   const accessions = selective ? new Set(selected.map((entry) => entry.rawAccession)) : undefined;
-  const summaries = byAccession(parseTsv(read('summaryPageTsv'), accessions));
-  const infos = byAccession(parseTsv(read('infoTableTsv'), accessions, options.sample?.maxHoldings));
+  const summaries = groupByAccession(parseTsv(read('summaryPageTsv'), accessions));
+  const infos = groupByAccession(parseTsv(read('infoTableTsv'), accessions, options.sample?.maxHoldings));
   const filings: Form13fFilingRawInput[] = [];
   for (const { sub, formType, rawAccession, accessionNumber, managerCik, isSeedCohort, cover, periodOfReport } of selected) {
     const summary = summaries.get(rawAccession)?.[0] ?? {};
@@ -293,7 +281,7 @@ export function parseForm13fZip(zipBuffer: Buffer, options: Form13fParseOptions 
 // ---------------------------------------------------------------------------
 
 /** Accession → ISO acceptance time from one `submissions/CIK##########.json` (`filings.recent` only). */
-export function parseSubmissionsAcceptanceTimes(json: unknown): Map<string, string> {
+function parseSubmissionsAcceptanceTimes(json: unknown): Map<string, string> {
   const out = new Map<string, string>();
   const recent = (json as { filings?: { recent?: { accessionNumber?: unknown; acceptanceDateTime?: unknown } } })?.filings
     ?.recent;
