@@ -34,14 +34,14 @@ import { formatExhibitBlockId } from './xml-parser.ts';
 // Constants
 // ---------------------------------------------------------------------------
 
-export const LITEPARSE_VERSION = '2.22.0';
+const LITEPARSE_VERSION = '2.22.0';
 export const PDF_MAX_BYTES = 25_000_000;
-export const PDF_MAX_PAGES = 150;
-export const PDF_PARSE_TIMEOUT_MS = 30_000;
-export const LLAMA_CLOUD_TIER = 'cost_effective' as const;
-export const LLAMA_CLOUD_VERSION = '2026-11-09' as const;
-export const PARSED_EXHIBIT_SCHEMA_VERSION = '1';
-export const DEFAULT_PARSED_EXHIBITS_CACHE_DIR = 'data/cache/parsed-exhibits';
+const PDF_MAX_PAGES = 150;
+const PDF_PARSE_TIMEOUT_MS = 30_000;
+const LLAMA_CLOUD_TIER = 'cost_effective' as const;
+const LLAMA_CLOUD_VERSION = '2026-11-09' as const;
+const PARSED_EXHIBIT_SCHEMA_VERSION = '1';
+const DEFAULT_PARSED_EXHIBITS_CACHE_DIR = 'data/cache/parsed-exhibits';
 
 /** Exact options the default pooled LiteParse instance is constructed with. */
 export const LITEPARSE_CONSTRUCTOR_OPTIONS = Object.freeze({
@@ -59,7 +59,7 @@ const DEFAULT_CLOUD_POLLING = Object.freeze({ pollingInterval: 2, timeout: 300 }
 // Structural adapter types (the real SDK objects satisfy these; tests inject fakes)
 // ---------------------------------------------------------------------------
 
-export interface LiteParseBlockLike {
+interface LiteParseBlockLike {
   kind: string;
   text?: string;
   lines?: readonly string[];
@@ -67,7 +67,7 @@ export interface LiteParseBlockLike {
   rows?: ReadonlyArray<ReadonlyArray<{ text: string }>>;
 }
 
-export interface LiteParsePageLike {
+interface LiteParsePageLike {
   /** 1-based source page number. */
   pageNum: number;
   text?: string;
@@ -89,14 +89,14 @@ export interface LiteParseAdapter {
 type LlamaParseGetResponse = Awaited<ReturnType<LlamaCloud['parsing']['waitForCompletion']>>;
 export type CloudParseResponse = Pick<LlamaParseGetResponse, 'items' | 'markdown' | 'text'>;
 
-export interface CloudParseCreateParams {
+interface CloudParseCreateParams {
   file_id: string;
   tier: typeof LLAMA_CLOUD_TIER;
   version: typeof LLAMA_CLOUD_VERSION;
   page_ranges: { target_pages: string };
 }
 
-export interface CloudPollingOptions {
+interface CloudPollingOptions {
   /** Seconds between polls. */
   pollingInterval?: number;
   /** Seconds before `PollingTimeoutError`. */
@@ -123,7 +123,7 @@ export interface LlamaCloudClientLike {
 // Errors
 // ---------------------------------------------------------------------------
 
-/** LlamaParse permanently rejected the exhibit (HTTP 4xx other than 429). Never auto-retried. */
+/** LlamaParse permanently rejected the exhibit (HTTP 400, 413, 415 or 422). Never auto-retried. */
 export class PermanentCloudRejectionError extends Error {
   override readonly name = 'PermanentCloudRejectionError';
   readonly artifact: ParsedExhibitArtifact;
@@ -162,7 +162,7 @@ export function normalizeWhitespace(text: string): string {
 type TableCell = { text: string } | string | number | null | undefined;
 
 /** A LiteParse layout block or a LlamaParse structured item, as far as text extraction needs. */
-export interface SerializableBlock {
+interface SerializableBlock {
   kind?: string;
   type?: string;
   text?: string;
@@ -210,7 +210,7 @@ export function serializeTableMarkdown(block: SerializableBlock): string | undef
 }
 
 /** `canonicalText = normalizeWhitespace(block.text ?? serializeTableMarkdown(block) ?? '')`. */
-export function canonicalBlockText(block: SerializableBlock): string {
+function canonicalBlockText(block: SerializableBlock): string {
   return normalizeWhitespace(block.text ?? serializeTableMarkdown(block) ?? '');
 }
 
@@ -234,7 +234,7 @@ export function computeParserConfigDigest(cloudEnabled: boolean): string {
 }
 
 /** Re-stamps block IDs/provenance for the filing that references these (content-addressed) bytes. */
-export function rebindArtifactBlocks(
+function rebindArtifactBlocks(
   artifact: ParsedExhibitArtifact,
   filingAccession: string,
   exhibitSeq: string,
@@ -423,7 +423,7 @@ function statusFromRejection(artifact: ParsedExhibitArtifact): number | null {
 // ---------------------------------------------------------------------------
 
 /** A real pooled LiteParse with {@link LITEPARSE_CONSTRUCTOR_OPTIONS}. Call `close()` when done. */
-export function createDefaultLiteParse(): LiteParse {
+function createDefaultLiteParse(): LiteParse {
   return new LiteParse({ ...LITEPARSE_CONSTRUCTOR_OPTIONS });
 }
 
@@ -450,7 +450,7 @@ export interface ParseExhibitPdfOptions {
   now?: () => Date;
 }
 
-export interface ParseExhibitPdfResult {
+interface ParseExhibitPdfResult {
   artifact: ParsedExhibitArtifact;
   /** Cache file backing this artifact, or null for uncached withheld results. */
   cachePath: string | null;

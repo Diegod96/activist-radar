@@ -77,7 +77,7 @@ The Reporting Persons may nominate director candidates at the 2025 annual meetin
   </formData>
 </edgarSubmission>`;
 
-/** Amendment No. 3: single reporting person (non-array XML output), no acceptance time in XML. */
+/** Amendment No. 3: single reporting person, no acceptance time in XML. */
 const AMENDMENT_XML = `<?xml version="1.0" encoding="UTF-8"?>
 <edgarSubmission xmlns="http://www.sec.gov/edgar/schedule13D">
   <headerData><submissionType>SCHEDULE 13D/A</submissionType></headerData>
@@ -135,7 +135,7 @@ describe('normalizeWhitespace / splitItem4Paragraphs', () => {
   });
 
   it('assigns p0 page-scoped IDs to non-empty paragraphs', () => {
-    const blocks = splitItem4Paragraphs('First para.\n\n\n   \n\nSecond\npara.', '0000921895-25-000123', null);
+    const blocks = splitItem4Paragraphs('First para.\n\n\n   \n\nSecond\npara.', '0000921895-25-000123');
     expect(blocks.map((b) => b.id)).toEqual(['0000921895-25-000123-ITEM4-p0-b0', '0000921895-25-000123-ITEM4-p0-b1']);
     expect(blocks[1]).toEqual({
       id: '0000921895-25-000123-ITEM4-p0-b1',

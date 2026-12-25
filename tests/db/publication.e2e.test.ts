@@ -1,6 +1,6 @@
 /**
  * Phase 0 publication acceptance tests: OS-held writer lock under SIGKILL, failed-build
- * safety, ref-count draining, retained `?releaseId=` reads with eviction, and manifest replay
+ * safety, retained `?releaseId=` reads with eviction, and manifest replay
  * with tamper detection. Local PGlite database in temp dirs; child writers are real processes.
  */
 import { spawn } from 'node:child_process';
@@ -64,12 +64,6 @@ function startManager(releasesDir: string, onBeforeQuery?: (releaseId: string) =
   const manager = new SnapshotManager({ releasesDir, pollIntervalMs: 60_000, onBeforeQuery });
   cleanups.push(() => manager.close());
   return manager;
-}
-
-function deferred<T = void>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((r) => (resolve = r));
-  return { promise, resolve };
 }
 
 async function waitForFile(path: string, timeoutMs = 20_000): Promise<void> {
@@ -269,7 +263,7 @@ describe('Phase 0 publication', () => {
     expect(evicted).toMatchObject({ requestedReleaseId: 'rel-a', currentReleaseId: 'rel-c' });
     expect((await manager.getOverview({ releaseId: 'rel-b' })).releaseId).toBe('rel-b');
 
-    // Restarting SnapshotManager reconciles both current and prior releases recorded in current.json.
+    // Restarting SnapshotManager reconciles both current and prior releases recorded in the release pointer.
     const restarted = startManager(releasesDir);
     await restarted.start();
     expect(restarted.getRetainedReleaseIds()).toEqual(['rel-c', 'rel-b']);

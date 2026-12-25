@@ -42,13 +42,13 @@ import {
   type TickerPivotData,
 } from '../shared/contracts.ts';
 
-export interface InvalidQueryResponse {
+interface InvalidQueryResponse {
   error: 'invalid_query';
   message: string;
   issues: { path: string; message: string }[];
 }
 
-export interface HealthResponse {
+interface HealthResponse {
   ok: true;
   releaseId: string | null;
   builtAt: string | null;

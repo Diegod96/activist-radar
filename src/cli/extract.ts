@@ -36,9 +36,9 @@ import type { ReconstructCampaignInput } from '../ingest/13d/state-machine.ts';
 import type { CampaignExtractionStatus } from '../shared/contracts.ts';
 import { disableLangSmithUnlessEnabled } from './env.ts';
 
-export const DEFAULT_CONCURRENCY = 2;
-export const DEFAULT_MAX_CAMPAIGNS = 25;
-export const DEFAULT_MAX_INPUT_TOKENS = 500_000;
+const DEFAULT_CONCURRENCY = 2;
+const DEFAULT_MAX_CAMPAIGNS = 25;
+const DEFAULT_MAX_INPUT_TOKENS = 500_000;
 
 export interface ExtractCampaignsOptions {
   dataDir: string;
@@ -59,7 +59,7 @@ export interface ExtractCampaignsOptions {
 }
 
 /** How the runner planned a campaign before dispatch. */
-export type ExtractPlan =
+type ExtractPlan =
   | 'llm'
   | 'cached_valid'
   | 'cached_withheld'
@@ -68,7 +68,7 @@ export type ExtractPlan =
   | 'budget_skipped_campaigns'
   | 'budget_skipped_tokens';
 
-export interface ExtractCampaignResult {
+interface ExtractCampaignResult {
   campaignKey: string;
   cacheKey: string;
   plan: ExtractPlan;
@@ -81,9 +81,9 @@ export interface ExtractCampaignResult {
   error: string | null;
 }
 
-export type ExtractStoppedReason = 'max_campaigns' | 'max_input_tokens';
+type ExtractStoppedReason = 'max_campaigns' | 'max_input_tokens';
 
-export interface ExtractRunSummary {
+interface ExtractRunSummary {
   aiProfile: string;
   dataDir: string;
   cacheDir: string;
@@ -112,8 +112,7 @@ type RawFiling = ReconstructCampaignInput['filings'][number];
 
 /**
  * Loads every raw 13D campaign bundle (`raw/13d/*.json`, `raw/**\/campaigns-13d*.json`) and
- * unions them by `campaignKey`, filings by accession, exactly as `pnpm build` does. Sorted by
- * `campaignKey`.
+ * unions them by `campaignKey`, filings by accession. Sorted by `campaignKey`.
  */
 export async function loadRawCampaignInputs(dataDir: string): Promise<ReconstructCampaignInput[]> {
   const paths = (await listFiles(join(dataDir, 'raw'), 'raw'))
@@ -159,7 +158,7 @@ function requireInteger(name: string, value: number, min: number): number {
 interface CampaignPlan {
   campaignKey: string;
   cacheKey: string;
-  plan: Exclude<ExtractPlan, 'llm' | 'budget_skipped_campaigns' | 'budget_skipped_tokens'> | 'llm';
+  plan: Exclude<ExtractPlan, 'budget_skipped_campaigns' | 'budget_skipped_tokens'>;
   estimatedTokens: number;
 }
 
@@ -211,7 +210,6 @@ export async function extractCampaigns(options: ExtractCampaignsOptions): Promis
     now: options.now,
     retryInitialIntervalMs: options.retryInitialIntervalMs,
     retryJitter: options.retryJitter,
-    checkpointer: undefined,
   });
 
   const campaigns = await loadRawCampaignInputs(options.dataDir);

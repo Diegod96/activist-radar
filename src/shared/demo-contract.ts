@@ -19,7 +19,7 @@ import {
   TickerPivotDataSchema,
 } from './contracts.ts';
 
-export const DemoTourTargetsSchema = z.object({
+const DemoTourTargetsSchema = z.object({
   overlap: z.object({ quarter: z.string(), edgeId: z.string(), label: z.string() }),
   campaign: z.object({ campaignKey: z.string(), label: z.string() }),
   cluster: z.object({ window: ClusterWindowSchema, clusterId: z.string(), label: z.string() }),

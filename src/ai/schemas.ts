@@ -19,21 +19,16 @@ export {
   CatalystTypeSchema,
   PARAGRAPH_ID_REGEX,
   Thesis13DStrictSchema,
-  ThesisCatalystStrictSchema,
-  type ActionStance,
-  type CatalystType,
-  type Thesis13D,
-  type ThesisCatalyst,
 } from '../shared/contracts.ts';
 
-export const MIN_PARAGRAPH_IDS_PER_CATALYST = 1;
+const MIN_PARAGRAPH_IDS_PER_CATALYST = 1;
 export const MAX_PARAGRAPH_IDS_PER_CATALYST = 5;
 
 // ---------------------------------------------------------------------------
 // Wire schema (sent to providers)
 // ---------------------------------------------------------------------------
 
-export const ThesisCatalystWireSchema = z.object({
+const ThesisCatalystWireSchema = z.object({
   catalystType: CatalystTypeSchema.describe('Closed catalyst category explicitly stated in the cited paragraphs.'),
   actionStance: ActionStanceSchema.describe('Activist stance explicitly supported by the cited paragraphs.'),
   summary: z
@@ -81,7 +76,7 @@ const NON_PORTABLE_KEYWORDS = [
 
 const NUMERIC_TYPES = new Set(['number', 'integer']);
 
-export interface JsonSchemaLintResult {
+interface JsonSchemaLintResult {
   valid: boolean;
   issues: string[];
   jsonSchema: Record<string, unknown>;
@@ -184,7 +179,7 @@ const SYSTEM_PROMPT = [
   '6. Use only the allowed catalystType and actionStance values. Keep each summary short and factual.',
 ].join('\n');
 
-export interface ExtractionMessages {
+interface ExtractionMessages {
   system: string;
   user: string;
   promptChars: number;
@@ -227,7 +222,7 @@ export function estimatePromptInputTokens(promptChars: number): number {
 // Deterministic verifier
 // ---------------------------------------------------------------------------
 
-export type ThesisVerificationResult = { ok: true; data: Thesis13D } | { ok: false; errors: string[] };
+type ThesisVerificationResult = { ok: true; data: Thesis13D } | { ok: false; errors: string[] };
 
 function formatIssuePath(path: ReadonlyArray<PropertyKey>): string {
   return path.length === 0 ? '(root)' : path.map((p) => (typeof p === 'number' ? `[${p}]` : String(p))).join('.');

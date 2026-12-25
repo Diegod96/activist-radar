@@ -80,7 +80,7 @@ import { disableLangSmithUnlessEnabled } from './env.ts';
 
 export const DEFAULT_INGEST_LIMIT = 25;
 export const DEFAULT_SEED_FILE = 'config/seed-activists.json';
-export const PRIMARY_DOC_FILENAME = 'primary_doc.xml';
+const PRIMARY_DOC_FILENAME = 'primary_doc.xml';
 
 export interface FilingFailure {
   accession: string;
@@ -345,9 +345,9 @@ async function parseExhibit(
 // ---------------------------------------------------------------------------
 
 export const INGEST_SOURCES = ['13d', 'form4', '13f', 'all'] as const;
-export type IngestSource = (typeof INGEST_SOURCES)[number];
+type IngestSource = (typeof INGEST_SOURCES)[number];
 
-export interface IngestForm4Options {
+interface IngestForm4Options {
   fetcher: SecFetcher;
   dataDir: string;
   /** Quarterly or daily `master.idx` URLs to scan. */
@@ -361,7 +361,7 @@ export interface IngestForm4Options {
   log?: (message: string) => void;
 }
 
-export interface IngestForm4Result {
+interface IngestForm4Result {
   discovered: number;
   ingested: number;
   failures: FilingFailure[];
@@ -441,8 +441,8 @@ export async function ingestForm4BulkZip(zipPath: string, dataDir: string): Prom
 // Form 13F (Phase 4)
 // ---------------------------------------------------------------------------
 
-export const FORM13F_INGEST_MODES = ['seed_only', 'full_universe'] as const;
-export type Form13fIngestMode = (typeof FORM13F_INGEST_MODES)[number];
+const FORM13F_INGEST_MODES = ['seed_only', 'full_universe'] as const;
+type Form13fIngestMode = (typeof FORM13F_INGEST_MODES)[number];
 
 /** `--13f-mode` → `includeNonSeed`; undefined (each function's own default) when the flag is omitted. */
 export function resolveIncludeNonSeed(mode: string | undefined): boolean | undefined {
@@ -453,7 +453,7 @@ export function resolveIncludeNonSeed(mode: string | undefined): boolean | undef
   return mode === 'full_universe';
 }
 
-export interface Ingest13fBundleResult {
+interface Ingest13fBundleResult {
   path: string;
   filingCount: number;
   seedFilingCount: number;
@@ -488,7 +488,7 @@ export async function writeForm13fBundle(
   };
 }
 
-export interface Ingest13fBulkZipOptions {
+interface Ingest13fBulkZipOptions {
   /** Seed-cohort manager CIKs; others are kept as `isSeedCohort: false` peers. Omit to mark all as seed. */
   seedCiks?: ReadonlySet<string>;
   /** Keep non-seed managers for peer pricing. Default true; false (with `seedCiks`) is the low-memory mode. */
@@ -527,7 +527,7 @@ async function writeCompanyTickersSnapshot(dataDir: string, rawDir: string, text
   return (await writeIngestSnapshot(dataDir, rawDir, baseName, text)).filePath;
 }
 
-export interface Ingest13fOptions {
+interface Ingest13fOptions {
   fetcher: SecFetcher;
   dataDir: string;
   seedConfig: SeedActivistsConfig;
@@ -542,7 +542,7 @@ export interface Ingest13fOptions {
   log?: (message: string) => void;
 }
 
-export interface Ingest13fResult extends Ingest13fBundleResult {
+interface Ingest13fResult extends Ingest13fBundleResult {
   discoveredSeedFilings: number;
   submissionsSnapshots: string[];
   companyTickersSnapshot: string;
@@ -654,7 +654,7 @@ export function ingestNeedsNetwork(source: IngestSource, zips: { form345Zip?: st
 }
 
 /** `--date` → that day's daily index; `--quarter YYYY-QN` → that quarter's full index. */
-export function resolveIndexUrls(args: { date?: string; quarter?: string }, today = new Date()): string[] {
+function resolveIndexUrls(args: { date?: string; quarter?: string }, today = new Date()): string[] {
   if (args.date && args.quarter) throw new Error('Pass either --date or --quarter, not both');
   if (args.date) return [buildDailyMasterIdxUrl(args.date)];
   if (args.quarter) {

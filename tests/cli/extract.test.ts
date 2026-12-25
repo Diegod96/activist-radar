@@ -30,7 +30,7 @@ async function writeBundle(dataDir: string, relPath: string, campaigns: unknown)
   await writeFile(path, JSON.stringify(campaigns), 'utf8');
 }
 
-/** A distinct one-filing campaign; `text` controls the prompt size. */
+/** A distinct one-filing campaign; `item4Blocks` controls the prompt size. */
 function syntheticCampaign(i: number, item4Blocks?: string[]): ReconstructCampaignInput {
   const base = campaignInput(
     item4Blocks ?? [`The Reporting Persons intend to propose a review of strategic alternatives for issuer number ${i}.`],
