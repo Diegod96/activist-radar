@@ -2,7 +2,7 @@
  * `tsx src/cli/export-demo.ts [--out <path>] [--data-dir <path>]`
  *
  * Exports every API response of one real Postgres/PGlite release as a static `DemoSnapshotPayload` for
- * the GitHub Pages demo. With `--data-dir` it reads that directory's current release and its
+ * the static demo. With `--data-dir` it reads that directory's current release and its
  * recorded source. Otherwise it builds an enriched sample from the committed fixtures in a
  * temporary directory.
  */

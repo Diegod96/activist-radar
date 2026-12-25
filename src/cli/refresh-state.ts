@@ -8,7 +8,7 @@ import { syncDirectory } from './refresh-files.ts';
 
 export const REFRESH_CHECKPOINT_FILE = 'refresh-checkpoint.json';
 /** Runs a filing may fail before refresh skips it with a warning. */
-export const POISON_FAILURE_THRESHOLD = 3;
+const POISON_FAILURE_THRESHOLD = 3;
 export const DEFAULT_RETAINED_13F_QUARTERS = 5;
 const DAY_MS = 86_400_000;
 const RECHECK_13F_DAYS = 7;
@@ -55,7 +55,7 @@ export function quarterNumber(date: Date): number {
   return date.getUTCFullYear() * 4 + Math.floor(date.getUTCMonth() / 3);
 }
 
-export function parseQuarter(value: string): number {
+function parseQuarter(value: string): number {
   QUARTER.parse(value);
   return Number(value.slice(0, 4)) * 4 + Number(value[6]) - 1;
 }

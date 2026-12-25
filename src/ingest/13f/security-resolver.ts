@@ -79,7 +79,7 @@ export function priorQuarterLabel(quarter: Form13fQuarterLabel): Form13fQuarterL
 }
 
 /** The identity hash of a holding: `hashCusip(cusip)`, else its `cusipHash`, else a name/class hash. */
-export function holdingCusipHash(holding: Pick<Form13fHoldingRawInput, 'cusip' | 'cusipHash' | 'nameOfIssuer' | 'titleOfClass'>): string {
+function holdingCusipHash(holding: Pick<Form13fHoldingRawInput, 'cusip' | 'cusipHash' | 'nameOfIssuer' | 'titleOfClass'>): string {
   if (holding.cusip) return hashCusip(holding.cusip);
   if (holding.cusipHash) return holding.cusipHash;
   return sha256String(`nocusip|${holding.nameOfIssuer.trim().toUpperCase()}|${holding.titleOfClass.trim().toUpperCase()}`).slice(0, 16);

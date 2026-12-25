@@ -8,7 +8,7 @@ export interface IssuerCusipObservation {
   effectiveDate: string;
 }
 
-export interface Form4IssuerObservation {
+interface Form4IssuerObservation {
   issuerCik: string;
   issuerName: string;
   ticker: string | null;
