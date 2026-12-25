@@ -533,6 +533,7 @@ describe('long overview lists', () => {
     ['/?pillar=form4', 'First 100 of 125 filings shown'],
     ['/?status=verified', 'First 100 of 200 filings shown'],
     ['/?q=issuer', 'First 100 matching filings shown'],
+    ['/?pillar=13d&status=verified', '100 filings shown'],
     ['/?q=Issuer%20249', '1 filing shown'],
   ])('says how many filings match %s', async (path, text) => {
     stubLongList();

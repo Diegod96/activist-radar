@@ -135,11 +135,11 @@ export function Workspace(): ReactElement {
   const focusNewRows = useRef(false);
   useEffect(() => {
     if (conflict) focusNewRows.current = false;
-    if (!focusNewRows.current || hasMore || overview.isFetching) return;
+    if (!focusNewRows.current || hasMore || overview.isPlaceholderData) return;
     focusNewRows.current = false;
     if (document.activeElement && document.activeElement !== document.body) return;
     primaryRef.current?.querySelectorAll<HTMLElement>('.evidence-table tbody tr')[FIRST_PAGE]?.focus({ preventScroll: true });
-  }, [conflict, hasMore, overview.isFetching]);
+  }, [conflict, hasMore, overview.isPlaceholderData]);
 
   // --- Render ------------------------------------------------------------------
   if (result?.kind === 'no_release') return <NoReleaseCard />;
