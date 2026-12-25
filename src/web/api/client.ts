@@ -105,6 +105,8 @@ export async function fetchOverview(query: OverviewQueryOptions, signal?: AbortS
 
 export async function fetchCurrentRelease(signal?: AbortSignal): Promise<CurrentReleaseResult> {
   const res = await api.api.health.$get(undefined, { init: { signal } });
+  // The Vercel entry answers 503 on every route when it cannot start; the typed client doesn't know that.
+  if ((res.status as number) === 503) return { kind: 'no_release' };
   if (!res.ok) throw new ApiRequestError(`Snapshot status is unavailable (HTTP ${res.status}).`);
   const { releaseId, builtAt, sourceMode, filingCoverage }: HealthResponse = await res.json();
   if (releaseId === null || builtAt === null) return { kind: 'no_release' };

@@ -57,7 +57,7 @@ export interface HealthResponse {
   filingCoverage: SnapshotMetadata['filingCoverage'];
 }
 
-export type CurrentReleaseResponse = SnapshotHandleInfo & SnapshotMetadata;
+type CurrentReleaseResponse = SnapshotHandleInfo & SnapshotMetadata;
 
 const NO_RELEASE_MESSAGE = 'No filing snapshot has been published yet. Run `pnpm build` to publish one.';
 

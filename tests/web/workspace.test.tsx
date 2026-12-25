@@ -154,7 +154,10 @@ describe('analyst workspace edge states', () => {
 
     // A failed poll keeps the last known status, and the next good one still finds the new release.
     failing = true;
+    const polls = () => api.calls.filter((url) => url.pathname === '/api/health').length;
+    const before = polls();
     await vi.advanceTimersByTimeAsync(32_000);
+    expect(polls()).toBeGreaterThan(before);
     expect(within(status).getByText('SEC EDGAR snapshot')).toBeTruthy();
     expect(retainedCalls()).toHaveLength(0);
     failing = false;
@@ -168,9 +171,13 @@ describe('analyst workspace edge states', () => {
   it('labels the status when health fails or nothing is published', async () => {
     stubApi({ overview: () => json(NO_RELEASE, 503), current: () => json({ error: 'internal_error' }, 500) });
     renderWorkspace('/');
-    await screen.findByText('Snapshot status unavailable', undefined, { timeout: 5_000 });
+    await screen.findByText('Snapshot status unavailable');
     cleanup();
     stubApi({ overview: () => json(NO_RELEASE, 503), current: () => json(health(null)) });
+    renderWorkspace('/');
+    await screen.findByText('No snapshot published');
+    cleanup();
+    stubApi({ overview: () => json(NO_RELEASE, 503), current: () => json({ error: 'internal_error' }, 503) });
     renderWorkspace('/');
     await screen.findByText('No snapshot published');
   });
