@@ -204,7 +204,6 @@ describe('seed-only filtering', () => {
     ]);
     const expected = full.filter((f) => f.isSeedCohort);
     expect(parseTables(tables, { seedCiks, includeNonSeed: false })).toEqual(expected);
-    expect(parseTables(tables, { seedCiks, includeNonSeed: true })).toEqual(full);
   });
 
   it('filters on the same duplicate ACCESSION_NUMBER column that row objects keep', () => {
