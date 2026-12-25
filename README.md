@@ -1,6 +1,6 @@
 # ActivistRadar
 
-[![CircleCI](https://dl.circleci.com/status-badge/img/gh/Diegod96/activist-radar/tree/main.svg?style=svg)](https://dl.circleci.com/status-badge/redirect/gh/Diegod96/activist-radar/tree/main)
+[![CI](https://github.com/Diegod96/activist-radar/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Diegod96/activist-radar/actions/workflows/ci.yml)
 [![Live Demo](https://img.shields.io/badge/Live_Demo-Vercel-08685e?logo=vercel&logoColor=white)](https://activist-radar-flax.vercel.app)
 [![License: MIT](https://img.shields.io/badge/License-MIT-f59e0b.svg)](LICENSE)
 [![Stack](https://img.shields.io/badge/Stack-Vite%208%20%7C%20React%2019%20%7C%20Hono%20%7C%20Supabase%20Postgres-11283c)](#stack)

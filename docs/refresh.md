@@ -60,14 +60,14 @@ To move an existing data directory to R2, run refresh there once with the R2 var
 
 Never add a lifecycle rule that expires `inputs/`. Releases, including the rollback target, need those objects. Objects under `retry-cache/` can expire, for example after 30 days.
 
-## Schedule on CircleCI
+## Schedule on GitHub Actions
 
-`.circleci/config.yml` defines three workflows. `verify` runs on pushes, `refresh` publishes, and `refresh-health-check` checks freshness. The refresh job uses `/tmp/activist-radar-data`, which is empty on every run, so it needs both `DIRECT_URL` and R2.
+Two workflows in `.github/workflows/` are started by hand on `main`: `refresh.yml` publishes, and `refresh-health-check.yml` checks freshness. The refresh job uses `/tmp/activist-radar-data`, which is empty on every run, so it needs both `DIRECT_URL` and R2.
 
-**Do not create the schedule triggers yet.** First complete these steps in order.
+**Do not turn on the schedules yet.** First complete these steps in order.
 
 1. Rehearse locally against the real database and bucket. Publish once, then run again with a different, empty `--data-dir` and confirm that it succeeds.
-2. Create the contexts. `activist-radar-refresh` holds `SEC_USER_AGENT`, `DIRECT_URL`, the `R2_*` variables, optionally `ACTIVIST_13F_MODE`, and the LLM variables if `ACTIVIST_REFRESH_EXTRACT=true`. `activist-radar-monitor` holds `DATABASE_URL` for either a role with `BYPASSRLS` or a dedicated read-only role provisioned with schema usage, `SELECT` on `activist_radar` tables (so `information_schema.columns` exposes them), and explicit RLS `SELECT` policies on `refresh_status`, `release_pointer`, and `releases`:
+2. Fill in the two GitHub environments under **Settings > Environments**. `activist-radar-refresh` needs the secrets `SEC_USER_AGENT`, `DIRECT_URL`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` and `R2_ACCOUNT_ID` (or `R2_ENDPOINT`), and the variable `R2_BUCKET`. Its optional variables are `R2_PREFIX`, `ACTIVIST_13F_MODE` and, for extraction, `ACTIVIST_REFRESH_EXTRACT=true` and `ACTIVIST_AI_PROFILE`, with the provider's API key as a secret. `activist-radar-monitor` needs the secret `DATABASE_URL` for either a role with `BYPASSRLS` or a dedicated read-only role provisioned with schema usage, `SELECT` on `activist_radar` tables (so `information_schema.columns` exposes them), and explicit RLS `SELECT` policies on `refresh_status`, `release_pointer`, and `releases`:
 
 ```sql
 GRANT USAGE ON SCHEMA activist_radar TO activist_monitor;
@@ -77,11 +77,11 @@ CREATE POLICY monitor_read_release_pointer ON activist_radar.release_pointer FOR
 CREATE POLICY monitor_read_releases ON activist_radar.releases FOR SELECT TO activist_monitor USING (true);
 ```
 
-3. Restrict both contexts to the `activist-radar` project **and** `main` (`pipeline.git.branch == "main"` plus CircleCI's project restriction). Without both restrictions, another project in the organization or a branch push could read the credentials.
-4. Trigger a pipeline on `main` by hand with `run_refresh = true`, then one with `run_health_check = true`. The first live run over a sample release also needs `ACTIVIST_REPLACE_SAMPLE=true` in the refresh context. Remove it afterwards.
-5. Create two schedule triggers on `main`: a daily one with `run_refresh = true`, and one a few hours later with `run_health_check = true`.
+3. Check that both environments allow deployments from `main` only. Without that limit, a workflow edited on another branch could read the credentials.
+4. Run `refresh.yml` on `main` by hand, then `refresh-health-check.yml`. The first live run over a sample release also needs the variable `ACTIVIST_REPLACE_SAMPLE=true` in the refresh environment. Remove it afterwards.
+5. Uncomment the `schedule` lines in both workflow files. The health check runs a few hours after the refresh.
 
-The health check exits nonzero when the last completed refresh failed or is older than 26 hours. Turn on CircleCI failure notifications so that someone sees it. See [operations.md](operations.md) for each result. Run only one scheduler. Disable the self-hosted schedule below before enabling this one.
+The health check exits nonzero when the last completed refresh failed or is older than 26 hours. Turn on GitHub Actions failure notifications so that someone sees it. See [operations.md](operations.md) for each result. Run only one scheduler. Disable the self-hosted schedule below before enabling this one.
 
 ## Schedule on a self-hosted server
 

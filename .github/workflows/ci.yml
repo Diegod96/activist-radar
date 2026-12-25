@@ -49,8 +49,8 @@ jobs:
       matrix:
         shard: [1, 2, 3]
     env:
-      # Private repos get 2 CPUs. More workers ran out of memory on CircleCI and could push the slow
-      # refresh tests past their time limits.
+      # More workers ran out of memory on a 4 GB machine and could push the slow refresh tests past
+      # their time limits.
       VITEST_MAX_WORKERS: 2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
