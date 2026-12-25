@@ -13,11 +13,11 @@ import type {
   CampaignSummary,
   FilingExhibit,
   ReleaseConflictResponse,
-  ReleaseManifest,
   ReportingPerson,
 } from '../../src/shared/contracts.ts';
 import { PENDING_CAMPAIGN_EXTRACTION } from '../../src/shared/contracts.ts';
 import { App, createAppQueryClient, createAppRouter } from '../../src/web/app.tsx';
+import { health } from './helpers.ts';
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -294,10 +294,6 @@ function filtered(url: URL): CampaignSummary[] {
   );
 }
 
-function manifest(releaseId: string): ReleaseManifest {
-  return { releaseId, builtAt: BUILT_AT, schemaVersion: '1', activeAiProfile: null, inputs: [], stats: { watchlistCount: 0, withheldCount: 0, filingCount: 6 } };
-}
-
 const NO_RELEASE = { error: 'no_release_published', message: 'No release has been published yet.' } as const;
 
 // ---------------------------------------------------------------------------
@@ -327,7 +323,7 @@ function stubApi(handlers: { campaigns: Handler; detail?: Handler; current: Hand
       calls.push(url);
       if (url.pathname === '/api/campaigns') return handlers.campaigns(url);
       if (url.pathname.startsWith('/api/campaigns/')) return (handlers.detail ?? detailFor)(url);
-      if (url.pathname === '/api/releases/current') return handlers.current(url);
+      if (url.pathname === '/api/health') return handlers.current(url);
       return json({ error: 'not_found' }, 404);
     }),
   );
@@ -337,7 +333,7 @@ function stubApi(handlers: { campaigns: Handler; detail?: Handler; current: Hand
   };
 }
 
-const current = (releaseId: string) => () => json({ releaseId, builtAt: BUILT_AT, manifest: manifest(releaseId) });
+const current = (releaseId: string) => () => json(health(releaseId));
 
 function renderCampaigns() {
   const router = createAppRouter({ history: createMemoryHistory({ initialEntries: ['/campaigns'] }) });
@@ -373,7 +369,7 @@ afterEach(() => {
 
 describe('/campaigns edge states', () => {
   it('shows onboarding when no release has been published (503)', async () => {
-    stubApi({ campaigns: () => json(NO_RELEASE, 503), current: () => json(NO_RELEASE, 503) });
+    stubApi({ campaigns: () => json(NO_RELEASE, 503), current: () => json(health(null)) });
     renderCampaigns();
 
     const card = await screen.findByTestId('empty-no-release');
