@@ -213,7 +213,8 @@ export async function extractCampaigns(options: ExtractCampaignsOptions): Promis
   });
 
   const campaigns = await loadRawCampaignInputs(options.dataDir);
-  const limit = pLimit(concurrency);
+  // clearQueue() must reject queued runs, or awaiting them after a planning error never settles.
+  const limit = pLimit({ concurrency, rejectOnClear: true });
   const results: ExtractCampaignResult[] = [];
   const runs: Array<Promise<void>> = [];
   const budgetSkippedCampaigns: string[] = [];
