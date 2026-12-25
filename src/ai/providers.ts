@@ -92,7 +92,7 @@ export function isTransientHttpError(error: unknown): boolean {
 // Chat model construction
 // ---------------------------------------------------------------------------
 
-export interface ChatModelOptions {
+interface ChatModelOptions {
   apiKey?: string;
   env?: NodeJS.ProcessEnv;
   fetch?: typeof globalThis.fetch;
@@ -195,7 +195,7 @@ function messageText(message: unknown): string {
 }
 
 /** Returns a refusal / missing-output reason from the raw provider message, or null. */
-export function detectRefusal(raw: unknown, method: PinnedAiProfile['structuredOutputMethod']): string | null {
+function detectRefusal(raw: unknown, method: PinnedAiProfile['structuredOutputMethod']): string | null {
   const message = asRecord(raw);
   if (!message) return null;
   const kwargs = asRecord(message.additional_kwargs);

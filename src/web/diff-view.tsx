@@ -4,9 +4,9 @@ import type { CampaignFiling } from '../shared/contracts.ts';
 import { AMENDMENT_BRANCH_LABEL, formatCount, formatFiledDate, formatFormLabel } from './format.ts';
 import { DiffTimeline } from './ui/diff-timeline.tsx';
 
-export type DiffMode = 'words' | 'lines';
+type DiffMode = 'words' | 'lines';
 
-export interface Item4DiffSummary {
+interface Item4DiffSummary {
   added: number;
   removed: number;
 }
@@ -21,7 +21,7 @@ function countLines(value: string): number {
 }
 
 /** Deterministic Item 4 comparison: same inputs always yield the same change list and counts. */
-export function computeItem4Diff(base: string, compare: string, mode: DiffMode): { changes: Change[]; summary: Item4DiffSummary } {
+function computeItem4Diff(base: string, compare: string, mode: DiffMode): { changes: Change[]; summary: Item4DiffSummary } {
   const changes = mode === 'words' ? diffWords(base, compare) : diffLines(base, compare);
   const count = mode === 'words' ? countWords : countLines;
   const summary = { added: 0, removed: 0 };

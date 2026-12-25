@@ -484,11 +484,9 @@ function json(body: unknown, status = 200): Response {
 
 type Handler = (url: URL) => Response | Promise<Response>;
 
-const overlapFor = (releaseId: string): Handler => (url) => json(overlapList(url.searchParams.get('releaseId') ?? releaseId, url));
-
 function defaultHandlers(): Record<string, Handler> {
   return {
-    overlap: overlapFor('rel-a'),
+    overlap: (url) => json(overlapList(url.searchParams.get('releaseId') ?? 'rel-a', url)),
     edge: (url) => {
       const id = decodeURIComponent(url.pathname.slice('/api/overlap/edges/'.length));
       if (id !== EDGE_ES) return json({ error: 'overlap_edge_not_found', edgeId: id, message: 'Not found.' }, 404);
@@ -570,9 +568,9 @@ function rowFor(edgeId: string): HTMLElement {
   return screen.getAllByTestId('overlap-row').find((row) => row.dataset.edgeId === edgeId)!;
 }
 
-async function openEdge(edgeId = EDGE_ES): Promise<HTMLElement> {
+async function openEdge(): Promise<HTMLElement> {
   await rows();
-  fireEvent.click(rowFor(edgeId));
+  fireEvent.click(rowFor(EDGE_ES));
   return waitFor(() => {
     const drawer = screen.getByTestId('edge-audit-drawer');
     within(drawer).getByTestId('edge-overlap-pct');

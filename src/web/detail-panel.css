@@ -133,7 +133,6 @@
   .detail-sheet,
   .detail-sheet--wide {
     width: 100vw;
-    border-left: 0;
   }
 
   .detail-sheet__topbar {

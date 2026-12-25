@@ -5,7 +5,7 @@ import type { SecFetcher } from '../sec/fetcher.ts';
 import { Form4FilingInputSchema, type Form4FilingInput } from '../shared/contracts.ts';
 import { ingestForm4Filings } from './ingest.ts';
 
-export const PRICE_FILINGS_PER_WINDOW = 12;
+const PRICE_FILINGS_PER_WINDOW = 12;
 const FILING_LAG_DAYS = 7;
 
 export function reportEnd(quarter: string): string {

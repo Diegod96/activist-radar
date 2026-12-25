@@ -202,7 +202,6 @@ describe('dated aliases for supplied 13F valuation references', () => {
         }]);
       }
     },
-    15_000,
   );
 
   it.each([false, true])('applies a bound declaration on its effective day across all holding inputs, reverse=%s', (reverse) => {

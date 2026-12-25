@@ -12,6 +12,10 @@ const tooManyToolCalls = campaignKey('buyback-proposal');
 const sentinel = 'PRIVATE_PROVIDER_SENTINEL';
 const hosts = new Set(['https://api.anthropic.com', 'https://api.openai.com', 'https://generativelanguage.googleapis.com']);
 
+// Skip the graph's 500 ms and 1 s retry backoff: no real provider is recovering. Other timers keep their delay.
+const realSetTimeout = globalThis.setTimeout;
+globalThis.setTimeout = (callback, ms, ...args) => realSetTimeout(callback, ms === 500 || ms === 1000 ? 0 : ms, ...args);
+
 function reply(origin, path, model, outcome) {
   const emptyExtraction = outcome === 'explicit-error' || outcome === 'complete';
   const text = emptyExtraction ? '{"catalysts":[]}' : `{"catalysts":"${sentinel}`;

@@ -24,14 +24,14 @@ const profile = parsePinnedAiProfile('anthropic:claude-sonnet-5-5-20260929');
 
 interface ScriptedInvoker {
   invoker: ExtractionModelInvoker;
-  calls: Array<{ system: string; user: string }>;
+  calls: Array<{ user: string }>;
 }
 
 /** Returns each scripted response in turn (the last one repeats); functions may throw. */
 function scripted(...responses: Array<ModelExtractionResult | (() => ModelExtractionResult)>): ScriptedInvoker {
   const calls: ScriptedInvoker['calls'] = [];
-  const invoker: ExtractionModelInvoker = async ({ system, user }) => {
-    calls.push({ system, user });
+  const invoker: ExtractionModelInvoker = async ({ user }) => {
+    calls.push({ user });
     const next = responses[Math.min(calls.length - 1, responses.length - 1)]!;
     return typeof next === 'function' ? next() : next;
   };

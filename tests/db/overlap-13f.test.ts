@@ -9,7 +9,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import {
   MANIFEST_FILE,
   ManifestVerificationError,
@@ -96,6 +96,20 @@ describe('isForm13fInput', () => {
 });
 
 describe('Phase 4 13F overlap release', () => {
+  // One release for the tests that only read it. A test that writes to its data dir builds its own.
+  let shared: Awaited<ReturnType<typeof buildAndStart>>;
+  let sharedCleanups: typeof cleanups = [];
+  beforeAll(async () => {
+    try {
+      shared = await buildAndStart();
+    } finally {
+      sharedCleanups = cleanups.splice(0);
+    }
+  }, 30_000);
+  afterAll(async () => {
+    while (sharedCleanups.length > 0) await sharedCleanups.pop()!();
+  });
+
   it('runs the fixture through real Gate A/B and the portfolio gate', () => {
     const { evaluated, cohort } = run13fPipeline(BUNDLE);
     const verifiedChains = [
@@ -121,7 +135,7 @@ describe('Phase 4 13F overlap release', () => {
   });
 
   it('persists 13F tables with no raw CUSIP column and no BIGINT/NUMERIC/DECIMAL types', async () => {
-    const { dataDir, manifest } = await buildAndStart();
+    const { dataDir, manifest } = shared;
     expect(SCHEMA_VERSION).toBe('phase4.0');
     expect(manifest.schemaVersion).toBe('phase4.0');
     expect(manifest.inputs.map((i) => i.path)).toEqual(INPUTS.map(([rel]) => rel).sort());
@@ -170,7 +184,7 @@ describe('Phase 4 13F overlap release', () => {
   });
 
   it('lists the latest quarter by default, switches quarter and keeps withheld managers out of edges', async () => {
-    const { manager } = await buildAndStart();
+    const { manager } = shared;
     const latest = await manager.getOverlap();
     expect(latest).toMatchObject({ releaseId: 'rel-1', builtAt: '2026-12-07T12:00:00.000Z' });
     expect(OverlapListDataSchema.parse(JSON.parse(JSON.stringify(latest.data)))).toEqual(latest.data);
@@ -201,7 +215,7 @@ describe('Phase 4 13F overlap release', () => {
   });
 
   it('Common Stock Only drops SPY but keeps every pinned weight and conviction score identical', async () => {
-    const { manager } = await buildAndStart();
+    const { manager } = shared;
     const all = (await manager.getOverlap()).data;
     const common = (await manager.getOverlap({ commonStockOnly: true })).data;
     expect(common.commonStockOnly).toBe(true);
@@ -233,7 +247,7 @@ describe('Phase 4 13F overlap release', () => {
   });
 
   it('filters by q (manager or holding) and by issuer CIK', async () => {
-    const { manager } = await buildAndStart();
+    const { manager } = shared;
     const saba = (await manager.getOverlap({ q: 'SABA' })).data;
     expect(saba.edges.map((e) => e.edgeId)).toEqual([`2026Q3:${SABA}:${STARBOARD}`, `2026Q3:${SABA}:${ELLIOTT}`]);
     expect(saba.managers.map((m) => m.managerCik)).toEqual([SABA]);
@@ -262,7 +276,7 @@ describe('Phase 4 13F overlap release', () => {
   });
 
   it('returns edge detail with both managers and filing audits, and null for unknown ids', async () => {
-    const { manager } = await buildAndStart();
+    const { manager } = shared;
     const detail = (await manager.getOverlapEdgeDetail(EDGE_ES))!;
     expect(OverlapEdgeDetailSchema.parse(JSON.parse(JSON.stringify(detail.data)))).toEqual(detail.data);
     expect(detail.data.edge).toEqual(EXPECTED.edgesAll.find((e) => e.edgeId === EDGE_ES));
@@ -282,7 +296,7 @@ describe('Phase 4 13F overlap release', () => {
   });
 
   it('returns manager holdings with split-adjusted deltas, exits and withheld states', async () => {
-    const { manager } = await buildAndStart();
+    const { manager } = shared;
     const elliott = (await manager.getManagerHoldings(ELLIOTT))!.data;
     expect(ManagerHoldingsDetailSchema.parse(JSON.parse(JSON.stringify(elliott)))).toEqual(elliott);
     expect(elliott.manager).toMatchObject({ quarterLabel: '2026Q3', status: 'verified', priorStatus: 'verified' });
@@ -316,7 +330,7 @@ describe('Phase 4 13F overlap release', () => {
   });
 
   it('pivots one issuer across 13F holders, Form 4 clusters and 13D campaigns', async () => {
-    const { manager } = await buildAndStart();
+    const { manager } = shared;
     const kvue = (await manager.getTickerPivot(ISSUER.KVUE))!.data;
     expect(TickerPivotDataSchema.parse(JSON.parse(JSON.stringify(kvue)))).toEqual(kvue);
     expect(kvue).toMatchObject({ issuerCik: ISSUER.KVUE, ticker: 'KVUE' });
@@ -352,7 +366,7 @@ describe('Phase 4 13F overlap release', () => {
   });
 
   it('filters campaigns and clusters by issuer', async () => {
-    const { manager } = await buildAndStart();
+    const { manager } = shared;
     expect((await manager.getCampaigns({ issuer: ISSUER.KVUE })).data.campaigns.map((c) => c.issuerCik)).toEqual([ISSUER.KVUE]);
     expect((await manager.getCampaigns({ issuer: ISSUER.ACMI })).data.campaigns).toEqual([]);
     expect((await manager.getClusters({ issuer: ISSUER.ACMI })).data.clusters.map((c) => c.ticker)).toEqual(['ACMI']);
@@ -360,7 +374,7 @@ describe('Phase 4 13F overlap release', () => {
   });
 
   it('surfaces latest-quarter 13F edges and withheld managers on the Overview', async () => {
-    const { manager } = await buildAndStart();
+    const { manager } = shared;
     const overview = (await manager.getOverview({ pillar: '13f' })).data;
     expect(overview.summary.pillars.f13).toBe(4);
     expect(overview.items.map((i) => [i.id, i.status]).sort()).toEqual(
@@ -375,7 +389,7 @@ describe('Phase 4 13F overlap release', () => {
   });
 
   it('never exposes a raw CUSIP from the bundle in any 13F read', async () => {
-    const { manager } = await buildAndStart();
+    const { manager } = shared;
     const payloads = await Promise.all([
       manager.getOverlap(),
       manager.getOverlap({ quarter: '2026Q2', commonStockOnly: true }),

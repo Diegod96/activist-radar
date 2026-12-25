@@ -1,7 +1,7 @@
 import { createHashHistory } from '@tanstack/react-router';
 
 /**
- * Pages owns the part before #, including any query. TanStack appends location.search
+ * The host page owns the part before #, including any query. TanStack appends location.search
  * to the route when reading a hash, and uses pathname + search when writing one.
  * Keep that query in the page prefix only, including on reload and history traversal.
  */

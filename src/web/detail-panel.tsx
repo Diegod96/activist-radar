@@ -107,3 +107,14 @@ export function DetailPanel({ label, closeLabel, testId, contentClassName, onClo
     document.body,
   );
 }
+
+export function DrawerMessage({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <div className="cluster-drawer__message" role="status">
+      <div className="cluster-drawer__message-head">
+        <h2>{title}</h2>
+      </div>
+      {children}
+    </div>
+  );
+}

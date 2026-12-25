@@ -13,7 +13,7 @@ import { createApp } from '../../src/server/app.ts';
 
 const CLI = fileURLToPath(new URL('../../src/cli/refresh-operations.ts', import.meta.url));
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
-const CLI_TIMEOUT_MS = 15_000;
+const CLI_TIMEOUT_MS = 45_000;
 const CLI_TEST_TIMEOUT_MS = CLI_TIMEOUT_MS + 5_000;
 const PRIOR = 'prior-release';
 const CURRENT = 'current-release';

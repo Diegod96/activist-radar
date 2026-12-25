@@ -1,15 +1,15 @@
 import { useQuery } from '@tanstack/react-query';
 import { defaultParseSearch, defaultStringifySearch, getRouteApi, Link, useNavigate } from '@tanstack/react-router';
 import type { MouseEvent, ReactElement } from 'react';
+import type { Pillar } from '../shared/contracts.ts';
 import { fetchTickerPivot, type TickerPivotResult } from './api/client.ts';
 import { formatCount } from './format.ts';
 import { asInternalPath, usePinnedRelease, validateWorkspaceSearch, type WorkspaceSearch } from './state.ts';
 
 const rootApi = getRouteApi('__root__');
 
-export type PivotPillar = '13f' | 'form4' | '13d';
-export type AppPath = '/' | '/campaigns' | '/clusters' | '/overlap';
-export type PillarPath = Exclude<AppPath, '/'>;
+type AppPath = '/' | '/campaigns' | '/clusters' | '/overlap';
+type PillarPath = Exclude<AppPath, '/'>;
 
 const PATH_LABEL: Record<AppPath, string> = {
   '/': 'Overview',
@@ -18,14 +18,10 @@ const PATH_LABEL: Record<AppPath, string> = {
   '/overlap': '13F Overlap',
 };
 
-const PILLAR_PATH: Record<PivotPillar, PillarPath> = { '13f': '/overlap', form4: '/clusters', '13d': '/campaigns' };
+const PILLAR_PATH: Record<Pillar, PillarPath> = { '13f': '/overlap', form4: '/clusters', '13d': '/campaigns' };
 
 function isAppPath(pathname: string): pathname is AppPath {
   return Object.hasOwn(PATH_LABEL, pathname);
-}
-
-function definedOnly(search: WorkspaceSearch): Record<string, unknown> {
-  return Object.fromEntries(Object.entries(search).filter(([, value]) => value !== undefined));
 }
 
 /**
@@ -34,7 +30,7 @@ function definedOnly(search: WorkspaceSearch): Record<string, unknown> {
  */
 export function buildReturnToPath(pathname: AppPath, search: WorkspaceSearch): string {
   const { returnTo: _nested, ...rest } = search;
-  return `${pathname}${defaultStringifySearch(definedOnly(rest))}`;
+  return `${pathname}${defaultStringifySearch(rest)}`;
 }
 
 /** Parses a validated `returnTo` back into a typed route and search, or null when it is not an app route. */
@@ -124,7 +120,7 @@ export function TickerPivotBar({
   onClear,
 }: {
   issuerCik: string;
-  activePillar: PivotPillar;
+  activePillar: Pillar;
   releaseId: string | undefined;
   returnTo: string | undefined;
   onClear: () => void;
@@ -149,7 +145,7 @@ export function TickerPivotBar({
   const linkSearch: WorkspaceSearch = { issuer: issuerCik, releaseId, returnTo };
   const back = parseReturnTo(returnTo);
 
-  const pillars: { pillar: PivotPillar; label: (count: string) => string }[] = [
+  const pillars: { pillar: Pillar; label: (count: string) => string }[] = [
     {
       pillar: '13f',
       label: (count) => `13F Overlap (${count} ${counts?.['13f'] === 1 ? 'holder' : 'holders'})`,

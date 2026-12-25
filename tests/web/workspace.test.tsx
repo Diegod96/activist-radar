@@ -100,10 +100,10 @@ function stubApi(handlers: { overview: Handler; current: Handler; retained?: Han
     return json({ error: 'not_found' }, 404);
   });
   vi.stubGlobal('fetch', fetchMock);
-  return { calls, overviewCalls: () => calls.filter((url) => url.pathname === '/api/overview') };
+  return { overviewCalls: () => calls.filter((url) => url.pathname === '/api/overview') };
 }
 
-function renderWorkspace(path = '/') {
+function renderWorkspace(path: string) {
   const router = createAppRouter({ history: createMemoryHistory({ initialEntries: [path] }) });
   const appDefaults = createAppQueryClient().getDefaultOptions().queries;
   const queryClient = new QueryClient({ defaultOptions: { queries: { ...appDefaults, retry: false } } });

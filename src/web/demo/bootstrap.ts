@@ -1,5 +1,5 @@
 /**
- * GitHub Pages demo bootstrap: loads `demo-snapshot.json` and serves the real Hono API routes
+ * Static demo bootstrap: loads `demo-snapshot.json` and serves the real Hono API routes
  * in the browser over a `StaticSnapshotReader`. Browser-safe: no Node imports.
  */
 import { createApp } from '../../server/app.ts';
@@ -10,7 +10,6 @@ import { StaticSnapshotReader } from './static-reader.ts';
 export interface DemoModeInfo {
   sourceMode: DemoSnapshotPayload['sourceMode'];
   releaseId: string;
-  builtAt: string;
   tour: DemoTourTargets;
 }
 
@@ -34,5 +33,5 @@ export async function initDemoMode(options: { snapshotUrl?: string; fetchFn?: ty
   if (!res.ok) throw new Error(`Could not load ${snapshotUrl} (HTTP ${res.status}).`);
   const payload = DemoSnapshotPayloadSchema.parse(await res.json());
   setApiFetch(createDemoFetch(payload));
-  return { sourceMode: payload.sourceMode, releaseId: payload.releaseId, builtAt: payload.builtAt, tour: payload.tour };
+  return { sourceMode: payload.sourceMode, releaseId: payload.releaseId, tour: payload.tour };
 }
