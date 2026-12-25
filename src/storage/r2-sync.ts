@@ -103,7 +103,7 @@ function encodeQuery(query: Record<string, string>): string {
     .join('&');
 }
 
-export interface SignS3RequestOptions {
+interface SignS3RequestOptions {
   method: string;
   /** Path and query must already be RFC 3986 encoded, with the query sorted by name. */
   url: URL;
@@ -153,7 +153,7 @@ export function signS3Request(options: SignS3RequestOptions): Record<string, str
 // Object store
 // ---------------------------------------------------------------------------
 
-export class R2RequestError extends Error {
+class R2RequestError extends Error {
   override readonly name = 'R2RequestError';
   /** Null when no HTTP response arrived. */
   readonly status: number | null;
@@ -164,7 +164,7 @@ export class R2RequestError extends Error {
   }
 }
 
-export interface R2ObjectStoreOptions {
+interface R2ObjectStoreOptions {
   fetchImpl?: typeof fetch;
   now?: () => Date;
   /** Total tries per request, including the first. */
@@ -338,7 +338,7 @@ function decodeXml(text: string): string {
 // Release inputs
 // ---------------------------------------------------------------------------
 
-export interface SyncOptions {
+interface SyncOptions {
   /** Parallel file transfers. Each holds one whole file in memory. Default 4. */
   concurrency?: number;
 }

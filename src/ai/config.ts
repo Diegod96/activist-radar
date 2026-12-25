@@ -15,22 +15,15 @@ import {
 import type { ExtractionCacheKeyOptions } from '../ingest/13d/state-machine.ts';
 
 export {
-  DEFAULT_GENERATION_PARAMS,
-  DEFAULT_STRUCTURED_OUTPUT_METHOD,
-  EXTRACTION_PARSER_CONFIG_DEFAULTS,
   InvalidAiProfileError,
   MAX_EXTRACTION_PROMPT_CHARS,
   RECONSTRUCTION_VERSION,
   THESIS_13D_PROMPT_VERSION,
   THESIS_13D_SCHEMA_VERSION,
   VERIFIER_VERSION,
-  isAnthropicDefaultTempOnlyModel,
   parsePinnedAiProfile,
-  tryParsePinnedAiProfile,
   type AiProvider,
   type PinnedAiProfile,
-  type PinnedAiProfileOverrides,
-  type StructuredOutputMethod,
 } from '../shared/ai-profile.ts';
 
 export const DEFAULT_AI_PROFILE = 'anthropic:claude-sonnet-5-5';

@@ -10,15 +10,13 @@ import { sha256Buffer } from '../../shared/hash.ts';
 import { buildFilingDocumentUrl } from '../../sec/edgar-index.ts';
 import { formatExhibitBlockId, normalizeWhitespace } from './xml-parser.ts';
 
-export { formatExhibitBlockId };
-
 /** Bare `EX-99` and any `EX-99.*` (EX-99.1, EX-99.A, ...). */
 export const EX_99_DOC_TYPE_REGEX = /^EX-99(?:\..+)?$/i;
 
 /** Below this many visible characters, an HTML exhibit with images is treated as image-only. */
-export const IMAGE_ONLY_VISIBLE_CHAR_THRESHOLD = 100;
+const IMAGE_ONLY_VISIBLE_CHAR_THRESHOLD = 100;
 
-export interface DiscoveryContext {
+interface DiscoveryContext {
   cik: string;
   accession: string;
 }
@@ -35,7 +33,7 @@ export interface DiscoveredExhibit {
   exhibitSeq: string;
 }
 
-export interface HtmlExhibitExtractionResult {
+interface HtmlExhibitExtractionResult {
   parseQuality: ExhibitParseQuality;
   parseState: ExhibitParseState;
   blocks: ExhibitBlock[];
@@ -102,7 +100,7 @@ function kindForFilename(filename: string): DiscoveredExhibit['kind'] {
 }
 
 /** `EX-99.1` -> `EX99.1`, `EX-99` -> `EX99`. */
-export function formatExhibitToken(docType: string): string {
+function formatExhibitToken(docType: string): string {
   return docType.toUpperCase().replace(/[^A-Z0-9.]/g, '');
 }
 

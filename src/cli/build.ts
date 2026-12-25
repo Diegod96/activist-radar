@@ -9,9 +9,9 @@ import { parseArgs } from 'node:util';
 import { buildRelease, ManifestVerificationError, releasesDirFor } from '../db/builder.ts';
 import { BuildLockHeldError } from '../db/lock.ts';
 
-export const EXIT_BUILD_FAILED = 1;
-export const EXIT_LOCK_HELD = 2;
-export const EXIT_MANIFEST_MISMATCH = 3;
+const EXIT_BUILD_FAILED = 1;
+const EXIT_LOCK_HELD = 2;
+const EXIT_MANIFEST_MISMATCH = 3;
 
 async function main(): Promise<number> {
   let values;

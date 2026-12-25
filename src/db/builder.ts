@@ -59,14 +59,14 @@ import { getDatabaseSizeBytes, isHostedSupabaseUrl, openDatabase, PGLITE_DIR_NAM
 import { assertNoSampleInputs, assertNotSampleForm4Filing, filingDateRange, SAMPLE_INPUTS_DIR } from './snapshot-provenance.ts';
 
 export const SCHEMA_VERSION = 'phase4.0';
-export const RELEASES_DIR_NAME = 'releases';
+const RELEASES_DIR_NAME = 'releases';
 export const CURRENT_POINTER_FILE = 'current.json';
 export const MANIFEST_FILE = 'manifest.json';
 /** Releases retained after a publish: current + 1 prior. */
-export const RETAINED_RELEASE_COUNT = 2;
+const RETAINED_RELEASE_COUNT = 2;
 const MB = 1024 * 1024;
 /** Leaves room under Supabase Free's 500 MB cap for the third release held until pruning. */
-export const DEFAULT_MAX_DATABASE_SIZE_BYTES = 420 * MB;
+const DEFAULT_MAX_DATABASE_SIZE_BYTES = 420 * MB;
 const DATABASE_SIZE_WARN_BYTES = 350 * MB;
 
 const RELEASE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -83,20 +83,19 @@ const INPUT_ROOTS: ReadonlyArray<{ dir: string; kind: ManifestInputKind }> = [
  * Phase 0 extraction sidecar (`cache/extractions/*.json`). Written by `pnpm extract` for one
  * AI profile; the build applies its fields to the matching overview item as plain data.
  */
-export const ExtractionSidecarSchema = z.object({
+const ExtractionSidecarSchema = z.object({
   itemId: z.string().min(1),
   aiProfile: z.string().min(1),
   status: EvidenceStatusSchema.optional(),
   headline: z.string().optional(),
   withheldReason: z.string().nullable().optional(),
 });
-export type ExtractionSidecar = z.infer<typeof ExtractionSidecarSchema>;
 
 const IsoDateSchema = z.iso.date();
 const IsoDateTimeSchema = z.iso.datetime({ offset: true });
 
 /** One filing of a raw 13D campaign bundle; mirrors `ReconstructFilingInput`. */
-export const RawCampaignFilingSchema = z.object({
+const RawCampaignFilingSchema = z.object({
   accession: z.string().min(1),
   formType: Schedule13dFormTypeSchema,
   amendmentNo: z.number().int().nonnegative(),
@@ -1071,7 +1070,7 @@ function resolveCampaignExtraction(
 }
 
 /** The overview row a built 13D campaign contributes to `/`. */
-export function campaignOverviewItem(detail: CampaignDetail): OverviewItem {
+function campaignOverviewItem(detail: CampaignDetail): OverviewItem {
   const c = detail.campaign;
   const form = c.latestAmendmentNo > 0 ? `Schedule 13D/A Amendment No. ${c.latestAmendmentNo}` : 'an initial Schedule 13D';
   const blockedExhibits = detail.filings
@@ -1123,7 +1122,7 @@ const FORM4_WITHHELD_REASON_TEXT: Readonly<Record<Form4WithheldReason, string>> 
 };
 
 /** The overview row a built 14d Form 4 cluster contributes to `/`. */
-export function form4ClusterOverviewItem(detail: Form4ClusterDetail): OverviewItem {
+function form4ClusterOverviewItem(detail: Form4ClusterDetail): OverviewItem {
   const c = detail.cluster;
   const verified = c.status === 'verified';
   const officers = `${c.distinctOfficerCount} officer${c.distinctOfficerCount === 1 ? '' : 's'}`;
@@ -1157,7 +1156,7 @@ function pct1(x: number): string {
  * The 13F rows a release contributes to `/`: one per verified overlap edge and one per withheld
  * manager in the latest quarter. An edge row is filed under its largest shared holding's issuer.
  */
-export function form13fOverviewItems(cohort: Computed13fCohort): OverviewItem[] {
+function form13fOverviewItems(cohort: Computed13fCohort): OverviewItem[] {
   const quarters = [...new Set(cohort.managers.map((m) => m.quarterLabel))].sort(comparePaths);
   const latest = quarters[quarters.length - 1];
   if (latest === undefined) return [];

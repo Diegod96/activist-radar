@@ -293,7 +293,7 @@ export function parseForm13fZip(zipBuffer: Buffer, options: Form13fParseOptions 
 // ---------------------------------------------------------------------------
 
 /** Accession → ISO acceptance time from one `submissions/CIK##########.json` (`filings.recent` only). */
-export function parseSubmissionsAcceptanceTimes(json: unknown): Map<string, string> {
+function parseSubmissionsAcceptanceTimes(json: unknown): Map<string, string> {
   const out = new Map<string, string>();
   const recent = (json as { filings?: { recent?: { accessionNumber?: unknown; acceptanceDateTime?: unknown } } })?.filings
     ?.recent;

@@ -16,7 +16,7 @@
  * exhausts those retries throws and writes no sidecar.
  */
 import { randomUUID } from 'node:crypto';
-import { END, MemorySaver, START, StateGraph, StateSchema, type BaseCheckpointSaver } from '@langchain/langgraph';
+import { END, START, StateGraph, StateSchema, type BaseCheckpointSaver } from '@langchain/langgraph';
 import { z } from 'zod';
 import {
   type CampaignDetail,
@@ -46,15 +46,13 @@ import {
 import { type ExtractionModelInvoker, createLangChainExtractor, isTransientHttpError } from './providers.ts';
 import { buildExtractionMessages, verifyThesisExtraction } from './schemas.ts';
 
-export { MemorySaver };
-
-export const NODE_PREPARE_SCOPE_AND_CACHE_KEY = 'prepare_scope_and_cache_key';
-export const NODE_LOOKUP_SIDECAR_CACHE = 'lookup_sidecar_cache';
-export const NODE_EXTRACT_CATALYSTS_LLM = 'extract_catalysts_llm';
-export const NODE_VERIFY_EXTRACTION = 'verify_extraction';
-export const NODE_WRITE_SIDECAR_CACHE = 'write_sidecar_cache';
-export const NODE_MARK_WITHHELD_CONTENT = 'mark_withheld_content';
-export const NODE_MARK_WITHHELD_OVERSIZE = 'mark_withheld_oversize';
+const NODE_PREPARE_SCOPE_AND_CACHE_KEY = 'prepare_scope_and_cache_key';
+const NODE_LOOKUP_SIDECAR_CACHE = 'lookup_sidecar_cache';
+const NODE_EXTRACT_CATALYSTS_LLM = 'extract_catalysts_llm';
+const NODE_VERIFY_EXTRACTION = 'verify_extraction';
+const NODE_WRITE_SIDECAR_CACHE = 'write_sidecar_cache';
+const NODE_MARK_WITHHELD_CONTENT = 'mark_withheld_content';
+const NODE_MARK_WITHHELD_OVERSIZE = 'mark_withheld_oversize';
 
 export const EXTRACTION_GRAPH_NODES = [
   NODE_PREPARE_SCOPE_AND_CACHE_KEY,
@@ -78,10 +76,9 @@ const AllowedParagraphSchema = z.object({
   sourceKind: z.string(),
   pageNum: z.number(),
 });
-export type AllowedParagraph = z.infer<typeof AllowedParagraphSchema>;
 
 /** All plain-schema fields are LastValue channels: every write overwrites. */
-export const ExtractionGraphState = new StateSchema({
+const ExtractionGraphState = new StateSchema({
   campaignInput: z.custom<ReconstructCampaignInput>(),
   detail: z.custom<CampaignDetail | null>().default(null),
   campaignKey: z.string().default(''),
@@ -388,7 +385,7 @@ export function createExtractionGraph(options: CreateExtractionGraphOptions) {
   return options.checkpointer ? graph.compile({ checkpointer: options.checkpointer }) : graph.compile();
 }
 
-export type ExtractionGraph = ReturnType<typeof createExtractionGraph>;
+type ExtractionGraph = ReturnType<typeof createExtractionGraph>;
 
 /** Runs one campaign through the extraction graph and returns its final state. */
 export async function runCampaignExtraction(
