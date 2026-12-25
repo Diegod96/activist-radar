@@ -7,7 +7,7 @@ import {
   type Form4ReportingOwner,
 } from '../../../src/shared/contracts.ts';
 
-export function owner(cik: string, name: string, relationships: string[], officerTitle: string | null = null): Form4ReportingOwner {
+function owner(cik: string, name: string, relationships: string[], officerTitle: string | null = null): Form4ReportingOwner {
   return {
     cik,
     name,

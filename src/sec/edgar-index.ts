@@ -89,7 +89,7 @@ export function computeCampaignKey(issuerCik: string, leadReportingGroupKey: str
   return `${normalizeCik(issuerCik)}:${leadReportingGroupKey}`;
 }
 
-export interface SeedActivistRef {
+interface SeedActivistRef {
   cik: string;
   name: string;
 }
@@ -149,7 +149,7 @@ export function resolveLeadReportingGroupKey(
   throw new Error('Cannot resolve a lead reporting group: no reporting person has a CIK or a name');
 }
 
-export interface FilingOrderKey {
+interface FilingOrderKey {
   edgarAcceptanceTime: string;
   amendmentNo: number;
   accession?: string;
@@ -189,7 +189,7 @@ export interface MasterIdxEntry {
   submissionTxtUrl: string;
 }
 
-export interface MasterIdxOptions {
+interface MasterIdxOptions {
   /** Inclusive lower bound on `dateFiled`. Default `XML_13D_MANDATE_DATE`. */
   minDateFiled?: string;
   /** Keep only rows whose normalized CIK is in this set (e.g. seed activist CIKs). */
@@ -312,7 +312,7 @@ export function buildCompanyTickersUrl(): string {
 
 const FORM13F_DATA_SETS_BASE = 'https://www.sec.gov/files/structureddata/data/form-13f-data-sets';
 
-export interface Form13fArchiveWindow {
+interface Form13fArchiveWindow {
   /** Archive identifier (`YYYY-Q1`..`YYYY-Q4`). */
   id: string;
   year: number;
@@ -546,7 +546,7 @@ export class EftsTruncatedResultError extends Error {
   }
 }
 
-export interface Efts13dSearchParams {
+interface Efts13dSearchParams {
   q?: string;
   entityName?: string;
   startdt?: string;
@@ -555,7 +555,7 @@ export interface Efts13dSearchParams {
   size?: number;
 }
 
-export interface EftsHit {
+interface EftsHit {
   id: string;
   accession: string | null;
   /** Document name inside the filing, from the `<accession>:<filename>` hit id. */
@@ -566,7 +566,7 @@ export interface EftsHit {
   displayNames: string[];
 }
 
-export interface EftsSearchResult {
+interface EftsSearchResult {
   url: string;
   total: number;
   relation: 'eq';

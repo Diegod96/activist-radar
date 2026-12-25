@@ -75,7 +75,7 @@ import {
 } from '../shared/contracts.ts';
 import { openDatabase, type DatabaseHandle, type SqlExecutor } from './pg-client.ts';
 
-export interface SnapshotManagerOptions {
+interface SnapshotManagerOptions {
   releasesDir?: string;
   databaseUrl?: string;
   /** Kept for compatibility with existing callers; Postgres reads are always live. */

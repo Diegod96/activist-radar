@@ -12,7 +12,7 @@ export * from './gates.ts';
 export * from './portfolio.ts';
 export * from './security-resolver.ts';
 
-export interface Form13fPipelineResult {
+interface Form13fPipelineResult {
   evaluated: Form13fBundleEvaluation;
   cohort: Computed13fCohort;
 }

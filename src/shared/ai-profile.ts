@@ -20,11 +20,11 @@ export const EXTRACTION_PARSER_CONFIG_DEFAULTS = {
   cloudVersion: '2026-11-09',
 } as const;
 
-export const AiProviderSchema = z.enum(['anthropic', 'openai', 'google']);
+const AiProviderSchema = z.enum(['anthropic', 'openai', 'google']);
 export type AiProvider = z.infer<typeof AiProviderSchema>;
 
-export const StructuredOutputMethodSchema = z.enum(['functionCalling', 'jsonSchema', 'jsonMode']);
-export type StructuredOutputMethod = z.infer<typeof StructuredOutputMethodSchema>;
+const StructuredOutputMethodSchema = z.enum(['functionCalling', 'jsonSchema', 'jsonMode']);
+type StructuredOutputMethod = z.infer<typeof StructuredOutputMethodSchema>;
 
 export interface PinnedAiProfile {
   /** Exactly `${provider}:${modelId}`. */
@@ -44,7 +44,7 @@ export interface PinnedAiProfile {
  * non-default temperature is rejected) and `functionCalling` on earlier Claude models;
  * `@langchain/google` defaults to `functionCalling`; `@langchain/openai` defaults to `jsonSchema`.
  */
-export const DEFAULT_STRUCTURED_OUTPUT_METHOD: Readonly<Record<AiProvider, StructuredOutputMethod>> = Object.freeze({
+const DEFAULT_STRUCTURED_OUTPUT_METHOD: Readonly<Record<AiProvider, StructuredOutputMethod>> = Object.freeze({
   anthropic: 'functionCalling',
   openai: 'jsonSchema',
   google: 'functionCalling',
@@ -55,7 +55,7 @@ export const DEFAULT_GENERATION_PARAMS: Readonly<{ temperature?: number }> = Obj
 /** Anthropic models in `@langchain/anthropic@1.6.7` that reject non-default `temperature` and keep thinking on. */
 const ANTHROPIC_DEFAULT_TEMP_ONLY_RE = /^(?:claude-(?:opus|sonnet|haiku|fable|mythos)-5|claude-opus-4-[78])/;
 
-export function isAnthropicDefaultTempOnlyModel(modelId: string): boolean {
+function isAnthropicDefaultTempOnlyModel(modelId: string): boolean {
   return ANTHROPIC_DEFAULT_TEMP_ONLY_RE.test(modelId);
 }
 

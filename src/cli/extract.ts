@@ -30,9 +30,9 @@ import type { ReconstructCampaignInput } from '../ingest/13d/state-machine.ts';
 import type { CampaignExtractionStatus } from '../shared/contracts.ts';
 import { disableLangSmithUnlessEnabled } from './env.ts';
 
-export const DEFAULT_CONCURRENCY = 2;
-export const DEFAULT_MAX_CAMPAIGNS = 25;
-export const DEFAULT_MAX_INPUT_TOKENS = 500_000;
+const DEFAULT_CONCURRENCY = 2;
+const DEFAULT_MAX_CAMPAIGNS = 25;
+const DEFAULT_MAX_INPUT_TOKENS = 500_000;
 
 export interface ExtractCampaignsOptions {
   dataDir: string;
@@ -53,7 +53,7 @@ export interface ExtractCampaignsOptions {
 }
 
 /** How the runner planned a campaign before dispatch. */
-export type ExtractPlan =
+type ExtractPlan =
   | 'llm'
   | 'cached_valid'
   | 'cached_withheld'
@@ -62,7 +62,7 @@ export type ExtractPlan =
   | 'budget_skipped_campaigns'
   | 'budget_skipped_tokens';
 
-export interface ExtractCampaignResult {
+interface ExtractCampaignResult {
   campaignKey: string;
   cacheKey: string;
   plan: ExtractPlan;
@@ -75,9 +75,9 @@ export interface ExtractCampaignResult {
   error: string | null;
 }
 
-export type ExtractStoppedReason = 'max_campaigns' | 'max_input_tokens';
+type ExtractStoppedReason = 'max_campaigns' | 'max_input_tokens';
 
-export interface ExtractRunSummary {
+interface ExtractRunSummary {
   aiProfile: string;
   dataDir: string;
   cacheDir: string;
