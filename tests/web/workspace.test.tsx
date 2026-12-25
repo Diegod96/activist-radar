@@ -539,6 +539,7 @@ describe('long overview lists', () => {
     stubLongList();
     renderWorkspace(path);
     await screen.findByText(text);
+    expect(Boolean(screen.queryByRole('button', { name: 'Show all filings' }))).toBe(text.startsWith('First'));
   });
 
   it('leaves focus alone when the user moves on before the full list lands', async () => {
@@ -564,6 +565,41 @@ describe('long overview lists', () => {
     screen.getByText('First 100 of 250 filings shown');
     filtered.open();
     await screen.findByText('First 100 of 125 filings shown');
+  });
+
+  it('does not move focus after "Show all" when the user clicks elsewhere', async () => {
+    const full = gate();
+    stubLongList((url) => (url.searchParams.has('limit') ? undefined : full.opened));
+    renderWorkspace('/?pillar=form4');
+    const showAll = await screen.findByRole('button', { name: 'Show all filings' });
+    showAll.focus();
+    fireEvent.click(showAll);
+    await screen.findByRole('button', { name: 'Loading all filings…' });
+    showAll.blur();
+    full.open();
+    await screen.findByText('125 filings shown');
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it('goes back to the first 100 when the filters change after "Show all"', async () => {
+    const api = stubLongList();
+    renderWorkspace('/');
+    fireEvent.click(await screen.findByRole('button', { name: 'Show all filings' }));
+    await screen.findByText('250 filings shown');
+    fireEvent.click(screen.getByRole('button', { name: 'Form 4' }));
+    await screen.findByText('First 100 of 125 filings shown');
+    expect(rows()).toHaveLength(100);
+    expect(api.overviewCalls().at(-1)!.searchParams.get('limit')).toBe('101');
+  });
+
+  it('does not load every filing when the linked one is on the first page of a new filter', async () => {
+    const api = stubLongList();
+    const { router } = renderWorkspace('/');
+    await screen.findByText('First 100 of 250 filings shown');
+    // Past the first 100 overall, within the first 100 Form 4 filings.
+    await router.navigate({ to: '/', search: { pillar: 'form4', selected: 'filing-151' } });
+    expect((await screen.findByTestId('evidence-drawer')).textContent).toContain('Issuer 151');
+    expect(api.overviewCalls().every((url) => url.searchParams.get('limit') === '101')).toBe(true);
   });
 
   it('drops the button when the snapshot is replaced while all filings load', async () => {

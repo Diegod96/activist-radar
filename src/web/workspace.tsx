@@ -69,9 +69,13 @@ export function Workspace(): ReactElement {
 
   // --- Overview query against the pinned snapshot -----------------------------
   const urlReleaseId = search.releaseId;
-  const [showAll, setShowAll] = useState(false);
+  const releaseId = urlReleaseId ?? capturedReleaseId ?? undefined;
+  // "Show all" applies to one snapshot and set of filters; any change goes back to the first page.
+  const view = JSON.stringify([releaseId, search.q, search.pillar, search.status]);
+  const [expandedView, setExpandedView] = useState<string | null>(null);
+  const showAll = expandedView === view;
   const params: OverviewQueryOptions = {
-    releaseId: urlReleaseId ?? capturedReleaseId ?? undefined,
+    releaseId,
     q: search.q,
     pillar: search.pillar,
     status: search.status,
@@ -125,21 +129,24 @@ export function Workspace(): ReactElement {
   };
 
   // A linked filing can sit past the first page.
-  const selectionMissing = Boolean(search.selected && hasMore && !envelope?.data.items.some((item) => item.id === search.selected));
+  const selectionMissing = Boolean(
+    search.selected && hasMore && !conflict && !overview.isPlaceholderData && !envelope?.data.items.some((item) => item.id === search.selected),
+  );
   useEffect(() => {
-    if (selectionMissing) setShowAll(true);
-  }, [selectionMissing]);
+    if (selectionMissing) setExpandedView(view);
+  }, [selectionMissing, view]);
 
   // The button goes away once every row is in, so move focus to the first new row, unless the user has moved on.
   const primaryRef = useRef<HTMLDivElement>(null);
-  const focusNewRows = useRef(false);
+  /** The view whose new rows should take focus. */
+  const focusNewRows = useRef<string | null>(null);
   useEffect(() => {
-    if (conflict) focusNewRows.current = false;
-    if (!focusNewRows.current || hasMore || overview.isPlaceholderData) return;
-    focusNewRows.current = false;
+    if (conflict || focusNewRows.current !== view) focusNewRows.current = null;
+    if (focusNewRows.current === null || hasMore || overview.isPlaceholderData) return;
+    focusNewRows.current = null;
     if (document.activeElement && document.activeElement !== document.body) return;
     primaryRef.current?.querySelectorAll<HTMLElement>('.evidence-table tbody tr')[FIRST_PAGE]?.focus({ preventScroll: true });
-  }, [conflict, hasMore, overview.isPlaceholderData]);
+  }, [view, conflict, hasMore, overview.isPlaceholderData]);
 
   // --- Render ------------------------------------------------------------------
   if (result?.kind === 'no_release') return <NoReleaseCard />;
@@ -220,9 +227,12 @@ export function Workspace(): ReactElement {
                     className="button show-all"
                     aria-disabled={showAll}
                     onClick={() => {
-                      focusNewRows.current = true;
-                      setShowAll(true);
+                      if (showAll) return;
+                      focusNewRows.current = view;
+                      setExpandedView(view);
                     }}
+                    // React doesn't call this when the button itself goes away, only when the user leaves it.
+                    onBlur={() => { focusNewRows.current = null; }}
                   >
                     {showAll ? 'Loading all filings…' : 'Show all filings'}
                   </button>

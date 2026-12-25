@@ -100,7 +100,9 @@ class ApiRequestError extends Error {
 function matchingTotal(summary: OverviewData['summary'], { q, pillar, status }: OverviewQueryOptions): number | null {
   if (q || (pillar && status)) return null;
   if (pillar) return summary.pillars[({ '13d': 'd13', form4: 'form4', '13f': 'f13' } as const)[pillar]];
-  if (status) return status === 'verified' ? summary.verifiedCount : summary.withheldCount;
+  if (status === 'verified') return summary.verifiedCount;
+  if (status === 'withheld') return summary.withheldCount;
+  if (status) return null;
   return summary.totalItems;
 }
 

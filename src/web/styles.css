@@ -611,7 +611,7 @@ code {
 
 /* Below a list that shows only its first rows. */
 .show-all { align-self: center; }
-.show-all[aria-disabled='true'] { color: var(--ink-3); }
+.show-all[aria-disabled='true'] { color: var(--ink-3); background: var(--paper); transform: none; cursor: default; }
 
 /* ---- KPI strip --------------------------------------------------------- */
 
