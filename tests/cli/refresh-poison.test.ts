@@ -31,7 +31,7 @@ describe('poison filings', () => {
     f.requested.length = 0;
     expect(await f.run()).toMatchObject({ status: 'success', releaseId: third.releaseId, warnings });
     expect(f.requested.map(({ url }) => url)).toEqual([INDEX_Q4]);
-  }, 15_000);
+  });
 
   it('skips a lone malformed Form 4 on its third failure', async () => {
     const f = await fixture();

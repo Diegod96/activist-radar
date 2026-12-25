@@ -32,5 +32,5 @@ describe('poison filings', () => {
     const recovered = await f.run();
     expect(recovered.status).toBe('success');
     expect((await f.checkpoint(recovered.releaseId!))?.seen['2026-11-13']?.form4).toContain(FORM4_B);
-  }, 15_000);
+  });
 });
