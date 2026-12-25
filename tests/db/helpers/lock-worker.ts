@@ -8,8 +8,8 @@
  * then waits: forever when no <releaseFile> is given (to be SIGKILLed), otherwise until
  * <releaseFile> exists, and then publishes the release.
  *
- * The last two arguments pause its first `readFile` (after reading) or `unlink` (before unlinking) of
- * the build lock file: it writes <pausedFile> and continues once <pausedFile>.resume exists.
+ * The last two arguments pause each `readFile` (after reading) or `unlink` (before unlinking) of the
+ * build lock file: the nth writes <pausedFile>-n and continues once <pausedFile>-n.resume exists.
  */
 import { existsSync } from 'node:fs';
 import fsPromises, { writeFile } from 'node:fs/promises';
@@ -30,12 +30,12 @@ async function waitForFile(path: string): Promise<void> {
 
 if (pausedFile && (pauseAt === 'readFile' || pauseAt === 'unlink')) {
   const original = fsPromises[pauseAt] as (...args: unknown[]) => Promise<unknown>;
-  let paused = false;
+  let count = 0;
   const pause = async (path: unknown) => {
-    if (paused || !String(path).endsWith('/.build.lock')) return;
-    paused = true;
-    await writeFile(pausedFile, '');
-    await waitForFile(`${pausedFile}.resume`);
+    if (!String(path).endsWith('/.build.lock')) return;
+    const file = `${pausedFile}-${++count}`;
+    await writeFile(file, '');
+    await waitForFile(`${file}.resume`);
   };
   const patched = async (...args: unknown[]) => {
     if (pauseAt === 'unlink') await pause(args[0]);

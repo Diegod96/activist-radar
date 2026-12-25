@@ -183,7 +183,7 @@ describe('Phase 0 publication', () => {
     await writeFile(lockPath, `${dead.pid}\n`);
     const file = (name: string) => join(dataDir, name);
     const slow = spawnTs(WORKER, [dataDir, 'rel-slow', file('slow.acquired'), file('go'), pauseAt, file('slow.paused')]);
-    await waitForFile(file('slow.paused'));
+    await waitForFile(file('slow.paused-1'));
     return { dataDir, lockPath, file, slow };
   }
 
@@ -192,7 +192,8 @@ describe('Phase 0 publication', () => {
     const fast = spawnTs(WORKER, [dataDir, 'rel-fast', file('fast.acquired'), file('go')]);
     await waitForFile(file('fast.acquired'));
 
-    await writeFile(file('slow.paused.resume'), '');
+    await writeFile(file('slow.paused-2.resume'), '');
+    await writeFile(file('slow.paused-1.resume'), '');
     // The slow writer must give up while the fast one still holds the lock.
     await Promise.race([slow.exited, waitForFile(file('slow.acquired'))]);
     expect(existsSync(file('slow.acquired'))).toBe(false);
@@ -203,6 +204,26 @@ describe('Phase 0 publication', () => {
     const result = await fast.exited;
     expect(result.code, result.stderr).toBe(0);
     expect(await readdir(releasesDirFor(dataDir))).not.toContainEqual(expect.stringContaining('.lock'));
+  }, 60_000);
+
+  it('does not delete the lock of a writer that acquired while the previous holder was exiting', async () => {
+    const { dataDir, lockPath, file, slow } = await pausedReclaim('readFile');
+    const fast = spawnTs(WORKER, [dataDir, 'rel-fast', file('fast.acquired'), file('fast.go')]);
+    await waitForFile(file('fast.acquired'));
+    await writeFile(file('slow.paused-1.resume'), '');
+    await waitForFile(file('slow.paused-2')); // It has read the live PID of `fast` but not checked it yet.
+    await writeFile(file('fast.go'), '');
+    expect((await fast.exited).code).toBe(0);
+
+    const lock = await acquireBuildLock(releasesDirFor(dataDir));
+    try {
+      await writeFile(file('slow.paused-2.resume'), '');
+      await Promise.race([slow.exited, waitForFile(file('slow.acquired'))]);
+      expect(existsSync(file('slow.acquired'))).toBe(false);
+      expect((await readFile(lockPath, 'utf8')).trim()).toBe(String(process.pid));
+    } finally {
+      await lock.release();
+    }
   }, 60_000);
 
   it('recovers when a writer dies while it is reclaiming a stale lock file', async () => {

@@ -187,32 +187,40 @@ async function tryCreateLockfile(lockPath: string): Promise<boolean> {
   }
 }
 
-async function readLockfileState(lockPath: string): Promise<'absent' | 'stale' | 'held'> {
-  let content: string;
+/** The lockfile's contents, null when it is absent, or '' (which counts as held) when it is unreadable. */
+async function readLockfile(lockPath: string): Promise<string | null> {
   try {
-    content = await readFile(lockPath, 'utf8');
+    return await readFile(lockPath, 'utf8');
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'absent' : 'held';
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? null : '';
   }
+}
+
+function namesDeadProcess(content: string): boolean {
   const trimmed = content.trim();
   const pid = /^\d+$/.test(trimmed) ? Number(trimmed) : NaN;
-  return !Number.isInteger(pid) || pid <= 0 || isProcessAlive(pid) ? 'held' : 'stale';
+  return Number.isInteger(pid) && pid > 0 && !isProcessAlive(pid);
 }
 
 /**
- * Only the holder of `<lockPath>.reclaim` may unlink a stale lockfile, and it rereads the file first.
- * Otherwise a process that paused after reading the dead PID could delete its successor's live lock.
+ * Only the holder of `<lockPath>.reclaim` may unlink a stale lockfile, and only if the file still names
+ * the process already found dead. A dead process cannot release its file, so that file is still the
+ * stale one. A PID first read here could exit before its check, after a successor took the lock.
  * The guard is claimed the same way, so one left by a crash is itself reclaimed.
  */
 async function reclaimStaleLockfile(lockPath: string): Promise<boolean> {
-  const state = await readLockfileState(lockPath);
-  if (state !== 'stale') return state === 'absent';
+  const stale = await readLockfile(lockPath);
+  if (stale === null) return true;
+  if (!namesDeadProcess(stale)) return false;
   const guardPath = `${lockPath}.reclaim`;
   if (!(await claimLockfile(guardPath))) return false;
   try {
-    const current = await readLockfileState(lockPath);
-    if (current === 'stale') await unlink(lockPath);
-    return current !== 'held';
+    const current = await readLockfile(lockPath);
+    if (current === null) return true;
+    // The second check covers a new holder that was given the same PID.
+    if (current !== stale || !namesDeadProcess(current)) return false;
+    await unlink(lockPath);
+    return true;
   } finally {
     await unlink(guardPath);
   }

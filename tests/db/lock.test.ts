@@ -3,10 +3,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildRelease, DatabaseCapacityError, readCurrentPointer, releasesDirFor } from '../../src/db/builder.ts';
-import { acquireBuildLock, BuildLockHeldError } from '../../src/db/lock.ts';
+import { acquireBuildLock, BuildLockHeldError, BuildLockLostError } from '../../src/db/lock.ts';
 import { isHostedSupabaseUrl, openDatabase, resolveRefreshDatabaseUrl } from '../../src/db/pg-client.ts';
 
-const pg = vi.hoisted(() => ({ acquired: true, fenced: false, bytes: 0 }));
+const pg = vi.hoisted(() => ({ acquired: true, fenced: false, reconnected: false, bytes: 0 }));
 vi.mock('pg', () => ({
   // Answers every statement with nothing, except the size probe.
   Pool: class {
@@ -25,6 +25,7 @@ vi.mock('pg', () => ({
     async connect() {}
     async end() {}
     async query(sql: string) {
+      if (sql.includes('pg_locks')) return { rows: pg.reconnected ? [] : [{}] };
       return { rows: [{ acquired: sql.includes('pg_try_advisory_xact_lock') ? !pg.fenced : pg.acquired }] };
     }
   },
@@ -62,6 +63,19 @@ describe('remote advisory build lock', () => {
       pg.fenced = false;
     }
     await (await acquireBuildLock(dir, options)).release();
+  });
+
+  it('is lost when a pooler moved its session to another backend', async () => {
+    const lock = await acquireBuildLock(dir, { databaseUrl: `${POOLER}:5432/postgres` });
+    const conn = { query: async () => [], exec: async () => undefined };
+    try {
+      await lock.fence(conn);
+      pg.reconnected = true;
+      await expect(lock.fence(conn)).rejects.toBeInstanceOf(BuildLockLostError);
+    } finally {
+      pg.reconnected = false;
+      await lock.release();
+    }
   });
 
   it('does not hold the in-process lock after a malformed URL', async () => {
