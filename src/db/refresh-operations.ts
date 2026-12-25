@@ -12,8 +12,8 @@ const HOURS_MS = 60 * 60 * 1000;
 const MB = 1024 * 1024;
 const DB_SIZE_WARN_BYTES = 350 * MB;
 const DB_SIZE_FAIL_BYTES = 480 * MB;
-export const DEFAULT_MAX_AGE_HOURS = 26;
-export const REFRESH_STATUS_FILE = 'refresh-status.json';
+const DEFAULT_MAX_AGE_HOURS = 26;
+const REFRESH_STATUS_FILE = 'refresh-status.json';
 
 const RefreshResultSchema = z.object({
   status: z.enum(['success', 'failed']),

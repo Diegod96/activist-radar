@@ -15,6 +15,7 @@
 import type {
   Form13fHoldingRawInput,
   Form13fFilingRawInput,
+  Form13fQuarterLabel,
   Form13fSecurityMappingInput,
   Form13fSecurityMappingSource,
   Form13fSecurityType,
@@ -22,9 +23,6 @@ import type {
 import { canonicalJson, sha256String } from '../../shared/hash.ts';
 import { inferSecurityType, type CompanyTickerEntry } from './bulk-tsv-parser.ts';
 import { IssuerEvidence, issuerNameKey, type IssuerEvidenceInputs } from './issuer-evidence.ts';
-
-/** Calendar-quarter label like `2025Q3` (`Form13fQuarterLabelSchema`). */
-export type Form13fQuarterLabel = string;
 
 export interface ResolvedSecurity {
   securityId: string;
@@ -79,7 +77,7 @@ export function priorQuarterLabel(quarter: Form13fQuarterLabel): Form13fQuarterL
 }
 
 /** The identity hash of a holding: `hashCusip(cusip)`, else its `cusipHash`, else a name/class hash. */
-export function holdingCusipHash(holding: Pick<Form13fHoldingRawInput, 'cusip' | 'cusipHash' | 'nameOfIssuer' | 'titleOfClass'>): string {
+function holdingCusipHash(holding: Pick<Form13fHoldingRawInput, 'cusip' | 'cusipHash' | 'nameOfIssuer' | 'titleOfClass'>): string {
   if (holding.cusip) return hashCusip(holding.cusip);
   if (holding.cusipHash) return holding.cusipHash;
   return sha256String(`nocusip|${holding.nameOfIssuer.trim().toUpperCase()}|${holding.titleOfClass.trim().toUpperCase()}`).slice(0, 16);

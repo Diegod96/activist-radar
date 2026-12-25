@@ -1,5 +1,5 @@
 /**
- * Static demo snapshot (`demo-snapshot.json`): every API response a GitHub Pages build needs,
+ * Static demo snapshot (`demo-snapshot.json`): every API response a static demo build needs,
  * precomputed from one real Postgres/PGlite release by `src/cli/export-demo.ts`. Browser-safe: no Node imports.
  */
 import { z } from 'zod';

@@ -25,7 +25,7 @@ export function classifyPlanStatus(filingDate: string, aff10b5One: '0' | '1' | n
 }
 
 /** Officer qualification is the reporting owner's `isOfficer` flag and nothing else. */
-export function isQualifiedOfficer(owner: Form4ReportingOwner): boolean {
+function isQualifiedOfficer(owner: Form4ReportingOwner): boolean {
   return owner.isOfficer === true;
 }
 

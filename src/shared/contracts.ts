@@ -82,7 +82,7 @@ export type CurrentReleasePointer = z.infer<typeof CurrentReleasePointerSchema>;
 export const EvidenceStatusSchema = z.enum(['verified', 'withheld', 'pending_extraction']);
 export type EvidenceStatus = z.infer<typeof EvidenceStatusSchema>;
 
-export const PillarSchema = z.enum(['13d', 'form4', '13f']);
+const PillarSchema = z.enum(['13d', 'form4', '13f']);
 export type Pillar = z.infer<typeof PillarSchema>;
 
 export const OverviewItemSchema = z.object({
@@ -334,7 +334,7 @@ const AmendmentClassificationBranchSchema = z.enum([
 ]);
 export type AmendmentClassificationBranch = z.infer<typeof AmendmentClassificationBranchSchema>;
 
-export const CampaignUncertaintyStateSchema = z.enum(['certain', 'uncertain_amendment_target']);
+const CampaignUncertaintyStateSchema = z.enum(['certain', 'uncertain_amendment_target']);
 export type CampaignUncertaintyState = z.infer<typeof CampaignUncertaintyStateSchema>;
 
 export const ExtractionScopeSchema = z.enum(['full_current_state', 'incremental_amendment_only']);

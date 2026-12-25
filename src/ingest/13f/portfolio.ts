@@ -93,13 +93,13 @@ export interface Computed13fCohort {
   filingsByManagerQuarter: Map<string, Form13fFilingAudit[]>;
 }
 
-export const VERIFIED_UNIT_STATUSES: ReadonlySet<Form13fUnitStatus> = new Set([
+const VERIFIED_UNIT_STATUSES: ReadonlySet<Form13fUnitStatus> = new Set([
   'verified_anchored_1x',
   'verified_anchored_1000x',
   'verified_low_anchor_1x',
 ]);
 
-export const RECONCILED_DENOM_STATUSES: ReadonlySet<Form13fDenominatorStatus> = new Set([
+const RECONCILED_DENOM_STATUSES: ReadonlySet<Form13fDenominatorStatus> = new Set([
   'reconciled',
   'reconciled_empty',
   'reconciled_zero_value_nonempty',
@@ -108,7 +108,7 @@ export const RECONCILED_DENOM_STATUSES: ReadonlySet<Form13fDenominatorStatus> = 
 /** A portfolio whose unmapped non-option share value exceeds this percentage is withheld. */
 export const MAX_UNMAPPED_WEIGHT_PCT = 5.0;
 
-export const WITHHELD_REASONS: Record<Exclude<Form13fPortfolioStatus, 'verified'>, string> = {
+const WITHHELD_REASONS: Record<Exclude<Form13fPortfolioStatus, 'verified'>, string> = {
   withheld_coverage:
     'Coverage is incomplete (confidential treatment omitted holdings, notice-only, combination report or missing omission flag).',
   withheld_missing_or_ambiguous_amendment_chain: 'The 13F-HR/A amendment chain for this quarter is missing or ambiguous.',

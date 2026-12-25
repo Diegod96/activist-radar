@@ -270,7 +270,7 @@ export async function checkImage(image, executeDocker = (args, timeout = 30_000)
   const label = `com.activist-radar.release-verification=${owner}`;
   const ownsVolume = async () => (await docker('volume', 'ls', '--filter', `label=${label}`, '--format', '{{.Name}}'))
     .split('\n').includes(name);
-  const port = '3002'; // Exercise the PORT override Railway supplies at runtime.
+  const port = '3002'; // Exercise the PORT override a host supplies at runtime.
   // A Docker CLI error can arrive after the daemon has created a resource. Discover
   // it by the run's ownership label during cleanup, even without a returned ID.
   await withDockerCleanup('volume', async () => {

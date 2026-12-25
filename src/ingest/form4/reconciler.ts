@@ -20,7 +20,7 @@ import type {
 } from '../../shared/contracts.ts';
 import { lineFootnotes } from './attribution.ts';
 
-export interface LineReconciliation {
+interface LineReconciliation {
   action: Form4ReconciliationAction;
   targetLineId: string | null;
   note: string | null;
@@ -96,7 +96,7 @@ function remarksBindToLine(amendment: Form4FilingInput, tx: Form4TransactionInpu
 }
 
 /** Line-bound evidence: the line's footnotes, plus remarks only when they bind to this line. */
-export function lineEvidenceText(amendment: Form4FilingInput, tx: Form4TransactionInput): string | null {
+function lineEvidenceText(amendment: Form4FilingInput, tx: Form4TransactionInput): string | null {
   const parts = lineFootnotes(amendment, tx).map((note) => `${note.id}: ${note.text}`);
   if (remarksBindToLine(amendment, tx)) parts.push(`Remarks: ${amendment.remarks}`);
   return parts.length === 0 ? null : parts.join(' | ');

@@ -12,7 +12,7 @@ import { join, relative } from 'node:path';
 import { Pool, type PoolClient } from 'pg';
 import type { PGlite } from '@electric-sql/pglite';
 
-export const MIGRATIONS_DIR_URL = new URL('../../supabase/migrations/', import.meta.url);
+const MIGRATIONS_DIR_URL = new URL('../../supabase/migrations/', import.meta.url);
 
 export const PGLITE_DIR_NAME = 'pglite';
 
@@ -52,7 +52,7 @@ async function loadMigrationSql(): Promise<string> {
   return cachedMigrationSql;
 }
 
-export function sslConfigForDatabaseUrl(databaseUrl: string): false | { rejectUnauthorized: boolean } {
+function sslConfigForDatabaseUrl(databaseUrl: string): false | { rejectUnauthorized: boolean } {
   try {
     const parsed = new URL(databaseUrl);
     const sslMode = parsed.searchParams.get('sslmode')?.toLowerCase();

@@ -13,7 +13,7 @@ import { setTimeout } from 'node:timers/promises';
 import { Client } from 'pg';
 import { pgConnectionConfig } from './pg-client.ts';
 
-export const BUILD_LOCK_FILE = '.build.lock';
+const BUILD_LOCK_FILE = '.build.lock';
 const INPUT_COMMIT_LOCK_FILE = '.input-commit.lock';
 const DEFAULT_ADVISORY_LOCK_NAME = 'activist_radar:build';
 
