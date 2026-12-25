@@ -6,7 +6,7 @@ import { buildRelease, DatabaseCapacityError, readCurrentPointer, releasesDirFor
 import { acquireBuildLock, BuildLockHeldError } from '../../src/db/lock.ts';
 import { isHostedSupabaseUrl, openDatabase, resolveRefreshDatabaseUrl } from '../../src/db/pg-client.ts';
 
-const pg = vi.hoisted(() => ({ acquired: true, bytes: 0 }));
+const pg = vi.hoisted(() => ({ acquired: true, fenced: false, bytes: 0 }));
 vi.mock('pg', () => ({
   // Answers every statement with nothing, except the size probe.
   Pool: class {
@@ -24,7 +24,9 @@ vi.mock('pg', () => ({
     on() { return this; }
     async connect() {}
     async end() {}
-    async query() { return { rows: [{ acquired: pg.acquired }] }; }
+    async query(sql: string) {
+      return { rows: [{ acquired: sql.includes('pg_try_advisory_xact_lock') ? !pg.fenced : pg.acquired }] };
+    }
   },
 }));
 
@@ -49,6 +51,17 @@ describe('remote advisory build lock', () => {
     await lock.release();
     pg.acquired = false;
     await expect(acquireBuildLock(refreshDir, options)).rejects.toBeInstanceOf(BuildLockHeldError);
+  });
+
+  it('is refused while a commit fenced by a lost lock is still running', async () => {
+    const options = { databaseUrl: `${POOLER}:5432/postgres` };
+    pg.fenced = true;
+    try {
+      await expect(acquireBuildLock(dir, options)).rejects.toBeInstanceOf(BuildLockHeldError);
+    } finally {
+      pg.fenced = false;
+    }
+    await (await acquireBuildLock(dir, options)).release();
   });
 
   it('does not hold the in-process lock after a malformed URL', async () => {

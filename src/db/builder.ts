@@ -54,7 +54,7 @@ import { parseForm13fBundle } from '../ingest/13f/bundle-codec.ts';
 import { managerQuarterKey, run13fPipeline, type Computed13fCohort, type Evaluate13fBundleOptions } from '../ingest/13f/index.ts';
 import { parseCompanyTickersJson, type CompanyTickerEntry } from '../ingest/13f/bulk-tsv-parser.ts';
 import { form4PriceTrades } from '../ingest/13f/form4-price-anchors.ts';
-import { acquireBuildLock, acquireInputCommitLock, BuildLockHeldError } from './lock.ts';
+import { acquireBuildLock, acquireInputCommitLock, BuildLockHeldError, type BuildLockHandle } from './lock.ts';
 import { getDatabaseSizeBytes, isHostedSupabaseUrl, openDatabase, PGLITE_DIR_NAME, type SqlExecutor } from './pg-client.ts';
 import { assertNoSampleInputs, assertNotSampleForm4Filing, filingDateRange, SAMPLE_INPUTS_DIR } from './snapshot-provenance.ts';
 
@@ -266,7 +266,7 @@ export async function buildRelease(options: BuildReleaseOptions): Promise<Releas
       selection = await scanInputs(inputDir, options.activeAiProfile ?? null, options.inputHashes);
     }
     assertNoSampleInputs(selection.inputs, selection.contents, sourceMode);
-    return await publishRelease(releasesDir, options, selection, sourceMode);
+    return await publishRelease(releasesDir, lock, options, selection, sourceMode);
   } finally {
     await lock.release();
   }
@@ -356,6 +356,7 @@ export async function bootstrapSampleRelease(
       const releaseId = `sample-${randomBytes(12).toString('hex')}`;
       await publishRelease(
         releasesDir,
+        lock,
         { releaseId, databaseUrl: options?.databaseUrl },
         selection,
         'sample_fixtures',
@@ -418,8 +419,13 @@ async function assertDatabaseCapacity(conn: SqlExecutor, maxBytes: number): Prom
   }
 }
 
+/**
+ * A lost build lock rolls the transaction back and keeps the current release. Once the transaction has
+ * committed the release is published, so losing the lock after that does not fail the build.
+ */
 async function publishRelease(
   releasesDir: string,
+  lock: BuildLockHandle,
   options: Pick<BuildReleaseOptions, 'builtAt' | 'releaseId' | 'onBeforeCommit' | 'databaseUrl' | 'maxDatabaseSizeBytes'>,
   selection: InputSelection,
   sourceMode: SnapshotSourceMode,
@@ -486,6 +492,7 @@ async function publishRelease(
       });
 
       await options.onBeforeCommit?.(conn);
+      await lock.fence(conn);
 
       const pointerRows = await conn.query<{ current_release_id: string }>(
         'SELECT current_release_id FROM activist_radar.release_pointer WHERE id = TRUE FOR UPDATE',

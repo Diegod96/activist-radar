@@ -173,6 +173,48 @@ describe('Phase 0 publication', () => {
     );
   }, 60_000);
 
+  /** Leaves the lock file of a dead process, then starts a writer that pauses while reclaiming it. */
+  async function pausedReclaim(pauseAt: 'readFile' | 'unlink') {
+    const dataDir = await makeDataDir();
+    const lockPath = join(releasesDirFor(dataDir), '.build.lock');
+    await mkdir(releasesDirFor(dataDir));
+    const dead = spawn(process.execPath, ['--version'], { stdio: 'ignore' });
+    await new Promise((resolve) => dead.on('close', resolve));
+    await writeFile(lockPath, `${dead.pid}\n`);
+    const file = (name: string) => join(dataDir, name);
+    const slow = spawnTs(WORKER, [dataDir, 'rel-slow', file('slow.acquired'), file('go'), pauseAt, file('slow.paused')]);
+    await waitForFile(file('slow.paused'));
+    return { dataDir, lockPath, file, slow };
+  }
+
+  it('does not delete the lock of a writer that reclaimed the same stale lock file first', async () => {
+    const { dataDir, lockPath, file, slow } = await pausedReclaim('readFile');
+    const fast = spawnTs(WORKER, [dataDir, 'rel-fast', file('fast.acquired'), file('go')]);
+    await waitForFile(file('fast.acquired'));
+
+    await writeFile(file('slow.paused.resume'), '');
+    // The slow writer must give up while the fast one still holds the lock.
+    await Promise.race([slow.exited, waitForFile(file('slow.acquired'))]);
+    expect(existsSync(file('slow.acquired'))).toBe(false);
+    expect((await slow.exited).stderr).toContain('Another build holds the release lock');
+    expect((await readFile(lockPath, 'utf8')).trim()).toBe(String(fast.child.pid));
+
+    await writeFile(file('go'), '');
+    const result = await fast.exited;
+    expect(result.code, result.stderr).toBe(0);
+    expect(await readdir(releasesDirFor(dataDir))).not.toContainEqual(expect.stringContaining('.lock'));
+  }, 60_000);
+
+  it('recovers when a writer dies while it is reclaiming a stale lock file', async () => {
+    const { dataDir, slow } = await pausedReclaim('unlink');
+    await expect(acquireBuildLock(releasesDirFor(dataDir))).rejects.toBeInstanceOf(BuildLockHeldError);
+    slow.child.kill('SIGKILL');
+    await slow.exited;
+    await buildRelease({ dataDir, releaseId: 'rel-next' });
+    expect(await currentReleaseId(releasesDirFor(dataDir))).toBe('rel-next');
+    expect(await readdir(releasesDirFor(dataDir))).not.toContainEqual(expect.stringContaining('.lock'));
+  }, 60_000);
+
   it('2. a build that fails before the swap leaves the release pointer and prior release intact', async () => {
     const dataDir = await makeDataDir();
     const releasesDir = releasesDirFor(dataDir);
