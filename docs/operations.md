@@ -17,7 +17,7 @@ The monitor prints one JSON line with `status`, `stage`, `completedAt`, `release
 | Result | Exit | Operator action |
 | --- | --- | --- |
 | `healthy` | `0` | The last refresh is recent and its release matches the `activist_radar.release_pointer` row and the active Postgres/PGlite `activist_radar.releases` metadata row (and database size is within limits). |
-| `missing` | `1` | Confirm that the scheduler ran and that the job and monitor use the same database. Check `activist_radar.refresh_status` / `refresh-status.json` or `activist_radar.release_pointer` as indicated by `stage`. |
+| `missing` | `1` | Confirm that the scheduler ran and that the job and monitor use the same database. The monitor needs `DIRECT_URL` or `DATABASE_URL` in its environment, otherwise it reads local PGlite. Check `activist_radar.refresh_status` / `refresh-status.json` or `activist_radar.release_pointer` as indicated by `stage`. |
 | `failed` | `1` | Inspect the refresh job exit and logs for the reported stage. Resolve the cause before retrying. |
 | `stale` | `1` | Check the job schedule and the last completion time. Then run a refresh. |
 | `invalid` | `1` | Check the status record, clock, pointer, release metadata, or database size named by the diagnostic. A release mismatch can follow a rollback, manual build, unfinished refresh, or failure to write the new status. Check the refresh job result as well as the record. |
