@@ -14,7 +14,7 @@ import {
 
 describe('sample cutover', () => {
   it('keeps the sample when no EDGAR filing was ingested', async () => {
-    const f = await fixture();
+    const f = await fixture({ keepDatabaseOpen: true });
     await buildSampleDemoRelease(f.dir);
     const sample = await readCurrentPointer(f.releases);
     f.routes.set(INDEX_Q4, index(initial13dRow.replace('SCHEDULE 13D', '10-K')));
@@ -28,7 +28,7 @@ describe('sample cutover', () => {
   }, 15_000);
 
   it('keeps the sample when a peer-only 13F archive yields zero seed filings and no daily filings exist', async () => {
-    const f = await fixture();
+    const f = await fixture({ keepDatabaseOpen: true });
     await buildSampleDemoRelease(f.dir);
     const sample = await readCurrentPointer(f.releases);
     const PEER = '0001900099';
@@ -49,7 +49,7 @@ describe('sample cutover', () => {
   }, 15_000);
 
   it('keeps the sample when retention drops the only archive that was ingested', async () => {
-    const f = await fixture();
+    const f = await fixture({ keepDatabaseOpen: true });
     await buildSampleDemoRelease(f.dir);
     const sample = await readCurrentPointer(f.releases);
     f.routes.set(INDEX_Q4, index(initial13dRow.replace('SCHEDULE 13D', '10-K')));
@@ -68,7 +68,7 @@ describe('sample cutover', () => {
   }, 15_000);
 
   it('replaces an active sample with a clean EDGAR release only when asked', async () => {
-    const f = await fixture();
+    const f = await fixture({ keepDatabaseOpen: true });
     await buildSampleDemoRelease(f.dir);
     const sample = await readCurrentPointer(f.releases);
     const sampleManifest = await manifestOf(f.releases, sample!.releaseId);

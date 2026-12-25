@@ -11,7 +11,7 @@ import {
 
 describe('poison filings', () => {
   it('skips a filing on its third failure while healthy filings publish, and does not request it again', async () => {
-    const f = await fixture();
+    const f = await fixture({ keepDatabaseOpen: true });
     f.routes.set(INDEX_Q4, index(initial13dRow, form4Row(FORM4_A), form4Row(FORM4_B)));
     f.statuses.set(form4Url(FORM4_B), 404);
     for (const count of [1, 2]) {

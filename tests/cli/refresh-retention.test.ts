@@ -123,7 +123,7 @@ describe('bounded history retention', () => {
   });
 
   it('publishes when only the retention setting changes, then settles', async () => {
-    const f = await fixture();
+    const f = await fixture({ keepDatabaseOpen: true });
     await f.run();
     f.setToday('2026-12-17');
     const base = await f.run('--max-days', '31');
@@ -139,7 +139,7 @@ describe('bounded history retention', () => {
   }, 15_000);
 
   it('applies the retention flags to a published release and accepts the original --from-quarter afterwards', async () => {
-    const f = await fixture();
+    const f = await fixture({ keepDatabaseOpen: true });
     const ARCHIVE_Q2 = buildForm13fBulkZipUrl(2026, 2);
     f.routes.set(buildQuarterlyMasterIdxUrl(2026, 1), index('1517137|Seed|10-K|2026-03-10|edgar/data/1517137/0001517137-26-000098.txt'));
     f.routes.set(ARCHIVE_Q2, archive('Q2 Seed Capital', '15-MAY-2026', '31-MAR-2026'));

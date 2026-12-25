@@ -8,7 +8,7 @@ import { INDEX_Q4, SEED, index, initial13dRow, schedule13dXml, fixture, manifest
 
 describe('incremental refresh', () => {
   it('advances bounded catch-up dates and defers optional extraction until enabled', async () => {
-    const f = await fixture();
+    const f = await fixture({ keepDatabaseOpen: true });
     const modelInvoker = vi.fn(async ({ user }: { user: string }) => ({
       parsedOutput: { catalysts: [{ catalystType: 'other_stated_plan', actionStance: 'proposing', summary: 'Stated plan.', paragraphIds: [/^\[([^\]]+)\] /m.exec(user)?.[1]] }] },
       refusalReason: null,
@@ -27,7 +27,7 @@ describe('incremental refresh', () => {
   });
 
   it('republishes once per AI profile switch and then settles', async () => {
-    const f = await fixture();
+    const f = await fixture({ keepDatabaseOpen: true });
     const modelInvoker = vi.fn(async ({ user }: { user: string }) => ({
       parsedOutput: { catalysts: [{ catalystType: 'other_stated_plan', actionStance: 'proposing', summary: 'Stated plan.', paragraphIds: [/^\[([^\]]+)\] /m.exec(user)?.[1]] }] },
       refusalReason: null,

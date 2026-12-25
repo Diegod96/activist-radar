@@ -58,10 +58,18 @@ export function archive(managerName = 'Seed Capital', filingDate = '14-AUG-2026'
   ]);
 }
 
-export async function fixture() {
+/**
+ * Each refresh run opens and closes the PGlite database 6 to 8 times, which is most of its time here. `keepDatabaseOpen`
+ * makes a test's runs share one open database. Tests about recovery, locks or reopening must not use it.
+ */
+export async function fixture({ keepDatabaseOpen = false } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'activist-refresh-'));
   onTestFinished(() => rm(dir, { recursive: true, force: true }));
   const releases = releasesDirFor(dir);
+  if (keepDatabaseOpen) {
+    const db = await openDatabase({ releasesDir: releases });
+    onTestFinished(() => db.close());
+  }
   const statusPath = join(releases, REFRESH_STATUS_FILE);
   const args = ['--data-dir', dir, '--from-date', '2026-11-10', '--from-quarter', '2026-Q3'];
   let today = '2026-11-16';

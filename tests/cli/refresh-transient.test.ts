@@ -16,7 +16,7 @@ describe('poison filings', () => {
       f.headers.set(url, { 'content-length': String(Buffer.byteLength(form4Xml)) });
     }],
   ])('never skips a lone filing that %s, and holds the window for it', async (_label, breakFiling) => {
-    const f = await fixture();
+    const f = await fixture({ keepDatabaseOpen: true });
     const first = await f.run();
     f.routes.set(INDEX_Q4, index(initial13dRow, form4Row(FORM4_A), form4Row(FORM4_B)));
     breakFiling(f, form4Url(FORM4_B));

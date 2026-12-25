@@ -14,7 +14,7 @@ import {
 
 describe('incremental refresh', () => {
   it('reconciles rolling 13F windows across both spanned calendar-quarter master indexes and decouples 13F 404 outages', async () => {
-    const f = await fixture();
+    const f = await fixture({ keepDatabaseOpen: true });
     // Out-of-window May (Q2) and Sep (Q3) filings must not be required in 01jun2026-31aug2026_form13f.zip;
     // in-window June (Q2) and August (Q3) filings must both be reconciled.
     const mayRow = '1517137|Seed|13F-HR|2026-05-15|edgar/data/1517137/0001517137-26-000008.txt';
@@ -137,7 +137,7 @@ describe('incremental refresh', () => {
   });
 
   it('keeps throughQuarter contiguous on mixed-success multi-quarter ingestion and reuses later archives on recovery', async () => {
-    const f = await fixture();
+    const f = await fixture({ keepDatabaseOpen: true });
     const INDEX_Q1 = buildQuarterlyMasterIdxUrl(2026, 1);
     const ARCHIVE_Q2 = buildForm13fBulkZipUrl(2026, 2);
     f.routes.set(INDEX_Q1, index('1517137|Seed|10-K|2026-03-10|edgar/data/1517137/0001517137-26-000098.txt'));
@@ -251,7 +251,7 @@ describe('incremental refresh', () => {
       },
     ]);
 
-    const seedOnly = await fixture();
+    const seedOnly = await fixture({ keepDatabaseOpen: true });
     seedOnly.routes.set(ARCHIVE, mixedZip);
     const seedRes = await seedOnly.run();
     expect(seedRes.status).toBe('success');

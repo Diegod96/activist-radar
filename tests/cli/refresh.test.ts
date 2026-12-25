@@ -58,7 +58,7 @@ describe('incremental refresh', () => {
   });
 
   it('publishes 13D and Form 4 with a warning when 13F enrichment fails, and keeps the last good release when snapshot publication fails', async () => {
-    const f = await fixture();
+    const f = await fixture({ keepDatabaseOpen: true });
     const first = await f.run();
     expect(first.status).toBe('success');
     const checkpoint = await f.checkpoint(first.releaseId!);
