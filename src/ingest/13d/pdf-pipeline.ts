@@ -122,7 +122,7 @@ export interface LlamaCloudClientLike {
 // Errors
 // ---------------------------------------------------------------------------
 
-/** LlamaParse permanently rejected the exhibit (HTTP 4xx other than 429). Never auto-retried. */
+/** LlamaParse permanently rejected the exhibit (HTTP 400, 413, 415 or 422). Never auto-retried. */
 export class PermanentCloudRejectionError extends Error {
   override readonly name = 'PermanentCloudRejectionError';
   readonly artifact: ParsedExhibitArtifact;

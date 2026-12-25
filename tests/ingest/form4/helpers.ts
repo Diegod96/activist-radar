@@ -35,7 +35,6 @@ export interface FilingSpec {
   formType?: '4' | '4/A';
   issuerCik?: string;
   filingDate: string;
-  acceptedAt?: string;
   owners: Form4ReportingOwner[];
   lines: LineSpec[];
   footnotes?: Form4Footnote[];
@@ -55,7 +54,7 @@ export function makeFiling(spec: FilingSpec): Form4FilingInput {
     issuerName: 'Test Issuer Inc',
     ticker: 'TEST',
     filingDate: spec.filingDate,
-    edgarAcceptanceTime: spec.acceptedAt ?? `${spec.filingDate}T21:00:00.000Z`,
+    edgarAcceptanceTime: `${spec.filingDate}T21:00:00.000Z`,
     dateOfOrigSub: spec.dateOfOrigSub ?? null,
     aff10b5One: spec.aff10b5One === undefined ? '0' : spec.aff10b5One,
     remarks: spec.remarks ?? null,

@@ -87,7 +87,6 @@ type Row = Record<string, unknown>;
 
 interface PointerState {
   current: SnapshotHandleInfo;
-  previous: SnapshotHandleInfo | null;
   retained: SnapshotHandleInfo[];
 }
 
@@ -135,7 +134,7 @@ async function readPointerState(conn: SqlExecutor): Promise<PointerState | null>
     ? (byId.get(ptr.previous_release_id) ?? null)
     : null;
   const retained = previous ? [current, previous] : [current];
-  return { current, previous, retained };
+  return { current, retained };
 }
 
 const SUMMARY_SQL = `

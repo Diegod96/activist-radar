@@ -139,8 +139,7 @@ function compareFilingHealth(existing: RawFiling, candidate: RawFiling): number 
 
 /**
  * Loads every raw 13D campaign bundle (`raw/13d/*.json`, `raw/**\/campaigns-13d*.json`) and
- * unions them by `campaignKey`, filings by accession, exactly as `pnpm build` does. Sorted by
- * `campaignKey`.
+ * unions them by `campaignKey`, filings by accession. Sorted by `campaignKey`.
  */
 export async function loadRawCampaignInputs(dataDir: string): Promise<ReconstructCampaignInput[]> {
   const paths = (await listFiles(join(dataDir, 'raw'), 'raw'))
@@ -186,7 +185,7 @@ function requireInteger(name: string, value: number, min: number): number {
 interface CampaignPlan {
   campaignKey: string;
   cacheKey: string;
-  plan: Exclude<ExtractPlan, 'llm' | 'budget_skipped_campaigns' | 'budget_skipped_tokens'> | 'llm';
+  plan: Exclude<ExtractPlan, 'budget_skipped_campaigns' | 'budget_skipped_tokens'>;
   estimatedTokens: number;
 }
 
@@ -238,7 +237,6 @@ export async function extractCampaigns(options: ExtractCampaignsOptions): Promis
     now: options.now,
     retryInitialIntervalMs: options.retryInitialIntervalMs,
     retryJitter: options.retryJitter,
-    checkpointer: undefined,
   });
 
   const campaigns = await loadRawCampaignInputs(options.dataDir);

@@ -7,9 +7,9 @@ import {
   discoverExhibitsFromIndexHtml,
   discoverExhibitsFromSubmissionTxt,
   extractHtmlExhibitBlocks,
-  formatExhibitBlockId,
   type DiscoveredExhibit,
 } from '../../../src/ingest/13d/exhibit-discovery.ts';
+import { formatExhibitBlockId } from '../../../src/ingest/13d/xml-parser.ts';
 
 const CONTEXT = { cik: '0001517137', accession: '0000921895-25-000123' };
 const FOLDER = 'https://www.sec.gov/Archives/edgar/data/1517137/000092189525000123';

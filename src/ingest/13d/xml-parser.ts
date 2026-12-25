@@ -147,8 +147,6 @@ function htmlishToText(text: string): string {
 export function splitItem4Paragraphs(
   item4Text: string,
   filingAccession: string,
-  // Accepted for call-site symmetry with exhibit extraction; blocks carry no URL.
-  _edgarUrl: string | null,
 ): ExhibitBlock[] {
   const normalized = normalizeWhitespace(htmlishToText(item4Text));
   if (normalized === '') return [];
@@ -342,7 +340,7 @@ export function parsePrimaryDoc13dXml(xmlContent: string, options: ParsePrimaryD
     issuerCusip,
     previouslyFiledFlag: isTruthyFlag(firstText(root, ['previouslyFiledFlag'])),
     item4Text,
-    item4Blocks: splitItem4Paragraphs(item4Text, options.accession, edgarUrl),
+    item4Blocks: splitItem4Paragraphs(item4Text, options.accession),
     reportingPersons: findAll(root, 'reportingPersonInfo').map(parseReportingPerson),
     edgarUrl,
   };

@@ -19,11 +19,6 @@ export {
   CatalystTypeSchema,
   PARAGRAPH_ID_REGEX,
   Thesis13DStrictSchema,
-  ThesisCatalystStrictSchema,
-  type ActionStance,
-  type CatalystType,
-  type Thesis13D,
-  type ThesisCatalyst,
 } from '../shared/contracts.ts';
 
 export const MIN_PARAGRAPH_IDS_PER_CATALYST = 1;

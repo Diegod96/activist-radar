@@ -10,8 +10,6 @@ import { sha256Buffer } from '../../shared/hash.ts';
 import { buildFilingDocumentUrl } from '../../sec/edgar-index.ts';
 import { formatExhibitBlockId, normalizeWhitespace } from './xml-parser.ts';
 
-export { formatExhibitBlockId };
-
 /** Bare `EX-99` and any `EX-99.*` (EX-99.1, EX-99.A, ...). */
 export const EX_99_DOC_TYPE_REGEX = /^EX-99(?:\..+)?$/i;
 

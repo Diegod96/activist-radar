@@ -10,7 +10,6 @@ import { compute13fCohortAnalytics, type Computed13fCohort } from './portfolio.t
 
 export * from './gates.ts';
 export * from './portfolio.ts';
-export * from './coverage-chain.ts';
 export * from './security-resolver.ts';
 
 export interface Form13fPipelineResult {

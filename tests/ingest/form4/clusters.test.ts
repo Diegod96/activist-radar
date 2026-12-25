@@ -14,7 +14,7 @@ import {
   type Form4ClusterDetail,
   type Form4FilingInput,
 } from '../../../src/shared/contracts.ts';
-import { CEO, CFO, COO, makeFiling, owner } from './helpers.ts';
+import { CEO, CFO, COO, TEN_PCT_CEO_TITLE, makeFiling } from './helpers.ts';
 
 const fixture: Form4FilingInput[] = JSON.parse(
   await readFile(new URL('../../fixtures/phase3-form4.json', import.meta.url), 'utf8'),
@@ -214,9 +214,8 @@ describe('buildForm4Clusters thresholds and windows', () => {
   });
 
   it('excluded trades never count and never create a cluster on their own', () => {
-    const tenPct = owner('0001910004', 'STONE ROBERT', ['TENPERCENTOWNER'], 'Chief Executive Officer');
     const result = buildForm4Clusters([
-      buy(tenPct, '2026-11-02', 10_000, 50),
+      buy(TEN_PCT_CEO_TITLE, '2026-11-02', 10_000, 50),
       buy(CEO, '2026-11-02', 10_000, 50, { aff10b5One: '1' }),
       buy(CFO, '2026-11-02', 10_000, 50, { aff10b5One: null }),
       buy(COO, '2022-11-02', 10_000, 50),

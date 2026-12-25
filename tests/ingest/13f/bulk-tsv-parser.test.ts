@@ -15,7 +15,6 @@ import { buildZip } from '../form4/helpers.ts';
 const tsv = (rows: string[][]) => `${rows.map((row) => row.join('\t')).join('\n')}\n`;
 
 const SEED = '0001791786';
-const PEER = '0001900099';
 
 const TABLES: Form13fTsvTables = {
   submissionTsv: tsv([

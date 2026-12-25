@@ -171,7 +171,6 @@ export const SeedActivistSchema = z.object({
   /** Manager family label; at most one entry per family so 13F overlap never pairs a firm with itself. */
   affiliateGroup: z.string().min(1).optional(),
 });
-export type SeedActivist = z.infer<typeof SeedActivistSchema>;
 
 function normalizeAffiliateGroup(group: string): string {
   return group.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
@@ -586,10 +585,8 @@ export const Form4FormTypeSchema = z.enum(['4', '4/A']);
 export type Form4FormType = z.infer<typeof Form4FormTypeSchema>;
 
 export const Form4SourceKindSchema = z.enum(['bulk_tsv', 'daily_xml']);
-export type Form4SourceKind = z.infer<typeof Form4SourceKindSchema>;
 
 export const Form4TimestampPrecisionSchema = z.enum(['filing_date', 'acceptance_datetime']);
-export type Form4TimestampPrecision = z.infer<typeof Form4TimestampPrecisionSchema>;
 
 export const Form4PlanStatusSchema = z.enum(['no_plan_indicated', 'plan_indicated_or_mixed', 'pre_mandate_unknown']);
 export type Form4PlanStatus = z.infer<typeof Form4PlanStatusSchema>;
@@ -900,7 +897,6 @@ export const Form13fReferencePriceSourceSchema = z.enum(['form4_primary', 'peer_
 export type Form13fReferencePriceSource = z.infer<typeof Form13fReferencePriceSourceSchema>;
 
 export const Form13fTimestampPrecisionSchema = z.enum(['acceptance_datetime', 'filing_date']);
-export type Form13fTimestampPrecision = z.infer<typeof Form13fTimestampPrecisionSchema>;
 
 // --- ETL raw bundle inputs (data/raw/13f/*.json and offline fixtures); the only place `cusip` may appear.
 
@@ -968,7 +964,6 @@ export const Form13fSecurityMappingInputSchema = z.object({
 export type Form13fSecurityMappingInput = z.infer<typeof Form13fSecurityMappingInputSchema>;
 /** Alias matching the raw-input naming used by the ingestion pipeline. */
 export const Form13fSecurityMapRawInputSchema = Form13fSecurityMappingInputSchema;
-export type Form13fSecurityMapRawInput = Form13fSecurityMappingInput;
 
 export const Form13fSplitEventInputSchema = z.object({
   securityId: z.string().min(1),

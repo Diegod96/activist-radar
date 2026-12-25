@@ -90,7 +90,6 @@ export const ExtractionSidecarSchema = z.object({
   headline: z.string().optional(),
   withheldReason: z.string().nullable().optional(),
 });
-export type ExtractionSidecar = z.infer<typeof ExtractionSidecarSchema>;
 
 const IsoDateSchema = z.iso.date();
 const IsoDateTimeSchema = z.iso.datetime({ offset: true });

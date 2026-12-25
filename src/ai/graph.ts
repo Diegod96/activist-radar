@@ -16,7 +16,7 @@
  * exhausts those retries throws and writes no sidecar.
  */
 import { randomUUID } from 'node:crypto';
-import { END, MemorySaver, START, StateGraph, StateSchema, type BaseCheckpointSaver } from '@langchain/langgraph';
+import { END, START, StateGraph, StateSchema, type BaseCheckpointSaver } from '@langchain/langgraph';
 import { z } from 'zod';
 import {
   type CampaignDetail,
@@ -45,8 +45,6 @@ import {
 } from './cache.ts';
 import { type ExtractionModelInvoker, createLangChainExtractor, isTransientHttpError } from './providers.ts';
 import { buildExtractionMessages, verifyThesisExtraction } from './schemas.ts';
-
-export { MemorySaver };
 
 export const NODE_PREPARE_SCOPE_AND_CACHE_KEY = 'prepare_scope_and_cache_key';
 export const NODE_LOOKUP_SIDECAR_CACHE = 'lookup_sidecar_cache';
@@ -78,7 +76,6 @@ const AllowedParagraphSchema = z.object({
   sourceKind: z.string(),
   pageNum: z.number(),
 });
-export type AllowedParagraph = z.infer<typeof AllowedParagraphSchema>;
 
 /** All plain-schema fields are LastValue channels: every write overwrites. */
 export const ExtractionGraphState = new StateSchema({
