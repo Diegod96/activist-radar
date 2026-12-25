@@ -71,13 +71,13 @@ jobs:
             - .pnpm-store
       - run:
           name: Typecheck
-          command: if [ "$CIRCLE_NODE_INDEX" = 0 ]; then pnpm typecheck; fi
+          command: if [ "${CIRCLE_NODE_INDEX:-0}" = 0 ]; then pnpm typecheck; fi
       - run:
           name: Test (offline)
           command: pnpm test --shard="$((CIRCLE_NODE_INDEX + 1))/$CIRCLE_NODE_TOTAL"
       - run:
           name: Build web and demo bundles
-          command: if [ "$CIRCLE_NODE_INDEX" = 0 ]; then pnpm build:web && pnpm build:demo; fi
+          command: if [ "${CIRCLE_NODE_INDEX:-0}" = 0 ]; then pnpm build:web && pnpm build:demo; fi
 
   refresh:
     # Form 13F archives need the 15 GB of a large VM (4 vCPU, 20 credits/min).
