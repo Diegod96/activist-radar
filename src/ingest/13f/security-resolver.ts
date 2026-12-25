@@ -67,15 +67,6 @@ export function periodToQuarterLabel(periodOfReport: string): Form13fQuarterLabe
   return `${match[1]}Q${Math.ceil(month / 3)}`;
 }
 
-/** `2026Q1` → `2025Q4`. */
-export function priorQuarterLabel(quarter: Form13fQuarterLabel): Form13fQuarterLabel {
-  const match = /^(\d{4})Q([1-4])$/.exec(quarter);
-  if (!match) throw new Error(`Invalid quarter label: ${JSON.stringify(quarter)}`);
-  const year = Number(match[1]);
-  const q = Number(match[2]);
-  return q === 1 ? `${year - 1}Q4` : `${year}Q${q - 1}`;
-}
-
 /** The identity hash of a holding: `hashCusip(cusip)`, else its `cusipHash`, else a name/class hash. */
 function holdingCusipHash(holding: Pick<Form13fHoldingRawInput, 'cusip' | 'cusipHash' | 'nameOfIssuer' | 'titleOfClass'>): string {
   if (holding.cusip) return hashCusip(holding.cusip);
@@ -626,14 +617,4 @@ export class SecurityResolver {
       source: mapping.source,
     };
   }
-}
-
-/** One-shot convenience wrapper around `SecurityResolver`. */
-export function resolveHoldingSecurity(
-  holding: Form13fHoldingRawInput,
-  periodOfReport: string,
-  mappings: ReadonlyArray<Form13fSecurityMappingInput> = [],
-  companyTickers: ReadonlyArray<CompanyTickerEntry> = [],
-): ResolvedSecurity {
-  return new SecurityResolver(mappings, companyTickers).resolve(holding, periodOfReport);
 }

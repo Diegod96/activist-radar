@@ -15,7 +15,6 @@ import {
 import type { ExtractionCacheKeyOptions } from '../ingest/13d/state-machine.ts';
 
 export {
-  InvalidAiProfileError,
   MAX_EXTRACTION_PROMPT_CHARS,
   RECONSTRUCTION_VERSION,
   THESIS_13D_PROMPT_VERSION,

@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import {
   DEFAULT_AI_PROFILE,
-  InvalidAiProfileError,
   PROVIDER_API_KEY_ENV,
   cacheKeyOptionsForProfile,
   parsePinnedAiProfile,
@@ -10,17 +9,18 @@ import {
   resolveProviderApiKey,
 } from '../../src/ai/config.ts';
 import {
-  Thesis13DStrictSchema,
   Thesis13DWireSchema,
   buildExtractionMessages,
   estimatePromptInputTokens,
-  lintCrossProviderJsonSchema,
   verifyThesisExtraction,
 } from '../../src/ai/schemas.ts';
 import { isTransientHttpError } from '../../src/ai/providers.ts';
 import { CorruptCacheError } from '../../src/ai/cache.ts';
+import { InvalidAiProfileError } from '../../src/shared/ai-profile.ts';
+import { Thesis13DStrictSchema } from '../../src/shared/contracts.ts';
 import { reconstructCampaign } from '../../src/ingest/13d/state-machine.ts';
 import { P0, P1, P2, VALID_OUTPUT, campaignInput } from './fixtures.ts';
+import { lintCrossProviderJsonSchema } from './json-schema-lint.ts';
 
 describe('pinned AI profile parsing', () => {
   it.each([

@@ -5,7 +5,6 @@ import {
   EX_99_DOC_TYPE_REGEX,
   decodeHtmlEntities,
   discoverExhibitsFromIndexHtml,
-  discoverExhibitsFromSubmissionTxt,
   extractHtmlExhibitBlocks,
   type DiscoveredExhibit,
 } from '../../../src/ingest/13d/exhibit-discovery.ts';
@@ -28,79 +27,11 @@ const INDEX_HTM = `<!DOCTYPE html>
   <tr class="evenRow"><td scope="row">4</td><td scope="row">SLIDES (IMAGES)</td><td scope="row"><a href="/Archives/edgar/data/1517137/000092189525000123/slides_img.htm">slides_img.htm</a></td><td scope="row">EX-99.2</td><td scope="row">1234</td></tr>
   <tr><td scope="row">5</td><td scope="row">JOINT FILING AGREEMENT</td><td scope="row"><a href="/Archives/edgar/data/1517137/000092189525000123/ex1.htm">ex1.htm</a></td><td scope="row">EX-1</td><td scope="row">9876</td></tr>
   <tr><td scope="row">6</td><td scope="row">POWER OF ATTORNEY</td><td scope="row"><a href="/Archives/edgar/data/1517137/000092189525000123/ex24.htm">ex24.htm</a></td><td scope="row">EX-24</td><td scope="row">5432</td></tr>
+  <tr class="evenRow"><td scope="row">7</td><td scope="row">SLIDE 1</td><td scope="row"><a href="/Archives/edgar/data/1517137/000092189525000123/slides_img001.jpg">slides_img001.jpg</a></td><td scope="row">GRAPHIC</td><td scope="row">4321</td></tr>
   <tr><td scope="row">&nbsp;</td><td scope="row">Complete submission text file</td><td scope="row"><a href="/Archives/edgar/data/1517137/000092189525000123/0000921895-25-000123.txt">0000921895-25-000123.txt</a></td><td scope="row">&nbsp;</td><td scope="row">3456789</td></tr>
 </table>
 </div>
 </body></html>`;
-
-/** Same accession, full submission `.txt` SGML variant. */
-const SUBMISSION_TXT = `<SEC-DOCUMENT>0000921895-25-000123.txt : 20250115
-<SEC-HEADER>0000921895-25-000123.hdr.sgml : 20250115
-<ACCEPTANCE-DATETIME>20250115163012
-ACCESSION NUMBER:		0000921895-25-000123
-CONFORMED SUBMISSION TYPE:	SCHEDULE 13D
-</SEC-HEADER>
-<DOCUMENT>
-<TYPE>SCHEDULE 13D
-<SEQUENCE>1
-<FILENAME>primary_doc.xml
-<TEXT>
-<XML>
-<edgarSubmission><headerData><submissionType>SCHEDULE 13D</submissionType></headerData></edgarSubmission>
-</XML>
-</TEXT>
-</DOCUMENT>
-<DOCUMENT>
-<TYPE>EX-99.1
-<SEQUENCE>2
-<FILENAME>a991_deck.pdf
-<DESCRIPTION>INVESTOR PRESENTATION
-<TEXT>
-<PDF>
-begin 644 a991_deck.pdf
-M)5!$1BTQ+C0*
-end
-</PDF>
-</TEXT>
-</DOCUMENT>
-<DOCUMENT>
-<TYPE>EX-99
-<SEQUENCE>3
-<FILENAME>letter.htm
-<DESCRIPTION>LETTER TO THE BOARD
-<TEXT>
-<html><body><p><TYPE>EX-1 should not be read from inside the body</p></body></html>
-</TEXT>
-</DOCUMENT>
-<DOCUMENT>
-<TYPE>EX-99.2
-<SEQUENCE>4
-<FILENAME>slides_img.htm
-<DESCRIPTION>SLIDES (IMAGES)
-<TEXT>
-<html><body><img src="slides_img001.jpg"></body></html>
-</TEXT>
-</DOCUMENT>
-<DOCUMENT>
-<TYPE>EX-1
-<SEQUENCE>5
-<FILENAME>ex1.htm
-<DESCRIPTION>JOINT FILING AGREEMENT
-<TEXT>
-<html><body><p>Joint filing agreement.</p></body></html>
-</TEXT>
-</DOCUMENT>
-<DOCUMENT>
-<TYPE>GRAPHIC
-<SEQUENCE>6
-<FILENAME>slides_img001.jpg
-<TEXT>
-begin 644 slides_img001.jpg
-end
-</TEXT>
-</DOCUMENT>
-</SEC-DOCUMENT>
-`;
 
 const LETTER_HTM = `<html>
 <head><title>Letter</title><style>p { margin: 0 }</style><script>var x = '<p>hidden</p>';</script></head>
@@ -178,25 +109,16 @@ describe('exhibit discovery (mandatory Phase 1 fixture)', () => {
     expect(byFilename(exhibits, 'letter.htm').edgarUrl).not.toContain('/ix?doc=');
   });
 
-  it('finds the same three exhibits from the full submission .txt <DOCUMENT> headers', () => {
-    const exhibits = discoverExhibitsFromSubmissionTxt(SUBMISSION_TXT, CONTEXT);
-    expect(exhibits.map(({ description: _d, ...rest }) => rest)).toEqual(EXPECTED_EXHIBITS);
-    expect(exhibits).toEqual(discoverExhibitsFromIndexHtml(INDEX_HTM, CONTEXT));
-  });
-
   it('excludes non-EX-99 documents (SCHEDULE 13D, EX-1, EX-24, GRAPHIC, complete submission)', () => {
-    const filenames = [
-      ...discoverExhibitsFromIndexHtml(INDEX_HTM, CONTEXT),
-      ...discoverExhibitsFromSubmissionTxt(SUBMISSION_TXT, CONTEXT),
-    ].map((e) => e.filename);
+    const filenames = discoverExhibitsFromIndexHtml(INDEX_HTM, CONTEXT).map((e) => e.filename);
     for (const excluded of ['primary_doc.xml', 'ex1.htm', 'ex24.htm', 'slides_img001.jpg', '0000921895-25-000123.txt']) {
       expect(filenames).not.toContain(excluded);
     }
   });
 
   it('disambiguates exhibits that share a docType with their sequence', () => {
-    const txt = SUBMISSION_TXT.replace('<TYPE>EX-99.2', '<TYPE>EX-99');
-    const tokens = discoverExhibitsFromSubmissionTxt(txt, CONTEXT).map((e) => e.exhibitSeq);
+    const html = INDEX_HTM.replace('>EX-99.2<', '>EX-99<');
+    const tokens = discoverExhibitsFromIndexHtml(html, CONTEXT).map((e) => e.exhibitSeq);
     expect(tokens).toEqual(['EX99.1', 'EX99.seq3', 'EX99.seq4']);
     expect(new Set(tokens).size).toBe(3);
   });

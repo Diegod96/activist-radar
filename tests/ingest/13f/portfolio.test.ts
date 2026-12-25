@@ -155,6 +155,7 @@ describe('helpers', () => {
     expect(prevQuarter('2026Q3')).toBe('2026Q2');
     expect(prevQuarter('2026Q1')).toBe('2025Q4');
     expect(() => prevQuarter('2026-09-30')).toThrow();
+    expect(() => prevQuarter('2026Q5')).toThrow();
   });
 
   it('rounds basis points to one decimal and normalizes -0', () => {

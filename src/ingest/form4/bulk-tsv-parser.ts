@@ -1,15 +1,13 @@
 /**
  * SEC quarterly Insider Transactions data sets (`<year>q<n>_form345.zip`): a dependency-free
- * ZIP reader (stored + deflate via `node:zlib`), a pure TSV → `Form4FilingInput[]` parser, and
- * a multi-quarter `SUBMISSION.tsv` loader that unions pre- and post-2023-04-01 schemas
- * (`AFF10B5ONE` was added for filings from 2023-04-01) by column name.
+ * ZIP reader (stored + deflate via `node:zlib`) and a pure TSV → `Form4FilingInput[]` parser.
+ * Files from before 2023-04-01 have no `AFF10B5ONE` column; it reads as null.
  *
  * Bulk rows only carry a filing date, so `edgarAcceptanceTime` is the deterministic baseline
  * `<filingDate>T23:59:59.000Z` with `timestampPrecision: 'filing_date'`.
  *
  * Officer status comes only from `RPTOWNER_RELATIONSHIP`; `RPTOWNER_TITLE` is display text.
  */
-import { readFile } from 'node:fs/promises';
 import { crc32, inflateRawSync } from 'node:zlib';
 import {
   Form4FilingInputSchema,
@@ -366,37 +364,4 @@ export function extractForm345Zip(zipBuffer: Buffer): Form345TsvTables {
 
 export function parseForm345Zip(zipBuffer: Buffer): Form4FilingInput[] {
   return parseForm345TsvTables(extractForm345Zip(zipBuffer));
-}
-
-// ---------------------------------------------------------------------------
-// Multi-quarter SUBMISSION.tsv loader
-// ---------------------------------------------------------------------------
-
-/**
- * Reads several quarters of `SUBMISSION.tsv` and unions columns by name, so files from before
- * 2023-04-01 (no `AFF10B5ONE` column) merge with later ones; missing or empty values read as null.
- * Rows are ordered ascending by `ACCESSION_NUMBER`.
- */
-export async function loadForm345SubmissionsWithUnionByName(tsvPaths: string[]): Promise<TsvRow[]> {
-  if (tsvPaths.length === 0) return [];
-  const columns = new Set<string>();
-  const rawRows: TsvRow[] = [];
-  for (const path of tsvPaths) {
-    for (const row of parseTsv(await readFile(path, 'utf8'))) {
-      for (const key of Object.keys(row)) columns.add(key);
-      rawRows.push(row);
-    }
-  }
-  const allColumns = [...columns];
-  return rawRows
-    .map((row) => {
-      const out: TsvRow = {};
-      for (const col of allColumns) out[col] = row[col] ?? null;
-      return out;
-    })
-    .sort((a, b) => {
-      const ka = a.ACCESSION_NUMBER ?? '';
-      const kb = b.ACCESSION_NUMBER ?? '';
-      return ka < kb ? -1 : ka > kb ? 1 : 0;
-    });
 }
