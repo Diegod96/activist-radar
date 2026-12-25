@@ -15,6 +15,7 @@
 import type {
   Form13fHoldingRawInput,
   Form13fFilingRawInput,
+  Form13fQuarterLabel,
   Form13fSecurityMappingInput,
   Form13fSecurityMappingSource,
   Form13fSecurityType,
@@ -22,9 +23,6 @@ import type {
 import { canonicalJson, sha256String } from '../../shared/hash.ts';
 import { inferSecurityType, type CompanyTickerEntry } from './bulk-tsv-parser.ts';
 import { IssuerEvidence, issuerNameKey, type IssuerEvidenceInputs } from './issuer-evidence.ts';
-
-/** Calendar-quarter label like `2025Q3` (`Form13fQuarterLabelSchema`). */
-export type Form13fQuarterLabel = string;
 
 export interface ResolvedSecurity {
   securityId: string;
