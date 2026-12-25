@@ -42,8 +42,8 @@ async function runStandaloneCli(args: string[], env: NodeJS.ProcessEnv = {}) {
 /** Skips the graph's 500 ms and 1 s retry backoff, as the CLI preload fixture does. Vitest restores the global. */
 function skipRetryBackoff() {
   const realSetTimeout = globalThis.setTimeout;
-  vi.stubGlobal('setTimeout', (callback: () => void, ms?: number) =>
-    realSetTimeout(callback, ms === 500 || ms === 1000 ? 0 : ms));
+  vi.stubGlobal('setTimeout', (callback: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) =>
+    realSetTimeout(callback, ms === 500 || ms === 1000 ? 0 : ms, ...args));
 }
 
 afterEach(() => {
@@ -383,8 +383,7 @@ describe('eval transport boundary', () => {
 });
 
 describe('standalone eval CLI with mocked HTTP', () => {
-  // Each concurrent test only spawns its own CLI process and writes to its own temp dir.
-  it.concurrent('emits clean local-only preflight JSON with debug and a private LangSmith endpoint configured', async () => {
+  it('emits clean local-only preflight JSON with debug and a private LangSmith endpoint configured', async () => {
     const { code, stdout, stderr } = await runStandaloneCli(['--preflight', '--local-only', '--cases', BOILERPLATE_CASE], {
       LANGSMITH_DEBUG: 'true', LANGSMITH_ENDPOINT: DEBUG_ENDPOINT,
     });
@@ -394,7 +393,7 @@ describe('standalone eval CLI with mocked HTTP', () => {
     expect(stdout).not.toContain(DEBUG_ENDPOINT);
   }, 20_000);
 
-  it.concurrent('runs --live --single-profile through mocked Anthropic HTTP with only that provider key', async () => {
+  it('runs --live --single-profile through mocked Anthropic HTTP with only that provider key', async () => {
     const { dir, cleanup } = await makeTempDir();
     const outputPath = join(dir, 'report.json');
     try {
@@ -440,7 +439,7 @@ describe('standalone eval CLI with mocked HTTP', () => {
     expect(fetch.mock.calls).toHaveLength(0);
   });
 
-  it.concurrent('emits clean JSON for transport failures, refusals, and invalid generated output with debug enabled', async () => {
+  it('emits clean JSON for transport failures, refusals, and invalid generated output with debug enabled', async () => {
     const { dir, cleanup } = await makeTempDir();
     const outputPath = join(dir, 'report.json');
     try {
@@ -484,7 +483,7 @@ describe('standalone eval CLI with mocked HTTP', () => {
     }
   }, 40_000);
 
-  it.concurrent('exits 1 without grading parseable empty outputs lacking final completion states', async () => {
+  it('exits 1 without grading parseable empty outputs lacking final completion states', async () => {
     const { dir, cleanup } = await makeTempDir();
     const outputPath = join(dir, 'report.json');
     try {
@@ -509,7 +508,7 @@ describe('standalone eval CLI with mocked HTTP', () => {
     }
   }, 40_000);
 
-  it.concurrent('uses the targeted retry for recognized no-output and limit outcomes, even if truncated content parses', async () => {
+  it('uses the targeted retry for recognized no-output and limit outcomes, even if truncated content parses', async () => {
     const { dir, cleanup } = await makeTempDir();
     const outputPath = join(dir, 'report.json');
     try {
