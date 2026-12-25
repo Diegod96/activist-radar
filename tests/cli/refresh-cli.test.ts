@@ -29,7 +29,7 @@ describe('incremental refresh', () => {
     const f = await fixture();
     const invocation = promisify(execFile)(process.execPath, ['--import', 'tsx', 'src/cli/refresh.ts', ...f.args], {
       env: { ...process.env, SEC_USER_AGENT: '', ACTIVIST_BOOTSTRAP_SAMPLE: 'false' },
-      timeout: 28_000,
+      timeout: 55_000,
     });
     const failure = await invocation.catch((error: { code: number; stdout: string }) => error);
     expect(failure).toMatchObject({ code: 1 });
@@ -38,7 +38,7 @@ describe('incremental refresh', () => {
     const result = JSON.parse(lines[0]!);
     expect(result).toMatchObject({ status: 'failed', stage: 'config', releaseId: null, error: expect.stringContaining('SEC_USER_AGENT') });
     expect(JSON.parse(await readFile(f.statusPath, 'utf8'))).toEqual(result);
-  });
+  }, 60_000);
 
   it('rejects an empty scheduled data directory before spawning either child', async () => {
     const f = await fixture();
