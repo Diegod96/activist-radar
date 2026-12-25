@@ -9,7 +9,7 @@ afterEach(() => {
   window.history.replaceState(null, '', original);
 });
 
-describe('Pages hash history', () => {
+describe('static demo hash history', () => {
   it.each([
     ['/', { status: 'withheld', selected: 'cluster-0001900004:14d:2026-11-20' }],
     ['/campaigns', { campaign: '0001944048:0001517137' }],

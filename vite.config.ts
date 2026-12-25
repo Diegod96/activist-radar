@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import react from '@vitejs/plugin-react';
 import { defineConfig, type Plugin } from 'vite';
 
-// Demo mode builds a static GitHub Pages bundle from exported JSON in dist/demo-public.
+// Demo mode builds a static, offline bundle from exported JSON in dist/demo-public.
 const isDemoMode = process.env.VITE_DEMO_MODE === 'true';
 
 /** Copies docs/assets/og-image.png to the bundle root so social previews resolve at /og-image.png. */

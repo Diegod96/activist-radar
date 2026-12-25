@@ -2,11 +2,6 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { getRouteApi, useNavigate } from '@tanstack/react-router';
 import {
   createColumnHelper,
-  createSortedRowModel,
-  rowSortingFeature,
-  sortFn_alphanumeric,
-  sortFn_basic,
-  tableFeatures,
   useTable,
   type SortingState,
 } from '@tanstack/react-table';
@@ -17,7 +12,6 @@ import {
   type Dispatch,
   type KeyboardEvent,
   type ReactElement,
-  type ReactNode,
   type SetStateAction,
 } from 'react';
 import type {
@@ -36,7 +30,7 @@ import type {
   Form4WithheldReason,
 } from '../shared/contracts.ts';
 import { fetchClusterDetail, fetchClusters, type ClustersResult } from './api/client.ts';
-import { DetailPanel } from './detail-panel.tsx';
+import { DetailPanel, DrawerMessage } from './detail-panel.tsx';
 import { FilterGroup, PinnedSnapshot, ResultsMeta, SearchField } from './filters.tsx';
 import {
   CLUSTER_WINDOW_LABEL,
@@ -52,12 +46,16 @@ import {
   formatRelationships,
   formatShares,
   formatUsd,
+  plural,
   shortReleaseId,
+  STATUS_LABEL,
 } from './format.ts';
 import { PivotIssuerButton, TickerPivotBar } from './pivot-bar.tsx';
 import { keepSnapshotData, usePinnedRelease, type WorkspaceSearch } from './state.ts';
+import { EdgarLink } from './ui/edgar-link.tsx';
 import { FilterChipBar } from './ui/filter-chip-bar.tsx';
 import { CompactBreakdown, StatCard, type BreakdownRow } from './ui/metrics.tsx';
+import { ARIA_SORT, features, SORT_INDICATOR } from './ui/sorted-table.ts';
 
 const rootApi = getRouteApi('__root__');
 const SEARCH_DEBOUNCE_MS = 250;
@@ -68,8 +66,6 @@ const WINDOW_OPTIONS: { value: ClusterWindow; label: string }[] = (['7d', '14d',
   value,
   label: CLUSTER_WINDOW_LABEL[value],
 }));
-
-const STATUS_LABEL: Record<ClusterStatus, string> = { verified: 'Verified', withheld: 'Withheld' };
 
 const STATUS_OPTIONS: { value: ClusterStatus | undefined; label: string }[] = [
   { value: undefined, label: 'All' },
@@ -100,19 +96,9 @@ const TRADE_STATUS_TONE: Record<Form4TradeStatus, TradeTone> = {
 const EMPTY_CLUSTERS: Form4ClusterSummary[] = [];
 const DEFAULT_SORTING: SortingState = [{ id: 'totalUsd', desc: true }];
 
-function plural(count: number, one: string, many: string): string {
-  return `${formatCount(count)} ${count === 1 ? one : many}`;
-}
-
 // ---------------------------------------------------------------------------
 // Table definition (module scope so row models are not rebuilt every render)
 // ---------------------------------------------------------------------------
-
-const features = tableFeatures({
-  rowSortingFeature,
-  sortedRowModel: createSortedRowModel(),
-  sortFns: { alphanumeric: sortFn_alphanumeric, basic: sortFn_basic },
-});
 
 const helper = createColumnHelper<typeof features, Form4ClusterSummary>();
 
@@ -187,7 +173,6 @@ export function ClustersWorkspace(): ReactElement {
       setSearch({ q: next });
     }, SEARCH_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draft, search.q]);
 
   // --- Cluster list against the pinned snapshot -------------------------------
@@ -218,7 +203,6 @@ export function ClustersWorkspace(): ReactElement {
       queryClient.setQueryData(['clusters', { ...params, releaseId: result.envelope.releaseId }], result);
       setCapturedReleaseId(result.envelope.releaseId);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [result, clusters.isPlaceholderData, urlReleaseId, capturedReleaseId]);
 
   const conflict = result?.kind === 'evicted' ? result.conflict : null;
@@ -257,7 +241,6 @@ export function ClustersWorkspace(): ReactElement {
   const rows = envelope?.data.clusters ?? EMPTY_CLUSTERS;
   const titles = envelope?.data.availableTitles ?? [];
   const titleOptions = search.title && !titles.includes(search.title) ? [...titles, search.title] : titles;
-  const drawerOpen = Boolean(search.cluster && envelope);
 
   return (
     <div className="workspace clusters">
@@ -407,7 +390,7 @@ export function ClustersWorkspace(): ReactElement {
         ) : null}
       </div>
 
-      {drawerOpen && envelope && search.cluster && (
+      {envelope && search.cluster && (
         <ClusterAuditDrawer
           key={search.cluster}
           clusterId={search.cluster}
@@ -425,20 +408,6 @@ export function ClustersWorkspace(): ReactElement {
 // Shared bits
 // ---------------------------------------------------------------------------
 
-function EdgarLink({ url, label = 'View on SEC EDGAR ↗' }: { url: string; label?: string }) {
-  return (
-    <a
-      className="edgar-link"
-      href={url}
-      target="_blank"
-      rel="noopener noreferrer"
-      onClick={(event) => event.stopPropagation()}
-    >
-      {label}
-    </a>
-  );
-}
-
 function NoPlanBadge({ status = 'no_plan_indicated' }: { status?: Form4PlanStatus }) {
   return (
     <span
@@ -451,10 +420,10 @@ function NoPlanBadge({ status = 'no_plan_indicated' }: { status?: Form4PlanStatu
   );
 }
 
-function WithheldBadge({ children = WITHHELD }: { children?: ReactNode }) {
+function WithheldBadge() {
   return (
     <span className="badge badge--withheld" data-testid="badge-withheld">
-      {children}
+      {WITHHELD}
     </span>
   );
 }
@@ -579,9 +548,6 @@ function WindowCell({ cluster }: { cluster: Form4ClusterSummary }) {
 // ---------------------------------------------------------------------------
 // Cluster table
 // ---------------------------------------------------------------------------
-
-const ARIA_SORT = { asc: 'ascending', desc: 'descending' } as const;
-const SORT_INDICATOR = { asc: '↑', desc: '↓' } as const;
 
 function ClusterTable({
   clusters,
@@ -789,17 +755,6 @@ function ClusterAuditDrawer({
   );
 }
 
-function DrawerMessage({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <div className="cluster-drawer__message" role="status">
-      <div className="cluster-drawer__message-head">
-        <h2>{title}</h2>
-      </div>
-      {children}
-    </div>
-  );
-}
-
 function ClusterDetailBody({ detail }: { detail: Form4ClusterDetail }) {
   const { cluster } = detail;
   const withheld = cluster.status === 'withheld';
@@ -1003,7 +958,7 @@ function TradeRow({ trade }: { trade: Form4AttributedTrade }) {
           <div className="subtle">
             {formatRelationships(trade.officerRelationships)}
             {trade.officerRelationships.length > 0 && trade.officerTitle ? ' · ' : ''}
-            {trade.officerTitle ?? ''}
+            {trade.officerTitle}
           </div>
         )}
       </td>

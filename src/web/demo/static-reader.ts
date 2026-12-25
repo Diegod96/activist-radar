@@ -1,6 +1,6 @@
 /**
- * `SnapshotReaderInterface` over a precomputed `DemoSnapshotPayload`, for the static GitHub Pages
- * demo. Filtering, ordering, defaults and null (404) semantics mirror `src/db/snapshot-manager.ts`;
+ * `SnapshotReaderInterface` over a precomputed `DemoSnapshotPayload`, for the static demo.
+ * Filtering, ordering, defaults and null (404) semantics mirror `src/db/snapshot-manager.ts`;
  * `tests/demo/static-reader-parity.test.ts` asserts byte-level API parity. Browser-safe.
  */
 import {

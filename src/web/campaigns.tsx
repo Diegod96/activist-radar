@@ -46,6 +46,7 @@ import {
 } from './format.ts';
 import { PivotIssuerButton, TickerPivotBar } from './pivot-bar.tsx';
 import { keepSnapshotData, usePinnedRelease, type ExhibitWarningFilter, type WorkspaceSearch } from './state.ts';
+import { EdgarLink } from './ui/edgar-link.tsx';
 import { FilterChipBar } from './ui/filter-chip-bar.tsx';
 import { StatCard } from './ui/metrics.tsx';
 
@@ -87,7 +88,7 @@ const THESIS_OPTIONS: { value: CampaignExtractionStatus | undefined; label: stri
 ];
 
 /** Filings in disclosure order: SEC acceptance instant, then amendment number, then accession. */
-export function sortFilings(filings: readonly CampaignFiling[]): CampaignFiling[] {
+function sortFilings(filings: readonly CampaignFiling[]): CampaignFiling[] {
   return [...filings].sort((a, b) => {
     const ta = Date.parse(a.edgarAcceptanceTime);
     const tb = Date.parse(b.edgarAcceptanceTime);
@@ -127,7 +128,6 @@ export function CampaignsWorkspace(): ReactElement {
       setSearch({ q: next });
     }, SEARCH_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draft, search.q]);
 
   // --- Campaign list against the pinned snapshot ------------------------------
@@ -157,7 +157,6 @@ export function CampaignsWorkspace(): ReactElement {
       queryClient.setQueryData(['campaigns', { ...params, releaseId: result.envelope.releaseId }], result);
       setCapturedReleaseId(result.envelope.releaseId);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [result, campaigns.isPlaceholderData, urlReleaseId, capturedReleaseId]);
 
   const conflict = result?.kind === 'evicted' ? result.conflict : null;
@@ -357,20 +356,6 @@ export function CampaignsWorkspace(): ReactElement {
 // ---------------------------------------------------------------------------
 // Shared bits
 // ---------------------------------------------------------------------------
-
-function EdgarLink({ url, label = 'View on SEC EDGAR ↗' }: { url: string; label?: string }) {
-  return (
-    <a
-      className="edgar-link"
-      href={url}
-      target="_blank"
-      rel="noopener noreferrer"
-      onClick={(event) => event.stopPropagation()}
-    >
-      {label}
-    </a>
-  );
-}
 
 function ExhibitQualityBadge({ quality }: { quality: ExhibitParseQuality }) {
   return (
@@ -950,9 +935,9 @@ function CatalystCard({
   );
 }
 
-function snippet(text: string, max = 220): string {
+function snippet(text: string): string {
   const flat = text.replace(/\s+/g, ' ').trim();
-  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+  return flat.length > 220 ? `${flat.slice(0, 219)}…` : flat;
 }
 
 // --- Evidence: current vs history -------------------------------------------
@@ -1046,13 +1031,13 @@ function paragraphAnchorId(paragraphId: string): string {
 function ParagraphCard({
   paragraph,
   showState,
-  anchor = false,
-  highlighted = false,
+  anchor,
+  highlighted,
 }: {
   paragraph: CampaignParagraph;
   showState: boolean;
-  anchor?: boolean;
-  highlighted?: boolean;
+  anchor: boolean;
+  highlighted: boolean;
 }) {
   return (
     <li
