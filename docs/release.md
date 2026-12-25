@@ -12,15 +12,15 @@ pnpm typecheck && pnpm test
 pnpm build:web && pnpm build:demo
 ```
 
-Do not rely on `node scripts/verify-deployment.mjs` yet. It stops at its first step because it still copies the removed `sql/` directory, and its restart check reads the retired `releases/current.json`. Until the script is repaired, none of the checks below run, so use the commands above and the live checks in the next section.
+These commands, plus the live checks in the next section, cover the following.
 
-When repaired, the verifier runs `pnpm build:web`, `pnpm start`, and `pnpm build:demo` in a temporary directory. HTTP checks use loopback, and builds and runtime checks use the committed sample fixtures. The verifier uses separate directories for the two bootstrap modes and removes its temporary files after the run.
+- **Page shell and assets.** `pnpm build:web` proves the bundle builds. Live step 4 loads the pages.
+- **Sample bootstrap.** `tests/server/bootstrap.test.ts` covers it switched off and on. `tests/server/app.test.ts` covers health returning 200 and the current release returning 503 when nothing is published.
+- **API error codes.** `tests/server/app.test.ts` covers invalid queries (400) and evicted releases (409). Live step 4 covers unknown routes (404).
+- **Restart.** `tests/server/bootstrap.test.ts` checks that a second bootstrap leaves the release and its pointer unchanged. `tests/db/publication.e2e.test.ts` checks that a new reader finds the same releases.
+- **Static demo.** `tests/demo/static-reader-parity.test.ts` compares its API responses with the database reader, and `tests/web/demo-mode.test.tsx` opens all three tour stops. To check the built demo, run `pnpm preview:demo` and open `http://127.0.0.1:4173/`.
 
-- The server shell and assets load, including direct requests to `/campaigns`, `/clusters`, and `/overlap`.
-- Bootstrap disabled leaves the release store empty. Liveness returns HTTP 200 and release readiness returns 503.
-- Bootstrap enabled publishes a readable sample snapshot. Health, current release, ranked lists, and drill-downs agree on the release identity. Unknown API routes, invalid queries, and evicted release IDs return JSON errors with 404, 400, and 409 respectively.
-- Restart on the same data directory preserves the release ID, build time, and pointer contents and modification time.
-- The offline static demo artifact serves its shell, relative assets, and sample JSON, and the JSON includes targets for all three demo tour steps. The existing `tests/web/demo-mode.test.tsx` and `tests/demo/static-reader-parity.test.ts` cover client and in-browser API behavior offline.
+No automated test starts the server with `pnpm start` or loads the built pages.
 
 ## Vercel and Supabase
 
