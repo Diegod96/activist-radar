@@ -54,16 +54,6 @@ const NODE_WRITE_SIDECAR_CACHE = 'write_sidecar_cache';
 const NODE_MARK_WITHHELD_CONTENT = 'mark_withheld_content';
 const NODE_MARK_WITHHELD_OVERSIZE = 'mark_withheld_oversize';
 
-export const EXTRACTION_GRAPH_NODES = [
-  NODE_PREPARE_SCOPE_AND_CACHE_KEY,
-  NODE_LOOKUP_SIDECAR_CACHE,
-  NODE_EXTRACT_CATALYSTS_LLM,
-  NODE_VERIFY_EXTRACTION,
-  NODE_WRITE_SIDECAR_CACHE,
-  NODE_MARK_WITHHELD_CONTENT,
-  NODE_MARK_WITHHELD_OVERSIZE,
-] as const;
-
 /** Total LLM attempts per run before content is withheld (one targeted retry). */
 export const MAX_EXTRACTION_ATTEMPTS = 2;
 /** LangGraph node retry attempts for transient HTTP failures. */

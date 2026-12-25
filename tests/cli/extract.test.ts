@@ -3,7 +3,7 @@ import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { CorruptCacheError, extractionSidecarPath, readExtractionSidecar, reconstructCampaignForExtraction } from '../../src/ai/cache.ts';
-import { InvalidAiProfileError, parsePinnedAiProfile } from '../../src/ai/config.ts';
+import { InvalidAiProfileError, parsePinnedAiProfile } from '../../src/shared/ai-profile.ts';
 import type { ExtractionModelInvoker } from '../../src/ai/providers.ts';
 import { buildExtractionMessages, estimatePromptInputTokens } from '../../src/ai/schemas.ts';
 import { extractCampaigns, loadRawCampaignInputs } from '../../src/cli/extract.ts';

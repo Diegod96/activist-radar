@@ -964,8 +964,6 @@ export const Form13fSecurityMappingInputSchema = z.object({
   effectiveDate: IsoDateSchema,
 });
 export type Form13fSecurityMappingInput = z.infer<typeof Form13fSecurityMappingInputSchema>;
-/** Alias matching the raw-input naming used by the ingestion pipeline. */
-export const Form13fSecurityMapRawInputSchema = Form13fSecurityMappingInputSchema;
 
 const Form13fSplitEventInputSchema = z.object({
   securityId: z.string().min(1),

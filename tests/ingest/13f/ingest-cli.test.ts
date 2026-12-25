@@ -13,9 +13,9 @@ import {
 } from '../../../src/cli/ingest.ts';
 import {
   buildCompanyTickersUrl,
-  buildForm13fBulkZipUrl,
   buildQuarterlyMasterIdxUrl,
   buildSubmissionsUrl,
+  form13fArchiveWindow,
 } from '../../../src/sec/edgar-index.ts';
 import { SecFetcher } from '../../../src/sec/fetcher.ts';
 import { Form13fBundleInputSchema } from '../../../src/shared/contracts.ts';
@@ -164,7 +164,7 @@ describe('ingest13fFilings (online through SecFetcher)', () => {
 1791786|Elliott Investment Management L.P.|13F-HR|2026-11-14|edgar/data/1791786/0001791786-26-000010.txt
 1900099|Peer Capital LLC|13F-HR|2026-11-13|edgar/data/1900099/0001900099-26-000001.txt
 `,
-      [buildForm13fBulkZipUrl(2026, 4)]: ZIP,
+      [form13fArchiveWindow(2026, 4).url]: ZIP,
       [buildSubmissionsUrl(SEED)]: JSON.stringify({
         filings: { recent: { accessionNumber: ['0001791786-26-000010'], acceptanceDateTime: ['2026-11-14T21:05:44.000Z'] } },
       }),
@@ -195,7 +195,7 @@ describe('ingest13fFilings (online through SecFetcher)', () => {
       indexUrls: [idxUrl],
     });
 
-    expect(requested).toEqual([idxUrl, buildForm13fBulkZipUrl(2026, 4), buildSubmissionsUrl(SEED), buildCompanyTickersUrl()]);
+    expect(requested).toEqual([idxUrl, form13fArchiveWindow(2026, 4).url, buildSubmissionsUrl(SEED), buildCompanyTickersUrl()]);
     expect(result).toMatchObject({ discoveredSeedFilings: 1, filingCount: 2, seedFilingCount: 1, failures: [] });
     expect(result.path).toMatch(/raw\/13f\/form13f-2026q4-[0-9a-f]{64}\.json$/);
     expect(result.submissionsSnapshots[0]).toMatch(/raw\/13f\/submissions\/CIK0001791786-[0-9a-f]{64}\.json$/);
@@ -253,7 +253,7 @@ describe('ingest13fFilings (online through SecFetcher)', () => {
 1791786|Elliott Investment Management L.P.|13F-HR|2026-11-14|edgar/data/1791786/0001791786-26-000010.txt
 1517137|Starboard Value LP|13F-HR|2026-12-05|edgar/data/1517137/0001517137-26-000002.txt
 `,
-      [buildForm13fBulkZipUrl(2026, 4)]: ZIP,
+      [form13fArchiveWindow(2026, 4).url]: ZIP,
       [buildSubmissionsUrl(SEED)]: JSON.stringify({
         filings: { recent: { accessionNumber: ['0001791786-26-000010'], acceptanceDateTime: ['2026-11-14T21:05:44.000Z'] } },
       }),
@@ -309,7 +309,7 @@ describe('ingest13fFilings (online through SecFetcher)', () => {
     // ZIP contains Nov 2026 filings, which do not belong to 2026-Q2 (2026-03-01..2026-05-31).
     const responses: Record<string, string | Buffer> = {
       [idxQ2]: 'CIK|Company Name|Form Type|Date Filed|Filename\n-----\n',
-      [buildForm13fBulkZipUrl(2026, 2)]: ZIP,
+      [form13fArchiveWindow(2026, 2).url]: ZIP,
     };
     let now = 0;
     const fetcher = new SecFetcher({

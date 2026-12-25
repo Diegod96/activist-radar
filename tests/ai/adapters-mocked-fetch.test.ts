@@ -8,7 +8,8 @@ import { MemorySaver } from '@langchain/langgraph';
 import { parsePinnedAiProfile } from '../../src/ai/config.ts';
 import { runCampaignExtraction } from '../../src/ai/graph.ts';
 import { EXTRACTION_TOOL_NAME, createChatModel, createLangChainExtractor } from '../../src/ai/providers.ts';
-import { Thesis13DStrictSchema, Thesis13DWireSchema } from '../../src/ai/schemas.ts';
+import { Thesis13DWireSchema } from '../../src/ai/schemas.ts';
+import { Thesis13DStrictSchema } from '../../src/shared/contracts.ts';
 import { VALID_OUTPUT, campaignInput, makeTempDir, sidecarFiles } from './fixtures.ts';
 
 const API_KEY = 'test-key-not-real';

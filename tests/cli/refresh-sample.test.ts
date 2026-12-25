@@ -5,7 +5,7 @@ import { runRefresh } from '../../src/cli/refresh.ts';
 import { buildSampleDemoRelease } from '../../src/cli/export-demo.ts';
 import { verifyRetainedManifest } from '../../src/cli/refresh-inputs.ts';
 import { isForm13fInput, readCurrentPointer } from '../../src/db/builder.ts';
-import { buildForm13fBulkZipUrl, buildQuarterlyMasterIdxUrl } from '../../src/sec/edgar-index.ts';
+import { buildQuarterlyMasterIdxUrl, form13fArchiveWindow } from '../../src/sec/edgar-index.ts';
 import { buildZip } from '../ingest/form4/helpers.ts';
 import {
   INDEX_Q3, INDEX_Q4, ARCHIVE, ACCESSION_13D, index, initial13fRow, initial13dRow, archive, fixture, sql,
@@ -54,7 +54,7 @@ describe('sample cutover', () => {
     const sample = await readCurrentPointer(f.releases);
     f.routes.set(INDEX_Q4, index(initial13dRow.replace('SCHEDULE 13D', '10-K')));
     f.routes.set(buildQuarterlyMasterIdxUrl(2026, 1), index('1517137|Seed|10-K|2026-03-10|edgar/data/1517137/0001517137-26-000098.txt'));
-    f.routes.set(buildForm13fBulkZipUrl(2026, 2), archive('Q2 Seed Capital', '15-MAY-2026', '31-MAR-2026'));
+    f.routes.set(form13fArchiveWindow(2026, 2).url, archive('Q2 Seed Capital', '15-MAY-2026', '31-MAR-2026'));
     f.statuses.set(ARCHIVE, 503);
     const run = (...flags: string[]) => runRefresh(
       ['--data-dir', f.dir, '--from-date', '2026-11-10', '--from-quarter', '2026-Q2', '--replace-sample', ...flags], f.runtime);

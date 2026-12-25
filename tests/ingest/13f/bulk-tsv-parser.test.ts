@@ -2,12 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { Form13fFilingRawInputSchema } from '../../../src/shared/contracts.ts';
 import {
   enrichAcceptanceTimesFromSubmissions,
-  extractForm13fZip,
   inferSecurityType,
   parseCompanyTickersJson,
-  parseForm13fTsvTables,
   parseForm13fZip,
-  type Form13fTsvTables,
+  type Form13fParseOptions,
 } from '../../../src/ingest/13f/bulk-tsv-parser.ts';
 import { parseTsv } from '../../../src/ingest/form4/bulk-tsv-parser.ts';
 import { buildZip } from '../form4/helpers.ts';
@@ -15,6 +13,13 @@ import { buildZip } from '../form4/helpers.ts';
 const tsv = (rows: string[][]) => `${rows.map((row) => row.join('\t')).join('\n')}\n`;
 
 const SEED = '0001791786';
+
+interface Form13fTsvTables {
+  submissionTsv: string;
+  coverPageTsv: string;
+  summaryPageTsv: string;
+  infoTableTsv: string;
+}
 
 const TABLES: Form13fTsvTables = {
   submissionTsv: tsv([
@@ -56,6 +61,15 @@ const TABLES: Form13fTsvTables = {
   ]),
 };
 
+const zipOf = (tables: Form13fTsvTables) =>
+  buildZip([
+    { name: 'SUBMISSION.tsv', method: 8, data: Buffer.from(tables.submissionTsv) },
+    { name: 'COVERPAGE.tsv', method: 8, data: Buffer.from(tables.coverPageTsv) },
+    { name: 'SUMMARYPAGE.tsv', method: 8, data: Buffer.from(tables.summaryPageTsv) },
+    { name: 'INFOTABLE.tsv', method: 8, data: Buffer.from(tables.infoTableTsv) },
+  ]);
+const parseTables = (tables: Form13fTsvTables, options?: Form13fParseOptions) => parseForm13fZip(zipOf(tables), options);
+
 describe('inferSecurityType', () => {
   it.each([
     ['SPDR S&P 500 ETF TR', 'etf'],
@@ -79,9 +93,9 @@ describe('inferSecurityType', () => {
   });
 });
 
-describe('parseForm13fTsvTables', () => {
+describe('parseForm13fZip', () => {
   it('maps SUBMISSION / COVERPAGE / SUMMARYPAGE / INFOTABLE rows into validated raw filings', () => {
-    const filings = parseForm13fTsvTables(TABLES, { seedCiks: new Set([SEED]) });
+    const filings = parseTables(TABLES, { seedCiks: new Set([SEED]) });
     expect(filings.map((f) => f.accessionNumber)).toEqual([
       '0001791786-26-000010',
       '0001791786-26-000011',
@@ -133,14 +147,14 @@ describe('parseForm13fTsvTables', () => {
   });
 
   it('marks every manager as seed without seedCiks, and drops peers with includeNonSeed: false', () => {
-    expect(parseForm13fTsvTables(TABLES).every((f) => f.isSeedCohort)).toBe(true);
-    const seedOnly = parseForm13fTsvTables(TABLES, { seedCiks: new Set([SEED]), includeNonSeed: false });
+    expect(parseTables(TABLES).every((f) => f.isSeedCohort)).toBe(true);
+    const seedOnly = parseTables(TABLES, { seedCiks: new Set([SEED]), includeNonSeed: false });
     expect(seedOnly.map((f) => f.managerCik)).toEqual([SEED, SEED]);
   });
 
   it('throws on an unknown report type for a holdings filing', () => {
     const bad = { ...TABLES, coverPageTsv: TABLES.coverPageTsv.replace('13F HOLDINGS REPORT\n', 'SOMETHING\n') };
-    expect(() => parseForm13fTsvTables(bad)).toThrow(/REPORTTYPE/);
+    expect(() => parseTables(bad)).toThrow(/REPORTTYPE/);
   });
 
   it('keeps the complete base and amendment for the selected manager and report period', () => {
@@ -151,10 +165,10 @@ describe('parseForm13fTsvTables', () => {
     };
     const sample = { reportPeriod: '2026-09-30', maxFilings: 2, maxHoldings: 4, maxUncompressedBytes: 4096 };
     const options = { seedCiks: new Set([SEED]), includeNonSeed: false, sample };
-    const selected = parseForm13fTsvTables(tables, options);
+    const selected = parseTables(tables, options);
     expect(selected.map((row) => [row.formType, row.holdings.length])).toEqual([['13F-HR', 3], ['13F-HR/A', 1]]);
-    expect(() => parseForm13fTsvTables(tables, { ...options, sample: { ...sample, maxFilings: 1 } })).toThrow('limit of 1');
-    expect(() => parseForm13fTsvTables(tables, { ...options, sample: { ...sample, maxHoldings: 3 } })).toThrow('limit of 3 rows');
+    expect(() => parseTables(tables, { ...options, sample: { ...sample, maxFilings: 1 } })).toThrow('limit of 1');
+    expect(() => parseTables(tables, { ...options, sample: { ...sample, maxHoldings: 3 } })).toThrow('limit of 3 rows');
   });
 });
 
@@ -174,13 +188,6 @@ describe('seed-only filtering', () => {
     }));
   const mapTables = (map: (table: string) => string) =>
     Object.fromEntries(Object.entries(mixed).map(([key, table]) => [key, map(table)])) as unknown as Form13fTsvTables;
-  const zipOf = (tables: Form13fTsvTables) =>
-    buildZip([
-      { name: 'SUBMISSION.tsv', method: 8, data: Buffer.from(tables.submissionTsv) },
-      { name: 'COVERPAGE.tsv', method: 8, data: Buffer.from(tables.coverPageTsv) },
-      { name: 'SUMMARYPAGE.tsv', method: 8, data: Buffer.from(tables.summaryPageTsv) },
-      { name: 'INFOTABLE.tsv', method: 8, data: Buffer.from(tables.infoTableTsv) },
-    ]);
 
   it.each([
     ['ACCESSION_NUMBER in column 0', mixed],
@@ -188,7 +195,7 @@ describe('seed-only filtering', () => {
     ['ACCESSION_NUMBER in the last column', mapTables((table) => moveFirstColumn(table, Infinity))],
     ['CRLF line endings and blank lines', mapTables((table) => table.replaceAll('\n', '\r\n\r\n'))],
   ])('returns the same seed filings as filtering after a full parse: %s', (_name, tables) => {
-    const full = parseForm13fTsvTables(tables, { seedCiks });
+    const full = parseTables(tables, { seedCiks });
     expect(full.map((f) => [f.accessionNumber, f.isSeedCohort, f.holdings.length])).toEqual([
       ['0001791786-26-000010', true, 3],
       ['0001791786-26-000011', true, 1],
@@ -196,9 +203,8 @@ describe('seed-only filtering', () => {
       ['0001900099-26-000003', false, 1],
     ]);
     const expected = full.filter((f) => f.isSeedCohort);
-    expect(parseForm13fTsvTables(tables, { seedCiks, includeNonSeed: false })).toEqual(expected);
-    expect(parseForm13fZip(zipOf(tables), { seedCiks, includeNonSeed: false })).toEqual(expected);
-    expect(parseForm13fZip(zipOf(tables), { seedCiks, includeNonSeed: true })).toEqual(full);
+    expect(parseTables(tables, { seedCiks, includeNonSeed: false })).toEqual(expected);
+    expect(parseTables(tables, { seedCiks, includeNonSeed: true })).toEqual(full);
   });
 
   it('filters on the same duplicate ACCESSION_NUMBER column that row objects keep', () => {
@@ -260,10 +266,9 @@ describe('form13f.zip', () => {
     for (const name of ['../infotable.tsv', 'other/INFOTABLE.tsv']) {
       const shadowed = buildZip([...entries, { name, method: 0, data: Buffer.from('ACCESSION_NUMBER\n') }]);
       expect(() => parseForm13fZip(shadowed)).toThrow('more than one INFOTABLE.TSV');
-      expect(() => extractForm13fZip(shadowed)).toThrow('more than one INFOTABLE.TSV');
     }
     const readmes = ['a/README.txt', 'b/readme.txt'].map((name) => ({ name, method: 0 as const, data: Buffer.from('x') }));
-    expect(parseForm13fZip(buildZip([...entries, ...readmes]))).toEqual(parseForm13fTsvTables(TABLES));
+    expect(parseForm13fZip(buildZip([...entries, ...readmes]))).toEqual(parseTables(TABLES));
   });
 
   it('ignores a corrupt auxiliary entry but not a corrupt required table', () => {
@@ -273,7 +278,7 @@ describe('form13f.zip', () => {
       return bytes;
     };
     const readme = { name: 'README.txt', method: 0 as const, data: Buffer.from('readme') };
-    expect(parseForm13fZip(corruptFirst(readme.name, [readme, ...entries]))).toEqual(parseForm13fTsvTables(TABLES));
+    expect(parseForm13fZip(corruptFirst(readme.name, [readme, ...entries]))).toEqual(parseTables(TABLES));
     const [submission, cover, summary, info] = entries;
     expect(() => parseForm13fZip(corruptFirst(summary!.name, [summary!, submission!, cover!, info!]))).toThrow(/size\/CRC/);
   });
@@ -285,14 +290,13 @@ describe('form13f.zip', () => {
     expect(() => parseForm13fZip(oversized, { sample })).toThrow('4096 byte expansion limit');
   });
 
-  it('extracts the four tables by basename and parses them', () => {
-    expect(extractForm13fZip(zip).infoTableTsv).toBe(TABLES.infoTableTsv);
-    expect(parseForm13fZip(zip, { seedCiks: new Set([SEED]) })).toEqual(parseForm13fTsvTables(TABLES, { seedCiks: new Set([SEED]) }));
+  it('finds the four tables by basename and parses them', () => {
+    expect(parseForm13fZip(zip, { seedCiks: new Set([SEED]) })).toEqual(parseTables(TABLES, { seedCiks: new Set([SEED]) }));
   });
 
   it('reports a missing table', () => {
     const partial = buildZip([{ name: 'SUBMISSION.tsv', method: 0, data: Buffer.from(TABLES.submissionTsv) }]);
-    expect(() => extractForm13fZip(partial)).toThrow(/missing COVERPAGE\.TSV/);
+    expect(() => parseForm13fZip(partial)).toThrow(/missing COVERPAGE\.TSV/);
   });
 
   it('rejects an archive that declares more expanded bytes than the sample permits', () => {
@@ -304,7 +308,7 @@ describe('form13f.zip', () => {
 
 describe('enrichAcceptanceTimesFromSubmissions', () => {
   it('upgrades filings found in submissions JSON to acceptance_datetime and leaves the rest at filing_date', () => {
-    const filings = parseForm13fTsvTables(TABLES, { seedCiks: new Set([SEED]) });
+    const filings = parseTables(TABLES, { seedCiks: new Set([SEED]) });
     const enriched = enrichAcceptanceTimesFromSubmissions(filings, {
       '1791786': {
         cik: '1791786',
@@ -327,7 +331,7 @@ describe('enrichAcceptanceTimesFromSubmissions', () => {
   });
 
   it('accepts a Map and ignores malformed submissions JSON', () => {
-    const filings = parseForm13fTsvTables(TABLES);
+    const filings = parseTables(TABLES);
     const enriched = enrichAcceptanceTimesFromSubmissions(filings, new Map([[SEED, { filings: {} }]]));
     expect(enriched.every((f) => f.timestampPrecision === 'filing_date')).toBe(true);
   });
