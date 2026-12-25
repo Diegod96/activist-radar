@@ -602,11 +602,11 @@ function isParsedInput(input: Pick<ManifestInput, 'path' | 'kind'>): boolean {
   );
 }
 
-function comparePaths(a: string, b: string): number {
+export function comparePaths(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-async function listFiles(root: string, relPrefix: string): Promise<string[]> {
+export async function listFiles(root: string, relPrefix: string): Promise<string[]> {
   let entries;
   try {
     entries = await readdir(root, { withFileTypes: true });
@@ -678,13 +678,7 @@ async function scanInputs(dataDir: string, activeAiProfile: string | null, input
     const absPath = join(dataDir, ...candidate.path.split('/'));
     if (candidate.kind === 'extraction') {
       if (activeAiProfile !== null) extractionCandidates.push(candidate);
-    } else if (
-      isOverviewItemsInput(candidate) ||
-      isCampaign13dInput(candidate) ||
-      isForm4Input(candidate) ||
-      isForm13fInput(candidate) ||
-      isCompanyTickersInput(candidate)
-    ) {
+    } else if (isParsedInput(candidate)) {
       const data = await readFile(absPath);
       contents.set(candidate.path, data);
       addInput(candidate, sha256Buffer(data), data.length);
@@ -831,7 +825,7 @@ function compareCampaigns(a: CampaignDetail, b: CampaignDetail): number {
   return comparePaths(a.campaign.campaignKey, b.campaign.campaignKey);
 }
 
-function compareFilingHealth(
+export function compareFilingHealth(
   existing: ReconstructCampaignInput['filings'][number],
   candidate: ReconstructCampaignInput['filings'][number],
 ): number {

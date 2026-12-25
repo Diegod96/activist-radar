@@ -15,7 +15,7 @@
  * Exit codes: 0 every campaign finished, 1 usage/profile error, a corrupt cache file, or at
  * least one campaign failed.
  */
-import { readdir, readFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
@@ -25,7 +25,13 @@ import { MAX_EXTRACTION_PROMPT_CHARS, resolveAiProfileConfig, type PinnedAiProfi
 import { type CampaignExtractionRunResult, createExtractionGraph, runCampaignExtraction } from '../ai/graph.ts';
 import type { ExtractionModelInvoker } from '../ai/providers.ts';
 import { buildExtractionMessages, estimatePromptInputTokens } from '../ai/schemas.ts';
-import { RawCampaignBundleSchema, isCampaign13dInput } from '../db/builder.ts';
+import {
+  RawCampaignBundleSchema,
+  compareFilingHealth,
+  comparePaths,
+  isCampaign13dInput,
+  listFiles,
+} from '../db/builder.ts';
 import type { ReconstructCampaignInput } from '../ingest/13d/state-machine.ts';
 import type { CampaignExtractionStatus } from '../shared/contracts.ts';
 import { disableLangSmithUnlessEnabled } from './env.ts';
@@ -99,43 +105,10 @@ export interface ExtractRunSummary {
 }
 
 // ---------------------------------------------------------------------------
-// Raw bundle discovery (mirrors src/db/builder.ts scanInputs + mergeCampaignInputs)
+// Raw bundle discovery (follows src/db/builder.ts scanInputs + mergeCampaignInputs)
 // ---------------------------------------------------------------------------
 
-function comparePaths(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
-
-async function listFiles(root: string, relPrefix: string): Promise<string[]> {
-  let entries;
-  try {
-    entries = await readdir(root, { withFileTypes: true });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
-    throw error;
-  }
-  const out: string[] = [];
-  for (const entry of entries) {
-    if (entry.name.startsWith('.')) continue;
-    const rel = `${relPrefix}/${entry.name}`;
-    if (entry.isDirectory()) out.push(...(await listFiles(join(root, entry.name), rel)));
-    else if (entry.isFile()) out.push(rel);
-  }
-  return out;
-}
-
 type RawFiling = ReconstructCampaignInput['filings'][number];
-
-/** Same precedence as the builder: fewer degraded exhibits, then more clean ones, then more blocks. */
-function compareFilingHealth(existing: RawFiling, candidate: RawFiling): number {
-  const degradedCount = (f: RawFiling) => f.exhibits.filter((e) => e.parseState === 'degraded_cloud_failed').length;
-  const cleanCount = (f: RawFiling) => f.exhibits.filter((e) => e.parseState === 'clean').length;
-  return (
-    degradedCount(existing) - degradedCount(candidate) ||
-    cleanCount(candidate) - cleanCount(existing) ||
-    candidate.exhibitBlocks.length - existing.exhibitBlocks.length
-  );
-}
 
 /**
  * Loads every raw 13D campaign bundle (`raw/13d/*.json`, `raw/**\/campaigns-13d*.json`) and
