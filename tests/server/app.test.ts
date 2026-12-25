@@ -145,16 +145,19 @@ describe('GET /api/overview', () => {
   it('forwards validated filter params to the snapshot reader', async () => {
     const reader = mockReader();
     const res = await createApp(reader).request(
-      '/api/overview?releaseId=rel-a&q=acme&pillar=form4&status=withheld',
+      '/api/overview?releaseId=rel-a&q=acme&pillar=form4&status=withheld&limit=101',
     );
     expect(res.status).toBe(200);
-    expect(reader.getOverview).toHaveBeenCalledWith({ releaseId: 'rel-a', q: 'acme', pillar: 'form4', status: 'withheld' });
+    expect(reader.getOverview).toHaveBeenCalledWith({ releaseId: 'rel-a', q: 'acme', pillar: 'form4', status: 'withheld', limit: 101 });
   });
 
   it.each([
     ['pillar', 'pillar=sc13d'],
     ['status', 'status=maybe'],
     ['repeated pillar', 'pillar=13d&pillar=13f'],
+    ['zero limit', 'limit=0'],
+    ['text limit', 'limit=abc'],
+    ['fractional limit', 'limit=1.5'],
     ['empty releaseId', 'releaseId='],
   ])('rejects an invalid %s with 400', async (_label, qs) => {
     const reader = mockReader();

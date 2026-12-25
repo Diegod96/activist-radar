@@ -38,7 +38,7 @@ const api = hc<AppType>('/', {
 
 export type OverviewResult =
   /** `hasMore`: the requested `limit` left out some matches. */
-  | { kind: 'ok'; envelope: ApiEnvelope<OverviewData>; hasMore: boolean }
+  | { kind: 'ok'; envelope: ApiEnvelope<OverviewData>; hasMore: boolean; total: number | null }
   | { kind: 'no_release'; message: string }
   | { kind: 'evicted'; conflict: ReleaseConflictResponse };
 
@@ -96,6 +96,14 @@ class ApiRequestError extends Error {
   override readonly name = 'ApiRequestError';
 }
 
+/** How many filings match, when the snapshot summary already says so; null for a search or combined filters. */
+function matchingTotal(summary: OverviewData['summary'], { q, pillar, status }: OverviewQueryOptions): number | null {
+  if (q || (pillar && status)) return null;
+  if (pillar) return summary.pillars[({ '13d': 'd13', form4: 'form4', '13f': 'f13' } as const)[pillar]];
+  if (status) return status === 'verified' ? summary.verifiedCount : summary.withheldCount;
+  return summary.totalItems;
+}
+
 export async function fetchOverview(query: OverviewQueryOptions, signal?: AbortSignal): Promise<OverviewResult> {
   const { limit } = query;
   // One row past the limit tells whether anything was left out.
@@ -104,7 +112,12 @@ export async function fetchOverview(query: OverviewQueryOptions, signal?: AbortS
     const envelope: ApiEnvelope<OverviewData> = await res.json();
     const { items } = envelope.data;
     const hasMore = limit !== undefined && items.length > limit;
-    return { kind: 'ok', hasMore, envelope: hasMore ? { ...envelope, data: { ...envelope.data, items: items.slice(0, limit) } } : envelope };
+    return {
+      kind: 'ok',
+      hasMore,
+      total: matchingTotal(envelope.data.summary, query),
+      envelope: hasMore ? { ...envelope, data: { ...envelope.data, items: items.slice(0, limit) } } : envelope,
+    };
   }
   if (res.status === 503) return { kind: 'no_release', message: (await res.json()).message };
   if (res.status === 409) return { kind: 'evicted', conflict: await res.json() };

@@ -130,21 +130,22 @@ export function Workspace(): ReactElement {
     if (selectionMissing) setShowAll(true);
   }, [selectionMissing]);
 
-  // The button goes away once every row is in, so move focus to the first new row.
+  // The button goes away once every row is in, so move focus to the first new row, unless the user has moved on.
   const primaryRef = useRef<HTMLDivElement>(null);
   const focusNewRows = useRef(false);
   useEffect(() => {
+    if (conflict) focusNewRows.current = false;
     if (!focusNewRows.current || hasMore || overview.isFetching) return;
     focusNewRows.current = false;
+    if (document.activeElement && document.activeElement !== document.body) return;
     primaryRef.current?.querySelectorAll<HTMLElement>('.evidence-table tbody tr')[FIRST_PAGE]?.focus({ preventScroll: true });
-  }, [hasMore, overview.isFetching]);
+  }, [conflict, hasMore, overview.isFetching]);
 
   // --- Render ------------------------------------------------------------------
   if (result?.kind === 'no_release') return <NoReleaseCard />;
 
   const items = envelope?.data.items ?? [];
   const selectedItem = search.selected ? items.find((item) => item.id === search.selected) : undefined;
-  const total = envelope && matchingTotal(envelope.data.summary, search);
 
   return (
     <div className="workspace overview">
@@ -197,7 +198,7 @@ export function Workspace(): ReactElement {
           <PinnedSnapshot onReturn={refreshToLatest} />
         </div>
 
-        {envelope ? (
+        {shown && envelope ? (
           <>
             <ResultsMeta
               builtAt={envelope.builtAt}
@@ -206,14 +207,14 @@ export function Workspace(): ReactElement {
             >
               {!hasMore
                 ? `${plural(items.length, 'filing', 'filings')} shown`
-                : total === null
+                : shown.total === null
                   ? `First ${formatCount(items.length)} matching filings shown`
-                  : `First ${formatCount(items.length)} of ${plural(total ?? 0, 'filing', 'filings')} shown`}
+                  : `First ${formatCount(items.length)} of ${plural(shown.total, 'filing', 'filings')} shown`}
             </ResultsMeta>
             {items.length > 0 ? (
               <>
                 <EvidenceTable items={items} selectedId={search.selected} onSelect={(id) => setSearch({ selected: id })} />
-                {hasMore && (
+                {hasMore && !conflict && (
                   <button
                     type="button"
                     className="button show-all"
@@ -265,14 +266,6 @@ export function Workspace(): ReactElement {
       {selectedItem && <EvidenceDrawer item={selectedItem} onLoadLatest={refreshToLatest} onClose={() => setSearch({ selected: undefined })} />}
     </div>
   );
-}
-
-/** How many filings match, when the snapshot summary already says so; null for a search or combined filters. */
-function matchingTotal(summary: OverviewData['summary'], { q, pillar, status }: WorkspaceSearch): number | null {
-  if (q || (pillar && status)) return null;
-  if (pillar) return summary.pillars[({ '13d': 'd13', form4: 'form4', '13f': 'f13' } as const)[pillar]];
-  if (status) return status === 'verified' ? summary.verifiedCount : summary.withheldCount;
-  return summary.totalItems;
 }
 
 function KpiStrip({ summary }: { summary: OverviewData['summary'] }) {
