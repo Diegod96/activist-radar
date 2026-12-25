@@ -48,7 +48,8 @@ interface InvalidQueryResponse {
   issues: { path: string; message: string }[];
 }
 
-interface HealthResponse {
+/** Also what the UI polls for the current release: `releases/current` carries the whole manifest. */
+export interface HealthResponse {
   ok: true;
   releaseId: string | null;
   builtAt: string | null;
@@ -56,7 +57,7 @@ interface HealthResponse {
   filingCoverage: SnapshotMetadata['filingCoverage'];
 }
 
-export type CurrentReleaseResponse = SnapshotHandleInfo & SnapshotMetadata;
+type CurrentReleaseResponse = SnapshotHandleInfo & SnapshotMetadata;
 
 const NO_RELEASE_MESSAGE = 'No filing snapshot has been published yet. Run `pnpm build` to publish one.';
 

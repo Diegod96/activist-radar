@@ -1,5 +1,5 @@
 import { hc } from 'hono/client';
-import type { AppType, CurrentReleaseResponse } from '../../server/app.ts';
+import type { AppType, HealthResponse } from '../../server/app.ts';
 import type {
   ApiEnvelope,
   CampaignDetail,
@@ -19,6 +19,7 @@ import type {
   OverviewData,
   OverviewQueryOptions,
   ReleaseConflictResponse,
+  SnapshotMetadata,
   TickerPivotData,
   TickerPivotQueryOptions,
 } from '../../shared/contracts.ts';
@@ -85,7 +86,10 @@ export type TickerPivotResult =
   | { kind: 'no_release'; message: string }
   | { kind: 'evicted'; conflict: ReleaseConflictResponse };
 
-type CurrentReleaseResult = { kind: 'ok'; release: CurrentReleaseResponse } | { kind: 'no_release'; message: string };
+/** Release facts the UI shows. */
+export type ReleaseStatus = SnapshotMetadata & { releaseId: string; builtAt: string };
+
+type CurrentReleaseResult = { kind: 'ok'; release: ReleaseStatus } | { kind: 'no_release' };
 
 class ApiRequestError extends Error {
   override readonly name = 'ApiRequestError';
@@ -100,13 +104,16 @@ export async function fetchOverview(query: OverviewQueryOptions, signal?: AbortS
 }
 
 export async function fetchCurrentRelease(signal?: AbortSignal): Promise<CurrentReleaseResult> {
-  const res = await api.api.releases.current.$get(undefined, { init: { signal } });
-  if (res.status === 200) return { kind: 'ok', release: await res.json() };
-  if (res.status === 503) return { kind: 'no_release', message: (await res.json()).message };
-  throw new ApiRequestError(`Snapshot status is unavailable (HTTP ${(res as Response).status}).`);
+  const res = await api.api.health.$get(undefined, { init: { signal } });
+  // The Vercel entry answers 503 on every route when it cannot start; the typed client doesn't know that.
+  if ((res.status as number) === 503) return { kind: 'no_release' };
+  if (!res.ok) throw new ApiRequestError(`Snapshot status is unavailable (HTTP ${res.status}).`);
+  const { releaseId, builtAt, sourceMode, filingCoverage }: HealthResponse = await res.json();
+  if (releaseId === null || builtAt === null) return { kind: 'no_release' };
+  return { kind: 'ok', release: { releaseId, builtAt, sourceMode: sourceMode ?? 'unknown', filingCoverage } };
 }
 
-export async function fetchRelease(releaseId: string, signal?: AbortSignal): Promise<CurrentReleaseResponse | null> {
+export async function fetchRelease(releaseId: string, signal?: AbortSignal): Promise<ReleaseStatus | null> {
   const res = await api.api.releases['by-id'][':releaseId'].$get(
     { param: { releaseId: encodeURIComponent(releaseId) } },
     { init: { signal } },

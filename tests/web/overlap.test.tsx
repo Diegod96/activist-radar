@@ -18,7 +18,6 @@ import type {
   OverlapEdgeDetail,
   OverlapListData,
   ReleaseConflictResponse,
-  ReleaseManifest,
   TickerPivotData,
 } from '../../src/shared/contracts.ts';
 import { App, createAppQueryClient, createAppRouter } from '../../src/web/app.tsx';
@@ -34,6 +33,7 @@ import {
 import { buildOverlapElements } from '../../src/web/overlap-graph.tsx';
 import { buildReturnToPath, parseReturnTo } from '../../src/web/pivot-bar.tsx';
 import { validateWorkspaceSearch } from '../../src/web/state.ts';
+import { health } from './helpers.ts';
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -468,10 +468,6 @@ function campaignsList(releaseId: string, campaigns: CampaignSummary[]): ApiEnve
   };
 }
 
-function manifest(releaseId: string): ReleaseManifest {
-  return { releaseId, builtAt: BUILT_AT, schemaVersion: '0', activeAiProfile: null, inputs: [], stats: { watchlistCount: 0, withheldCount: 0, filingCount: 0 } };
-}
-
 const NO_RELEASE = { error: 'no_release_published', message: 'No release has been published yet.' } as const;
 
 // ---------------------------------------------------------------------------
@@ -514,7 +510,7 @@ function defaultHandlers(): Record<string, Handler> {
       const rows = [KVUE_CAMPAIGN, OTHER_CAMPAIGN].filter((c) => !issuer || c.issuerCik === issuer);
       return json(campaignsList(url.searchParams.get('releaseId') ?? 'rel-a', rows));
     },
-    current: () => json({ releaseId: 'rel-a', builtAt: BUILT_AT, manifest: manifest('rel-a') }),
+    current: () => json(health('rel-a')),
   };
 }
 
@@ -533,7 +529,7 @@ function stubApi(overrides: Partial<ReturnType<typeof defaultHandlers>> = {}) {
       if (/^\/api\/tickers\/[^/]+\/pivot$/.test(path)) return handlers.pivot!(url);
       if (path === '/api/clusters') return handlers.clusters!(url);
       if (path === '/api/campaigns') return handlers.campaigns!(url);
-      if (path === '/api/releases/current') return handlers.current!(url);
+      if (path === '/api/health') return handlers.current!(url);
       return json({ error: 'not_found' }, 404);
     }),
   );
@@ -993,7 +989,7 @@ describe('/overlap snapshot states', () => {
         if (releaseId === 'rel-c' || (releaseId === null && common)) return json(overlapList('rel-c', url));
         return json(overlapList('rel-a', url));
       },
-      current: () => json({ releaseId: 'rel-c', builtAt: BUILT_AT, manifest: manifest('rel-c') }),
+      current: () => json(health('rel-c')),
     });
     const { router } = renderApp('/overlap?quarter=2026Q3');
     await openEdge();
@@ -1017,7 +1013,7 @@ describe('/overlap snapshot states', () => {
   });
 
   it('shows the onboarding card when no snapshot is published (503)', async () => {
-    stubApi({ overlap: () => json(NO_RELEASE, 503), current: () => json(NO_RELEASE, 503) });
+    stubApi({ overlap: () => json(NO_RELEASE, 503), current: () => json(health(null)) });
     renderApp();
     expect(await screen.findByTestId('empty-no-release')).toBeTruthy();
     expect(screen.getByRole('heading', { name: 'No filing snapshot has been published yet' })).toBeTruthy();

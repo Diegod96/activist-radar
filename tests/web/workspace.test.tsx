@@ -8,9 +8,9 @@ import type {
   OverviewData,
   OverviewItem,
   ReleaseConflictResponse,
-  ReleaseManifest,
 } from '../../src/shared/contracts.ts';
 import { App, createAppQueryClient, createAppRouter } from '../../src/web/app.tsx';
+import { health } from './helpers.ts';
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -64,17 +64,6 @@ function overview(releaseId: string, items: OverviewItem[]): ApiEnvelope<Overvie
   };
 }
 
-function manifest(releaseId: string): ReleaseManifest {
-  return {
-    releaseId,
-    builtAt: BUILT_AT,
-    schemaVersion: '0',
-    activeAiProfile: null,
-    inputs: [],
-    stats: { watchlistCount: 0, withheldCount: 1, filingCount: 2 },
-  };
-}
-
 const NO_RELEASE = { error: 'no_release_published', message: 'No release has been published yet.' } as const;
 
 // ---------------------------------------------------------------------------
@@ -95,12 +84,12 @@ function stubApi(handlers: { overview: Handler; current: Handler; retained?: Han
     calls.push(url);
     const effectiveInit = input instanceof Request ? { ...init, signal: init?.signal ?? input.signal } : init;
     if (url.pathname === '/api/overview') return handlers.overview(url, effectiveInit);
-    if (url.pathname === '/api/releases/current') return handlers.current(url, effectiveInit);
+    if (url.pathname === '/api/health') return handlers.current(url, effectiveInit);
     if (url.pathname.startsWith('/api/releases/by-id/') && handlers.retained) return handlers.retained(url, effectiveInit);
     return json({ error: 'not_found' }, 404);
   });
   vi.stubGlobal('fetch', fetchMock);
-  return { overviewCalls: () => calls.filter((url) => url.pathname === '/api/overview') };
+  return { calls, overviewCalls: () => calls.filter((url) => url.pathname === '/api/overview') };
 }
 
 function renderWorkspace(path: string) {
@@ -118,6 +107,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
 });
 
 // ---------------------------------------------------------------------------
@@ -128,16 +118,11 @@ describe('analyst workspace edge states', () => {
   it('shows the retained snapshot source and filing dates on a pinned URL', async () => {
     stubApi({
       overview: () => json(overview('sample', [ACME])),
-      current: () => json({ releaseId: 'current', builtAt: BUILT_AT, manifest: { ...manifest('current'), sourceMode: 'edgar_release' } }),
-      retained: () => json({
-        releaseId: 'sample',
-        builtAt: BUILT_AT,
-        manifest: {
-          ...manifest('sample'),
-          sourceMode: 'sample_fixtures',
-          filingCoverage: { schedule13d: { earliest: '2026-11-30', latest: '2026-11-30' }, form4: null, form13f: null },
-        },
-      }),
+      current: () => json(health('current', { sourceMode: 'edgar_release' })),
+      retained: () => json(health('sample', {
+        sourceMode: 'sample_fixtures',
+        filingCoverage: { schedule13d: { earliest: '2026-11-30', latest: '2026-11-30' }, form4: null, form13f: null },
+      })),
     });
     renderWorkspace('/?releaseId=sample');
     const status = await screen.findByTestId('snapshot-pill');
@@ -153,13 +138,57 @@ describe('analyst workspace edge states', () => {
     expect(summary.querySelectorAll('time')).toHaveLength(1);
   });
 
+  it('notices a new release within one status poll, even after a failed one', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let latest = 'rel-a';
+    let failing = false;
+    const api = stubApi({
+      overview: () => json(overview('rel-a', [ACME])),
+      current: () => failing ? json({ error: 'internal_error' }, 500) : json(health(latest, { sourceMode: 'edgar_release' })),
+      retained: () => json(health('rel-a', { sourceMode: 'sample_fixtures' })),
+    });
+    const retainedCalls = () => api.calls.filter((url) => url.pathname === '/api/releases/by-id/rel-a');
+    renderWorkspace('/');
+    const status = await screen.findByTestId('snapshot-pill');
+    await within(status).findByText('SEC EDGAR snapshot');
+
+    // A failed poll keeps the last known status, and the next good one still finds the new release.
+    failing = true;
+    const polls = () => api.calls.filter((url) => url.pathname === '/api/health').length;
+    const before = polls();
+    await vi.advanceTimersByTimeAsync(32_000);
+    expect(polls()).toBeGreaterThan(before);
+    expect(within(status).getByText('SEC EDGAR snapshot')).toBeTruthy();
+    expect(retainedCalls()).toHaveLength(0);
+    failing = false;
+    latest = 'rel-b';
+    await vi.advanceTimersByTimeAsync(30_000);
+    await within(status).findByText('Sample data');
+    expect(retainedCalls().length).toBeGreaterThan(0);
+    expect(api.calls.some((url) => url.pathname === '/api/releases/current')).toBe(false);
+  });
+
+  it('labels the status when health fails or nothing is published', async () => {
+    stubApi({ overview: () => json(NO_RELEASE, 503), current: () => json({ error: 'internal_error' }, 500) });
+    renderWorkspace('/');
+    await screen.findByText('Snapshot status unavailable');
+    cleanup();
+    stubApi({ overview: () => json(NO_RELEASE, 503), current: () => json(health(null)) });
+    renderWorkspace('/');
+    await screen.findByText('No snapshot published');
+    cleanup();
+    stubApi({ overview: () => json(NO_RELEASE, 503), current: () => json({ error: 'internal_error' }, 503) });
+    renderWorkspace('/');
+    await screen.findByText('No snapshot published');
+  });
+
   it('clears sample rows and their drawer while Return to latest waits for EDGAR data', async () => {
     let resolveLatest!: (response: Response) => void;
     const latest = new Promise<Response>((resolve) => { resolveLatest = resolve; });
     const api = stubApi({
       overview: (url) => url.searchParams.get('releaseId') === 'sample' ? json(overview('sample', [ACME])) : latest,
-      current: () => json({ releaseId: 'edgar', builtAt: BUILT_AT, manifest: { ...manifest('edgar'), sourceMode: 'edgar_release' } }),
-      retained: () => json({ releaseId: 'sample', builtAt: BUILT_AT, manifest: { ...manifest('sample'), sourceMode: 'sample_fixtures' } }),
+      current: () => json(health('edgar', { sourceMode: 'edgar_release' })),
+      retained: () => json(health('sample', { sourceMode: 'sample_fixtures' })),
     });
     renderWorkspace(`/?releaseId=sample&selected=${ACME.id}`);
     const status = await screen.findByTestId('snapshot-pill');
@@ -185,8 +214,8 @@ describe('analyst workspace edge states', () => {
     const updated = { ...ACME, headline: 'Latest filing evidence' };
     stubApi({
       overview: (url) => url.searchParams.has('releaseId') ? json(overview('old', [ACME])) : json(overview('new', [updated])),
-      current: () => json({ releaseId: 'new', builtAt: BUILT_AT, manifest: manifest('new') }),
-      retained: () => json({ releaseId: 'old', builtAt: BUILT_AT, manifest: manifest('old') }),
+      current: () => json(health('new')),
+      retained: () => json(health('old')),
     });
     const { router } = renderWorkspace(`/?releaseId=old&selected=${ACME.id}&status=verified&q=Acme`);
     const dialog = await screen.findByRole('dialog', { name: 'Filing detail' });
@@ -199,7 +228,7 @@ describe('analyst workspace edge states', () => {
   });
 
   it('shows onboarding when no release has been published (503)', async () => {
-    stubApi({ overview: () => json(NO_RELEASE, 503), current: () => json(NO_RELEASE, 503) });
+    stubApi({ overview: () => json(NO_RELEASE, 503), current: () => json(health(null)) });
     renderWorkspace('/');
 
     const card = await screen.findByTestId('empty-no-release');
@@ -212,7 +241,7 @@ describe('analyst workspace edge states', () => {
   it('shows a no-matches state and restores rows on "Reset filters"', async () => {
     const api = stubApi({
       overview: (url) => json(overview('rel-a', url.searchParams.get('q') ? [] : [ACME, GLOBEX])),
-      current: () => json({ releaseId: 'rel-a', builtAt: BUILT_AT, manifest: manifest('rel-a') }),
+      current: () => json(health('rel-a')),
     });
     renderWorkspace('/?q=zzz&status=verified');
 
@@ -235,7 +264,7 @@ describe('analyst workspace edge states', () => {
   it('labels withheld evidence explicitly with its reason and an SEC EDGAR link', async () => {
     stubApi({
       overview: () => json(overview('rel-a', [ACME, GLOBEX])),
-      current: () => json({ releaseId: 'rel-a', builtAt: BUILT_AT, manifest: manifest('rel-a') }),
+      current: () => json(health('rel-a')),
     });
     renderWorkspace('/');
 
@@ -270,7 +299,7 @@ describe('analyst workspace edge states', () => {
   it('closes filing detail with Escape while keeping filters, selection context, and row focus', async () => {
     stubApi({
       overview: () => json(overview('rel-a', [ACME, GLOBEX])),
-      current: () => json({ releaseId: 'rel-a', builtAt: BUILT_AT, manifest: manifest('rel-a') }),
+      current: () => json(health('rel-a')),
     });
     const { router } = renderWorkspace('/?q=acme');
     const row = (await screen.findAllByTestId('evidence-row')).find((item) => item.textContent?.includes('Acme Corp'))!;
@@ -309,7 +338,7 @@ describe('analyst workspace edge states', () => {
         if (releaseId === 'rel-c') return json(overview('rel-c', q ? [ACME] : [ACME, GLOBEX]));
         return json(overview('rel-a', [ACME, GLOBEX]));
       },
-      current: () => json({ releaseId: 'rel-c', builtAt: BUILT_AT, manifest: manifest('rel-c') }),
+      current: () => json(health('rel-c')),
     });
     const { router } = renderWorkspace('/');
 
@@ -350,7 +379,7 @@ describe('analyst workspace edge states', () => {
         if (latestRelease === 'rel-b') return json(overview('rel-b', [ACME, GLOBEX]));
         return json(overview('rel-a', [ACME]));
       },
-      current: () => json({ releaseId: latestRelease, builtAt: BUILT_AT, manifest: manifest(latestRelease) }),
+      current: () => json(health(latestRelease)),
     });
     const { router } = renderWorkspace('/');
 
@@ -382,7 +411,7 @@ describe('analyst workspace edge states', () => {
         if (url.searchParams.get('releaseId') === 'rel-expired') return json(conflict, 409);
         return json(overview('rel-b', [ACME, GLOBEX]));
       },
-      current: () => json({ releaseId: 'rel-b', builtAt: BUILT_AT, manifest: manifest('rel-b') }),
+      current: () => json(health('rel-b')),
     });
 
     renderWorkspace('/?releaseId=rel-expired');
@@ -419,7 +448,7 @@ describe('analyst workspace edge states', () => {
           resolveLatest = resolve;
         });
       },
-      current: () => json({ releaseId: 'rel-b', builtAt: BUILT_AT, manifest: manifest('rel-b') }),
+      current: () => json(health('rel-b')),
     });
 
     renderWorkspace('/?releaseId=rel-expired');

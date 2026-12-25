@@ -9,7 +9,7 @@ import {
   type RouterHistory,
 } from '@tanstack/react-router';
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
-import { snapshotMetadata, type FilingCoverage, type SnapshotSourceMode } from '../shared/contracts.ts';
+import type { FilingCoverage, SnapshotSourceMode } from '../shared/contracts.ts';
 import { fetchCurrentRelease, fetchRelease } from './api/client.ts';
 import type { DemoModeInfo } from './demo/bootstrap.ts';
 import { Icon, RadarMark } from './icons.tsx';
@@ -67,7 +67,7 @@ function useSnapshotStatus(releaseId: string | undefined) {
     else if (!showPinned && current.data?.kind === 'no_release') label = 'No snapshot published';
     return { label };
   }
-  const { sourceMode, filingCoverage } = snapshotMetadata(release.manifest);
+  const { sourceMode, filingCoverage } = release;
   return { label: SOURCE_LABELS[sourceMode], sourceMode, filingCoverage, release };
 }
 
