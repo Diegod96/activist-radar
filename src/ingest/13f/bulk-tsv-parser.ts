@@ -22,13 +22,6 @@ import {
 import { buildFilingIndexUrl, normalizeAccession, normalizeCik } from '../../sec/edgar-index.ts';
 import { groupByAccession, openZipEntries, parseSecDate, parseTsv, type TsvRow } from '../form4/bulk-tsv-parser.ts';
 
-export interface Form13fTsvTables {
-  submissionTsv: string;
-  coverPageTsv: string;
-  summaryPageTsv: string;
-  infoTableTsv: string;
-}
-
 export interface Form13fParseOptions {
   /** Manager CIKs in the seed cohort. When given, other managers get `isSeedCohort: false`. */
   seedCiks?: ReadonlySet<string>;
@@ -46,6 +39,14 @@ export interface Form13fParseOptions {
    */
   filingDateWindow?: { startDate: string; endDate: string; requireNonEmpty?: boolean };
 }
+
+const FORM13F_FILES = {
+  submissionTsv: 'SUBMISSION.TSV',
+  coverPageTsv: 'COVERPAGE.TSV',
+  summaryPageTsv: 'SUMMARYPAGE.TSV',
+  infoTableTsv: 'INFOTABLE.TSV',
+} as const;
+type Form13fTable = keyof typeof FORM13F_FILES;
 
 const FORM_TYPES: ReadonlySet<string> = new Set<Form13fFormType>(['13F-HR', '13F-HR/A', '13F-NT', '13F-NT/A']);
 const REPORT_TYPES: ReadonlySet<string> = new Set<Form13fReportType>([
@@ -127,17 +128,13 @@ function compareAccession(a: Form13fFilingRawInput, b: Form13fFilingRawInput): n
 // TSV tables → Form13fFilingRawInput[]
 // ---------------------------------------------------------------------------
 
-/** Builds one validated `Form13fFilingRawInput` per 13F-HR / 13F-NT submission (and amendments), sorted by accession. */
-export function parseForm13fTsvTables(tables: Form13fTsvTables, options: Form13fParseOptions = {}): Form13fFilingRawInput[] {
-  return parseForm13fTables((table) => tables[table], options);
-}
-
 /**
+ * Builds one validated `Form13fFilingRawInput` per 13F-HR / 13F-NT submission (and amendments), sorted by accession.
  * `read` is called once per table and its result is not retained, so each table can be freed once parsed.
  * Every `SUBMISSION.tsv` row is built, to select accessions; the other three tables build selected rows only.
  */
 function parseForm13fTables(
-  read: (table: keyof Form13fTsvTables) => string | Buffer,
+  read: (table: Form13fTable) => Buffer,
   options: Form13fParseOptions,
 ): Form13fFilingRawInput[] {
   const includeNonSeed = options.includeNonSeed ?? true;
@@ -227,13 +224,6 @@ function parseForm13fTables(
   return filings.sort(compareAccession);
 }
 
-const FORM13F_FILES = {
-  submissionTsv: 'SUBMISSION.TSV',
-  coverPageTsv: 'COVERPAGE.TSV',
-  summaryPageTsv: 'SUMMARYPAGE.TSV',
-  infoTableTsv: 'INFOTABLE.TSV',
-} as const;
-
 /**
  * Finds the four 13F tables (case-insensitive basename) inside a `form13f.zip` without inflating them.
  *
@@ -241,7 +231,7 @@ const FORM13F_FILES = {
  * entries (readme, metadata) are ignored even if corrupt. `maxUncompressedBytes` still counts the
  * declared size of every entry. A table that appears twice is rejected rather than guessed at.
  */
-function openForm13fZip(zipBuffer: Buffer, maxUncompressedBytes?: number): Record<keyof Form13fTsvTables, () => Buffer> {
+function openForm13fZip(zipBuffer: Buffer, maxUncompressedBytes?: number): Record<Form13fTable, () => Buffer> {
   const byBase = new Map<string, () => Buffer>();
   for (const [path, read] of openZipEntries(zipBuffer, maxUncompressedBytes)) {
     const base = path.split('/').pop()!.toUpperCase();
@@ -250,24 +240,13 @@ function openForm13fZip(zipBuffer: Buffer, maxUncompressedBytes?: number): Recor
     }
     byBase.set(base, read);
   }
-  const tables = {} as Record<keyof Form13fTsvTables, () => Buffer>;
-  for (const [key, file] of Object.entries(FORM13F_FILES) as Array<[keyof Form13fTsvTables, string]>) {
+  const tables = {} as Record<Form13fTable, () => Buffer>;
+  for (const [key, file] of Object.entries(FORM13F_FILES) as Array<[Form13fTable, string]>) {
     const read = byBase.get(file);
     if (!read) throw new Error(`form13f.zip is missing ${file}`);
     tables[key] = read;
   }
   return tables;
-}
-
-/** Extracts the four 13F tables as strings. `parseForm13fZip` needs far less memory for full quarters. */
-export function extractForm13fZip(zipBuffer: Buffer, maxUncompressedBytes?: number): Form13fTsvTables {
-  const readers = openForm13fZip(zipBuffer, maxUncompressedBytes);
-  return {
-    submissionTsv: readers.submissionTsv().toString('utf8'),
-    coverPageTsv: readers.coverPageTsv().toString('utf8'),
-    summaryPageTsv: readers.summaryPageTsv().toString('utf8'),
-    infoTableTsv: readers.infoTableTsv().toString('utf8'),
-  };
 }
 
 /** Inflates, parses and releases one table at a time, straight from its bytes. */

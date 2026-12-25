@@ -17,13 +17,10 @@ import {
   buildFilingDocumentUrl,
   buildFilingIndexUrl,
   buildCompanyTickersUrl,
-  buildForm13fBulkZipUrl,
-  buildForm345BulkZipUrl,
   buildQuarterlyMasterIdxUrl,
   buildSeedActivistMap,
   buildSubmissionsUrl,
   cikNumericPath,
-  compareFilingOrder,
   computeCampaignKey,
   discover13dFromMasterIdx,
   discover13fFromMasterIdx,
@@ -178,14 +175,9 @@ const FORM4_IDX = `CIK|Company Name|Form Type|Date Filed|Filename
 `;
 
 describe('Form 4 discovery', () => {
-  it('exposes Form 4 constants and the quarterly Form 3/4/5 bulk data set URL', () => {
+  it('exposes Form 4 constants', () => {
     expect([...FORM4_FORMS]).toEqual(['4', '4/A']);
     expect(AFF10B5ONE_MANDATE_DATE).toBe('2023-04-01');
-    expect(buildForm345BulkZipUrl(2026, 4)).toBe(
-      'https://www.sec.gov/files/structureddata/data/insider-transactions-data-sets/2026q4_form345.zip',
-    );
-    expect(() => buildForm345BulkZipUrl(2026, 5 as 4)).toThrow();
-    expect(() => buildForm345BulkZipUrl(1999, 1)).toThrow();
   });
 
   it('filters strictly by `forms` and ignores formsOnly13d when forms is given', () => {
@@ -257,28 +249,28 @@ describe('Form 13F discovery and snapshot URLs', () => {
   });
 
   it('builds Form 13F bulk data set URLs across 2023 calendar quarters and 2024+ rolling windows', () => {
-    expect(buildForm13fBulkZipUrl(2023, 1)).toBe(
+    expect(form13fArchiveWindow(2023, 1).url).toBe(
       'https://www.sec.gov/files/structureddata/data/form-13f-data-sets/2023q1_form13f.zip',
     );
-    expect(buildForm13fBulkZipUrl(2023, 4)).toBe(
+    expect(form13fArchiveWindow(2023, 4).url).toBe(
       'https://www.sec.gov/files/structureddata/data/form-13f-data-sets/2023q4_form13f.zip',
     );
-    expect(buildForm13fBulkZipUrl(2024, 1)).toBe(
+    expect(form13fArchiveWindow(2024, 1).url).toBe(
       'https://www.sec.gov/files/structureddata/data/form-13f-data-sets/01jan2024-29feb2024_form13f.zip',
     );
-    expect(buildForm13fBulkZipUrl(2024, 2)).toBe(
+    expect(form13fArchiveWindow(2024, 2).url).toBe(
       'https://www.sec.gov/files/structureddata/data/form-13f-data-sets/01mar2024-31may2024_form13f.zip',
     );
-    expect(buildForm13fBulkZipUrl(2025, 1)).toBe(
+    expect(form13fArchiveWindow(2025, 1).url).toBe(
       'https://www.sec.gov/files/structureddata/data/form-13f-data-sets/01dec2024-28feb2025_form13f.zip',
     );
-    expect(buildForm13fBulkZipUrl(2026, 3)).toBe(
+    expect(form13fArchiveWindow(2026, 3).url).toBe(
       'https://www.sec.gov/files/structureddata/data/form-13f-data-sets/01jun2026-31aug2026_form13f.zip',
     );
-    expect(buildForm13fBulkZipUrl(2026, 4)).toBe(
+    expect(form13fArchiveWindow(2026, 4).url).toBe(
       'https://www.sec.gov/files/structureddata/data/form-13f-data-sets/01sep2026-30nov2026_form13f.zip',
     );
-    expect(buildForm13fBulkZipUrl(2028, 1)).toBe(
+    expect(form13fArchiveWindow(2028, 1).url).toBe(
       'https://www.sec.gov/files/structureddata/data/form-13f-data-sets/01dec2027-29feb2028_form13f.zip',
     );
 
@@ -317,11 +309,11 @@ describe('Form 13F discovery and snapshot URLs', () => {
     expect(form13fArchiveStemToQuarterKey('01dec2025-29feb2026')).toBeNull();
     expect(form13fArchiveStemToQuarterKey('01jun2026-30aug2026')).toBeNull();
 
-    expect(() => buildForm13fBulkZipUrl(2022, 4)).toThrow(/>= 2023/);
-    expect(() => buildForm13fBulkZipUrl(2013, 1)).toThrow();
-    expect(() => buildForm13fBulkZipUrl(2024.5, 1)).toThrow();
-    expect(() => buildForm13fBulkZipUrl(2026, 5 as 4)).toThrow();
-    expect(() => buildForm13fBulkZipUrl(2026, 0 as 1)).toThrow();
+    expect(() => form13fArchiveWindow(2022, 4)).toThrow(/>= 2023/);
+    expect(() => form13fArchiveWindow(2013, 1)).toThrow();
+    expect(() => form13fArchiveWindow(2024.5, 1)).toThrow();
+    expect(() => form13fArchiveWindow(2026, 5 as 4)).toThrow();
+    expect(() => form13fArchiveWindow(2026, 0 as 1)).toThrow();
   });
 
   it('discover13fFromMasterIdx keeps 13F forms on or after the 2023 cutoff through SecFetcher', async () => {
@@ -412,7 +404,7 @@ describe('EFTS ad-hoc search', () => {
   });
 });
 
-describe('campaign identity and order', () => {
+describe('campaign identity', () => {
   it('computeCampaignKey normalizes the issuer CIK', () => {
     expect(computeCampaignKey('320193', '0001517137')).toBe('0000320193:0001517137');
   });
@@ -432,16 +424,5 @@ describe('campaign identity and order', () => {
     expect(byName.key).toBe(`name:${sha256String('jeffrey c smith').slice(0, 12)}`);
     expect(resolveLeadReportingGroupKey([{ name: 'JEFFREY C SMITH', cik: null }], seedMap).key).toBe(byName.key);
     expect(() => resolveLeadReportingGroupKey([], seedMap)).toThrow();
-  });
-
-  it('compareFilingOrder sorts by acceptance time, then amendmentNo, then accession', () => {
-    const filings = [
-      { accession: 'C', edgarAcceptanceTime: '2025-02-14T16:30:12-05:00', amendmentNo: 1 },
-      { accession: 'B', edgarAcceptanceTime: '2025-01-15T17:00:00-05:00', amendmentNo: 0 },
-      { accession: 'E', edgarAcceptanceTime: '2025-02-14T21:30:12Z', amendmentNo: 2 },
-      { accession: 'D', edgarAcceptanceTime: '2025-02-14T16:30:12-05:00', amendmentNo: 2 },
-      { accession: 'A', edgarAcceptanceTime: '2025-01-15T16:00:00-05:00', amendmentNo: 0 },
-    ];
-    expect([...filings].sort(compareFilingOrder).map((f) => f.accession)).toEqual(['A', 'B', 'C', 'D', 'E']);
   });
 });

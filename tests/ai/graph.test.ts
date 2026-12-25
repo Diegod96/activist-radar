@@ -3,11 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { MemorySaver } from '@langchain/langgraph';
 import { parsePinnedAiProfile } from '../../src/ai/config.ts';
 import { CorruptCacheError, extractionSidecarPath, readExtractionSidecar } from '../../src/ai/cache.ts';
-import {
-  EXTRACTION_GRAPH_NODES,
-  type CreateExtractionGraphOptions,
-  runCampaignExtraction,
-} from '../../src/ai/graph.ts';
+import { type CreateExtractionGraphOptions, runCampaignExtraction } from '../../src/ai/graph.ts';
 import type { ExtractionModelInvoker, ModelExtractionResult } from '../../src/ai/providers.ts';
 import { MAX_EXTRACTION_PROMPT_CHARS } from '../../src/shared/ai-profile.ts';
 import {
@@ -64,18 +60,6 @@ function run(invoker: ExtractionModelInvoker, extra: Partial<CreateExtractionGra
 }
 
 describe('extraction graph', () => {
-  it('declares exactly the seven plan nodes', () => {
-    expect(EXTRACTION_GRAPH_NODES).toEqual([
-      'prepare_scope_and_cache_key',
-      'lookup_sidecar_cache',
-      'extract_catalysts_llm',
-      'verify_extraction',
-      'write_sidecar_cache',
-      'mark_withheld_content',
-      'mark_withheld_oversize',
-    ]);
-  });
-
   it('withholds after 2 invalid attempts, serves the withheld sidecar with 0 calls, and retries it on request', async () => {
     const bad = scripted(ok(HALLUCINATED_OUTPUT));
     const first = await run(bad.invoker);

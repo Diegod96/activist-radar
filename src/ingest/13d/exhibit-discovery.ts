@@ -1,9 +1,9 @@
 /**
  * EX-99 exhibit discovery for one Schedule 13D accession, and HTML exhibit block extraction.
  *
- * Exhibits are discovered ONLY from the filing-detail `<accession>-index.htm` table or from the
- * full submission `.txt` SGML `<DOCUMENT>` headers, never from `index.json` `type` (which is not
- * the exhibit document type). Filenames are arbitrary, so classification is by document type.
+ * Exhibits are discovered ONLY from the filing-detail `<accession>-index.htm` table, never from
+ * `index.json` `type` (which is not the exhibit document type). Filenames are arbitrary, so
+ * classification is by document type.
  */
 import type { ExhibitBlock, ExhibitParseQuality, ExhibitParseState } from '../../shared/contracts.ts';
 import { sha256Buffer } from '../../shared/hash.ts';
@@ -180,25 +180,6 @@ export function discoverExhibitsFromIndexHtml(indexHtml: string, context: Discov
         description: description === '' ? null : description,
       });
     }
-  }
-  return finalizeExhibits(raw.filter((exhibit) => exhibit.sequence !== ''), context);
-}
-
-/** EX-99 exhibits from the full submission `.txt` SGML `<DOCUMENT>` headers. */
-export function discoverExhibitsFromSubmissionTxt(submissionTxt: string, context: DiscoveryContext): DiscoveredExhibit[] {
-  const raw: RawExhibit[] = [];
-  for (const doc of submissionTxt.matchAll(/<DOCUMENT>([\s\S]*?)(?:<\/DOCUMENT>|$)/gi)) {
-    const body = doc[1] ?? '';
-    const textStart = body.search(/<TEXT>/i);
-    const header = textStart === -1 ? body : body.slice(0, textStart);
-    const field = (tag: string) => new RegExp(`^\\s*<${tag}>([^\\r\\n<]*)`, 'im').exec(header)?.[1]?.trim() ?? '';
-    const description = field('DESCRIPTION');
-    raw.push({
-      sequence: field('SEQUENCE'),
-      docType: field('TYPE'),
-      filename: field('FILENAME'),
-      description: description === '' ? null : description,
-    });
   }
   return finalizeExhibits(raw.filter((exhibit) => exhibit.sequence !== ''), context);
 }

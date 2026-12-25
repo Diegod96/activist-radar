@@ -6,7 +6,7 @@ import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { buildRelease, CURRENT_POINTER_FILE, DatabaseCapacityError, isCampaign13dInput, isForm13fInput, isForm4Input, isValidReleaseId, readCurrentPointer, readReleaseManifest, releasesDirFor, type BuildReleaseOptions } from '../db/builder.ts';
-import { acquireBuildLock, BuildLockHeldError } from '../db/lock.ts';
+import { acquireBuildLock, BuildLockHeldError, BuildLockLostError, type BuildLockHandle } from '../db/lock.ts';
 import { openDatabase, RefreshDatabaseConfigError, resolveRefreshDatabaseUrl, type SqlExecutor } from '../db/pg-client.ts';
 import { buildSeedActivistMap, FORM4_FORMS, FORM13F_FORMS, FORM13F_POST_2023_CUTOFF, form13fArchiveWindow, parseMasterIdx, SCHEDULE_13D_FORMS, type MasterIdxEntry } from '../sec/edgar-index.ts';
 import { SecHttpError, type SecFetcherOptions } from '../sec/fetcher.ts';
@@ -317,7 +317,7 @@ export async function runRefresh(args: string[], runtime: RefreshRuntime = {}): 
     ...(warnings.length > 0 ? { warnings: [...warnings] } : {}),
   });
 
-  let lock;
+  let lock: BuildLockHandle;
   try {
     // An ephemeral runner starts with an empty disk, and the remote advisory lock needs no directory.
     await mkdir(refreshDir, { recursive: true });
@@ -551,6 +551,7 @@ export async function runRefresh(args: string[], runtime: RefreshRuntime = {}): 
           }
         },
         onBeforeCommit: async (conn) => {
+          await lock.fence(conn);
           await writeCheckpointToDb(conn, nextId, checkpoint);
           // The committed row is authoritative. This copy only helps local inspection.
           try {
@@ -573,7 +574,8 @@ export async function runRefresh(args: string[], runtime: RefreshRuntime = {}): 
       releaseId = current?.releaseId ?? null;
     }).catch(() => undefined);
     let summary = STAGE_ERRORS[stage];
-    if (error instanceof RefreshFailure || error instanceof IncompleteSecResponseError || error instanceof DatabaseCapacityError) summary = error.message;
+    if (error instanceof RefreshFailure || error instanceof IncompleteSecResponseError || error instanceof DatabaseCapacityError
+      || error instanceof BuildLockLostError) summary = error.message;
     if (error instanceof SecHttpError) summary = `SEC returned HTTP ${error.status}.`;
     outcome = result('failed', summary);
   }

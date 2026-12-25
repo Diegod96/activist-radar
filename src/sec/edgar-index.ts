@@ -1,6 +1,6 @@
 /**
  * Phase 1 Schedule 13D discovery: seed-scoped `master.idx` / `daily-index` parsing, exact
- * outbound EDGAR URL builders, deterministic campaign identity and filing order, and an
+ * outbound EDGAR URL builders, deterministic campaign identity, and an
  * EFTS helper for ad-hoc search only (EFTS is never the primary discovery path).
  */
 import { z } from 'zod';
@@ -81,7 +81,7 @@ export function buildFilingDocumentUrl(cik: string, accession: string, filename:
 }
 
 // ---------------------------------------------------------------------------
-// Campaign identity and ordering
+// Campaign identity
 // ---------------------------------------------------------------------------
 
 export function computeCampaignKey(issuerCik: string, leadReportingGroupKey: string): string {
@@ -147,28 +147,6 @@ export function resolveLeadReportingGroupKey(
     }
   }
   throw new Error('Cannot resolve a lead reporting group: no reporting person has a CIK or a name');
-}
-
-interface FilingOrderKey {
-  edgarAcceptanceTime: string;
-  amendmentNo: number;
-  accession?: string;
-}
-
-function cmp<T extends string | number>(a: T, b: T): number {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
-
-/** Strict `(edgarAcceptanceTime ASC, amendmentNo ASC, accession ASC)`; instants compared across offsets. */
-export function compareFilingOrder(a: FilingOrderKey, b: FilingOrderKey): number {
-  const ta = Date.parse(a.edgarAcceptanceTime);
-  const tb = Date.parse(b.edgarAcceptanceTime);
-  const byTime =
-    Number.isFinite(ta) && Number.isFinite(tb) ? cmp(ta, tb) : cmp(a.edgarAcceptanceTime, b.edgarAcceptanceTime);
-  if (byTime !== 0) return byTime;
-  const byAmendment = cmp(a.amendmentNo, b.amendmentNo);
-  if (byAmendment !== 0) return byAmendment;
-  return cmp(a.accession ?? '', b.accession ?? '');
 }
 
 // ---------------------------------------------------------------------------
@@ -287,13 +265,6 @@ export async function discoverForm4FromMasterIdx(
     forms: FORM4_FORMS,
     minDateFiled: options?.minDateFiled ?? AFF10B5ONE_MANDATE_DATE,
   });
-}
-
-/** SEC's quarterly Insider Transactions (Forms 3/4/5) bulk data set ZIP. */
-export function buildForm345BulkZipUrl(year: number, quarter: 1 | 2 | 3 | 4): string {
-  if (!Number.isInteger(year) || year < 2003) throw new Error(`Invalid Form 3/4/5 data set year: ${year}`);
-  if (![1, 2, 3, 4].includes(quarter)) throw new Error(`Invalid quarter: ${quarter}`);
-  return `https://www.sec.gov/files/structureddata/data/insider-transactions-data-sets/${year}q${quarter}_form345.zip`;
 }
 
 // ---------------------------------------------------------------------------
@@ -445,11 +416,6 @@ export function form13fArchiveWindow(year: number, quarter: 1 | 2 | 3 | 4): Form
       { year, quarter: 4 },
     ],
   };
-}
-
-/** SEC's Form 13F bulk data set ZIP URL (2023 calendar quarters; 2024+ rolling filing windows). */
-export function buildForm13fBulkZipUrl(year: number, quarter: 1 | 2 | 3 | 4): string {
-  return form13fArchiveWindow(year, quarter).url;
 }
 
 /** Resolves the SEC Form 13F archive window containing an ISO filing date (`YYYY-MM-DD`, >= `2023-01-01`). */

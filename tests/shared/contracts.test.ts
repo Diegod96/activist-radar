@@ -34,7 +34,6 @@ import {
   Form13fPortfolioStatusSchema,
   Form13fPositionSchema,
   Form13fQuarterLabelSchema,
-  Form13fSecurityMapRawInputSchema,
   Form13fSecurityMappingInputSchema,
   Form13fSharedHoldingSchema,
   Form13fUnitStatusSchema,
@@ -622,7 +621,6 @@ describe('Phase 4 13F contracts', () => {
     });
     expect(bundle.filings[0]?.isSeedCohort).toBe(true);
     expect(bundle.filings[0]?.holdings[0]?.cusip).toBe('037833100');
-    expect(Form13fSecurityMapRawInputSchema).toBe(Form13fSecurityMappingInputSchema);
     expect(Form13fFilingRawInputSchema.safeParse({ ...RAW_FILING, isSeedCohort: false }).data?.isSeedCohort).toBe(false);
     expect(Form13fFilingRawInputSchema.safeParse({ ...RAW_FILING, periodOfReport: '09/30/2026' }).success).toBe(false);
     expect(Form13fFilingRawInputSchema.safeParse({ ...RAW_FILING, formType: '13F' }).success).toBe(false);

@@ -6,7 +6,7 @@ import { selectRefreshInputs } from '../../src/cli/refresh-inputs.ts';
 import { archiveWindow, contiguousThroughQuarter } from '../../src/cli/refresh-state.ts';
 import { isForm13fInput, MANIFEST_FILE, mergeForm13fBundles } from '../../src/db/builder.ts';
 import { ReleaseManifestSchema } from '../../src/shared/contracts.ts';
-import { buildForm13fBulkZipUrl, buildQuarterlyMasterIdxUrl } from '../../src/sec/edgar-index.ts';
+import { buildQuarterlyMasterIdxUrl, form13fArchiveWindow } from '../../src/sec/edgar-index.ts';
 import { buildZip } from '../ingest/form4/helpers.ts';
 import {
   INDEX_Q2, INDEX_Q3, ARCHIVE, SEED, ACCESSION_13F, ACCESSION_13F_Q2, index, initial13fRow, archive, fixture,
@@ -139,7 +139,7 @@ describe('incremental refresh', () => {
   it('keeps throughQuarter contiguous on mixed-success multi-quarter ingestion and reuses later archives on recovery', async () => {
     const f = await fixture({ keepDatabaseOpen: true });
     const INDEX_Q1 = buildQuarterlyMasterIdxUrl(2026, 1);
-    const ARCHIVE_Q2 = buildForm13fBulkZipUrl(2026, 2);
+    const ARCHIVE_Q2 = form13fArchiveWindow(2026, 2).url;
     f.routes.set(INDEX_Q1, index('1517137|Seed|10-K|2026-03-10|edgar/data/1517137/0001517137-26-000098.txt'));
     // First serve a wrong-window ZIP (August filing) for Q2 (Mar-May) and verify refresh rejects it cleanly.
     f.routes.set(ARCHIVE_Q2, archive('Wrong Window Seed Capital', '14-AUG-2026', '30-JUN-2026'));

@@ -10,15 +10,15 @@ import { readReleaseManifest, releasesDirFor } from '../../../src/db/builder.ts'
 import { acquireBuildLock } from '../../../src/db/lock.ts';
 import { openDatabase } from '../../../src/db/pg-client.ts';
 import {
-  buildCompanyTickersUrl, buildFilingDocumentUrl, buildFilingIndexUrl, buildForm13fBulkZipUrl,
-  buildQuarterlyMasterIdxUrl, buildSubmissionsUrl,
+  buildCompanyTickersUrl, buildFilingDocumentUrl, buildFilingIndexUrl,
+  buildQuarterlyMasterIdxUrl, buildSubmissionsUrl, form13fArchiveWindow,
 } from '../../../src/sec/edgar-index.ts';
 import { buildZip } from '../../ingest/form4/helpers.ts';
 
 export const INDEX_Q2 = buildQuarterlyMasterIdxUrl(2026, 2);
 export const INDEX_Q3 = buildQuarterlyMasterIdxUrl(2026, 3);
 export const INDEX_Q4 = buildQuarterlyMasterIdxUrl(2026, 4);
-export const ARCHIVE = buildForm13fBulkZipUrl(2026, 3);
+export const ARCHIVE = form13fArchiveWindow(2026, 3).url;
 export const INTERRUPTED_ID = 'refresh-00000000-0000-0000-0000-000000000000';
 export const SEED = '0001517137';
 export const ACCESSION_13D = '0001517137-26-000001';

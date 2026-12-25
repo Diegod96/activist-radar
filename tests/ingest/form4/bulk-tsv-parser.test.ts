@@ -1,12 +1,8 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { Form4FilingInputSchema } from '../../../src/shared/contracts.ts';
 import {
   extractForm345Zip,
   extractZipEntries,
-  loadForm345SubmissionsWithUnionByName,
   parseForm345TsvTables,
   parseForm345Zip,
   parseRelationshipTokens,
@@ -147,6 +143,23 @@ describe('parseForm345TsvTables', () => {
   });
 });
 
+describe('parseForm345TsvTables before 2023-04-01', () => {
+  it('reads tables without an AFF10B5ONE column as null and keeps quotes in cells verbatim', () => {
+    const [filing] = parseForm345TsvTables({
+      ...TABLES,
+      submissionTsv: tsv([
+        ['ACCESSION_NUMBER', 'FILING_DATE', 'DOCUMENT_TYPE', 'ISSUERCIK', 'REMARKS'],
+        ['0000000001-22-000001', '15-NOV-2022', '4', '0000320193', 'He said "hi" (1)'],
+      ]),
+      reportingOwnerTsv: tsv([
+        ['ACCESSION_NUMBER', 'RPTOWNERCIK', 'RPTOWNERNAME', 'RPTOWNER_RELATIONSHIP'],
+        ['0000000001-22-000001', '0001940001', 'DOE JANE', 'Officer'],
+      ]),
+    });
+    expect(filing).toMatchObject({ filingDate: '2022-11-15', aff10b5One: null, remarks: 'He said "hi" (1)' });
+  });
+});
+
 describe('form345.zip extraction', () => {
   const files = [
     { name: '2026q4_form345/SUBMISSION.tsv', data: Buffer.from(TABLES.submissionTsv), method: 8 as const },
@@ -191,61 +204,5 @@ describe('form345.zip extraction', () => {
     const expected = method === 0 ? /size\/CRC/ : /larger than 10 bytes/;
     expect(() => extractZipEntries(zip)).toThrow(expected);
     expect(() => extractZipEntries(zip, 1_000_000)).toThrow(expected);
-  });
-});
-
-describe('loadForm345SubmissionsWithUnionByName', () => {
-  let dir: string | null = null;
-  afterAll(async () => {
-    if (dir) await rm(dir, { recursive: true, force: true });
-  });
-
-  it('unions pre- and post-2023-04-01 SUBMISSION.tsv schemas by column name', async () => {
-    dir = await mkdtemp(join(tmpdir(), 'form345-'));
-    const pre = join(dir, '2022q4_SUBMISSION.tsv');
-    const post = join(dir, '2026q4_SUBMISSION.tsv');
-    await writeFile(
-      pre,
-      tsv([
-        ['ACCESSION_NUMBER', 'FILING_DATE', 'DOCUMENT_TYPE', 'ISSUERCIK', 'REMARKS'],
-        ['0000000001-22-000001', '15-NOV-2022', '4', '0000320193', 'He said "hi" (1)'],
-      ]),
-    );
-    await writeFile(
-      post,
-      tsv([
-        ['ACCESSION_NUMBER', 'FILING_DATE', 'DOCUMENT_TYPE', 'AFF10B5ONE', 'ISSUERCIK', 'REMARKS'],
-        ['0000000002-26-000001', '15-NOV-2026', '4', '1', '0001900001', ''],
-        ['0000000003-26-000001', '16-NOV-2026', '4/A', '0', '0001900001', ''],
-      ]),
-    );
-    const rows = await loadForm345SubmissionsWithUnionByName([post, pre]);
-    expect(rows).toEqual([
-      {
-        ACCESSION_NUMBER: '0000000001-22-000001',
-        FILING_DATE: '15-NOV-2022',
-        DOCUMENT_TYPE: '4',
-        AFF10B5ONE: null,
-        ISSUERCIK: '0000320193',
-        REMARKS: 'He said "hi" (1)',
-      },
-      {
-        ACCESSION_NUMBER: '0000000002-26-000001',
-        FILING_DATE: '15-NOV-2026',
-        DOCUMENT_TYPE: '4',
-        AFF10B5ONE: '1',
-        ISSUERCIK: '0001900001',
-        REMARKS: null,
-      },
-      {
-        ACCESSION_NUMBER: '0000000003-26-000001',
-        FILING_DATE: '16-NOV-2026',
-        DOCUMENT_TYPE: '4/A',
-        AFF10B5ONE: '0',
-        ISSUERCIK: '0001900001',
-        REMARKS: null,
-      },
-    ]);
-    expect(await loadForm345SubmissionsWithUnionByName([])).toEqual([]);
   });
 });

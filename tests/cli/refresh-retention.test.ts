@@ -7,7 +7,7 @@ import { archiveCutoff, selectRefreshInputs } from '../../src/cli/refresh-inputs
 import { archiveWindow, pruneCheckpointArchives } from '../../src/cli/refresh-state.ts';
 import { isForm13fInput } from '../../src/db/builder.ts';
 import { ReleaseManifestSchema, type Form4FilingInput } from '../../src/shared/contracts.ts';
-import { buildForm13fBulkZipUrl, buildQuarterlyMasterIdxUrl } from '../../src/sec/edgar-index.ts';
+import { buildQuarterlyMasterIdxUrl, form13fArchiveWindow } from '../../src/sec/edgar-index.ts';
 import { CEO, CFO, makeFiling } from '../ingest/form4/helpers.ts';
 import { INDEX_Q4, index, archive, fixture, manifestOf } from './helpers/refresh.ts';
 
@@ -140,7 +140,7 @@ describe('bounded history retention', () => {
 
   it('applies the retention flags to a published release and accepts the original --from-quarter afterwards', async () => {
     const f = await fixture({ keepDatabaseOpen: true });
-    const ARCHIVE_Q2 = buildForm13fBulkZipUrl(2026, 2);
+    const ARCHIVE_Q2 = form13fArchiveWindow(2026, 2).url;
     f.routes.set(buildQuarterlyMasterIdxUrl(2026, 1), index('1517137|Seed|10-K|2026-03-10|edgar/data/1517137/0001517137-26-000098.txt'));
     f.routes.set(ARCHIVE_Q2, archive('Q2 Seed Capital', '15-MAY-2026', '31-MAR-2026'));
     const run = (...flags: string[]) => runRefresh(
