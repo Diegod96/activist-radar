@@ -475,3 +475,67 @@ describe('analyst workspace edge states', () => {
     expect(aborted).toBe(false);
   });
 });
+
+describe('long overview lists', () => {
+  const FILINGS: OverviewItem[] = Array.from({ length: 250 }, (_, i) => ({
+    ...ACME,
+    id: `filing-${i}`,
+    issuerName: `Issuer ${i}`,
+    pillar: i % 2 ? 'form4' : '13d',
+    status: i % 5 ? 'verified' : 'withheld',
+  }));
+
+  /** Filters and limits like the API: the summary always covers the whole release. */
+  function stubLongList() {
+    return stubApi({
+      overview: (url) => {
+        const param = (name: string) => url.searchParams.get(name);
+        const matches = FILINGS.filter((item) =>
+          item.issuerName.toLowerCase().includes(param('q')?.toLowerCase() ?? '')
+          && (!param('pillar') || item.pillar === param('pillar'))
+          && (!param('status') || item.status === param('status')));
+        const envelope = overview('rel-a', FILINGS);
+        const limit = param('limit');
+        return json({ ...envelope, data: { ...envelope.data, items: matches.slice(0, limit ? Number(limit) : undefined) } });
+      },
+      current: () => json(health('rel-a')),
+    });
+  }
+  const rows = () => screen.queryAllByTestId('evidence-row');
+
+  it('shows the first 100 filings with full totals, then all of them on request', async () => {
+    const api = stubLongList();
+    renderWorkspace('/');
+    await screen.findByText('First 100 of 250 filings shown');
+    expect(rows()).toHaveLength(100);
+    expect(screen.getByRole('region', { name: 'Snapshot summary' }).textContent).toContain('250');
+    expect(api.overviewCalls().every((url) => url.searchParams.get('limit') === '101')).toBe(true);
+
+    const button = screen.getByRole('button', { name: 'Show all filings' });
+    button.focus();
+    fireEvent.click(button);
+    await screen.findByText('250 filings shown');
+    expect(rows()).toHaveLength(250);
+    expect(document.activeElement).toBe(rows()[100]);
+    expect(screen.queryByRole('button', { name: 'Show all filings' })).toBeNull();
+    expect(api.overviewCalls().at(-1)!.searchParams.get('limit')).toBeNull();
+  });
+
+  it.each([
+    ['/?pillar=form4', 'First 100 of 125 filings shown'],
+    ['/?status=verified', 'First 100 of 200 filings shown'],
+    ['/?q=issuer', 'First 100 matching filings shown'],
+    ['/?q=Issuer%20249', '1 filing shown'],
+  ])('covers every filing when filtering %s', async (path, text) => {
+    stubLongList();
+    renderWorkspace(path);
+    await screen.findByText(text);
+  });
+
+  it('opens a linked filing that sits past the first 100', async () => {
+    stubLongList();
+    renderWorkspace('/?selected=filing-240');
+    expect((await screen.findByTestId('evidence-drawer')).textContent).toContain('Issuer 240');
+    expect(rows()).toHaveLength(250);
+  });
+});

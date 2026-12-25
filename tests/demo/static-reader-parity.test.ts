@@ -70,7 +70,7 @@ describe('StaticSnapshotReader parity with SnapshotManager', () => {
 
   it('filters the overview identically', async () => {
     await expectAllParity(
-      ['/api/overview', '/api/overview?pillar=13d', '/api/overview?status=verified', '/api/overview?q=KVUE', '/api/overview?q=%20kenvue%20'],
+      ['/api/overview', '/api/overview?limit=2', '/api/overview?limit=1&pillar=form4', '/api/overview?limit=500', '/api/overview?pillar=13d', '/api/overview?status=verified', '/api/overview?q=KVUE', '/api/overview?q=%20kenvue%20'],
       200,
     );
   });

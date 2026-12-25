@@ -408,7 +408,7 @@ function overviewPlan(param: AddParam, options: OverviewQueryOptions | undefined
     streamed: 'items',
     sets: {
       summary: SUMMARY_SQL,
-      items: `SELECT ${ITEM_COLUMNS} FROM activist_radar.overview_items WHERE ${where.join(' AND ')} ORDER BY filed_at DESC, id ASC`,
+      items: `SELECT ${ITEM_COLUMNS} FROM activist_radar.overview_items WHERE ${where.join(' AND ')} ORDER BY filed_at DESC, id ASC${options?.limit ? ` LIMIT ${param(options.limit)}` : ''}`,
     },
   };
 }
