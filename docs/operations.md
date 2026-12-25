@@ -8,7 +8,7 @@ Run the operations CLI from the application checkout against the database that t
 pnpm exec tsx src/cli/refresh-operations.ts check --max-age-hours 26
 ```
 
-Run `check` independently of the refresh job so it can detect a job that never started or stopped reporting. Schedule it after the expected refresh window and allow time for the job to finish. The default threshold is 26 hours. Adjust it to the refresh interval plus the normal execution window. On Postgres, a read-only role is enough if it has the grants and policies listed in [refresh.md](refresh.md#schedule-on-circleci).
+Run `check` independently of the refresh job so it can detect a job that never started or stopped reporting. Schedule it after the expected refresh window and allow time for the job to finish. The default threshold is 26 hours. Adjust it to the refresh interval plus the normal execution window. On Postgres, a read-only role is enough if it has the grants and policies listed in [refresh.md](refresh.md#schedule-on-github-actions).
 
 The refresh command stores its latest completed attempt in `activist_radar.refresh_status` and also writes `<data-dir>/releases/refresh-status.json` atomically. The record contains `status`, `stage`, `completedAt`, `releaseId`, and `error`. A successful no-change refresh advances `completedAt` while retaining the existing release ID and build time. A refresh skipped because another process holds the lock reports a nonzero exit to the job runner and leaves the record with the lock owner.
 
