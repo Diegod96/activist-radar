@@ -8,7 +8,7 @@ Run the operations CLI from the application checkout against the database that t
 pnpm exec tsx src/cli/refresh-operations.ts check --max-age-hours 26
 ```
 
-Run `check` independently of the refresh job so it can detect a job that never started or stopped reporting. Schedule it after the expected refresh window and allow time for the job to finish. The default threshold is 26 hours. Adjust it to the refresh interval plus the normal execution window. On Postgres, the command works with a read-only role.
+Run `check` independently of the refresh job so it can detect a job that never started or stopped reporting. Schedule it after the expected refresh window and allow time for the job to finish. The default threshold is 26 hours. Adjust it to the refresh interval plus the normal execution window. On Postgres, a read-only role is enough if it has the grants and policies listed in [refresh.md](refresh.md#schedule-on-circleci).
 
 The refresh command stores its latest completed attempt in `activist_radar.refresh_status` and also writes `<data-dir>/releases/refresh-status.json` atomically. The record contains `status`, `stage`, `completedAt`, `releaseId`, and `error`. A successful no-change refresh advances `completedAt` while retaining the existing release ID and build time. A refresh skipped because another process holds the lock reports a nonzero exit to the job runner and leaves the record with the lock owner.
 
@@ -33,14 +33,14 @@ Configure the job runner to alert on nonzero exits from both the refresh command
    SELECT current_release_id, previous_release_id FROM activist_radar.release_pointer;
    ```
 
-2. Use `current_release_id` for `--expected-current` and `previous_release_id` for `--to`. For example, if `release-b` is active and `release-a` is the retained prior snapshot, run the following command. Set `DIRECT_URL` to a role with write access on session port `5432`, because rollback holds session advisory locks.
+2. Use `current_release_id` for `--expected-current` and `previous_release_id` for `--to`. For example, if `release-b` is active and `release-a` is the retained prior snapshot, run the following command. Set `DIRECT_URL` to the publisher role that refresh uses, on session port `5432`, because rollback holds session advisory locks.
 
    ```sh
    pnpm exec tsx src/cli/refresh-operations.ts rollback \
      --expected-current release-b --to release-a
    ```
 
-   Rollback takes the refresh lock first (`activist_radar:refresh` advisory lock or `.refresh/.build.lock`) and then the publication lock (`activist_radar:build` advisory lock or `.build.lock`). It rereads `activist_radar.release_pointer` under both locks and checks that the two IDs still match. It validates the prior release inside Postgres/PGlite (`activist_radar.releases`, overview counts, and required `activist_radar.*` tables and columns for the overview, lists, and detail pages). It then atomically updates `activist_radar.release_pointer` inside a write transaction and returns `rolled_back` with exit `0`. Failure returns a structured diagnostic with exit `1` or exit `2` for invalid arguments. If a lock is held, wait for its process to finish and recheck the IDs before retrying. Local lock files are removed on release, and one left by a crashed process is reclaimed on the next attempt.
+   Rollback takes the refresh lock first (`activist_radar:refresh` advisory lock or `.refresh/.build.lock`) and then the publication lock (`activist_radar:build` advisory lock or `.build.lock`). It rereads `activist_radar.release_pointer` under both locks and checks that the two IDs still match. It validates the prior release inside Postgres/PGlite (`activist_radar.releases`, overview counts, and required `activist_radar.*` tables and columns for the overview, lists, and detail pages). It then atomically updates `activist_radar.release_pointer` inside a write transaction and returns `rolled_back` with exit `0`. Failure returns a structured diagnostic with exit `1` or exit `2` for invalid arguments. If a lock is held, wait for its process to finish and recheck the IDs before retrying. Local lock files are removed on release. The next attempt can reclaim one left by a crash if it names a process that is no longer running.
 
 3. Check `/api/releases/current` on the service and confirm it reports the restored ID. The running reader reads `activist_radar.release_pointer` directly and picks up the change immediately. Confirm that `/api/overview` returns the same ID. Rollback clears `previous_release_id` on `activist_radar.release_pointer` and leaves both releases in `activist_radar.releases`. A subsequent normal publish can prune old unreferenced releases.
 
