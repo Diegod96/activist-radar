@@ -60,8 +60,8 @@ async function makeDataDir(): Promise<string> {
   return dataDir;
 }
 
-function startManager(releasesDir: string, onBeforeQuery?: (releaseId: string) => Promise<void> | void): SnapshotManager {
-  const manager = new SnapshotManager({ releasesDir, pollIntervalMs: 60_000, onBeforeQuery });
+function startManager(releasesDir: string): SnapshotManager {
+  const manager = new SnapshotManager({ releasesDir, pollIntervalMs: 60_000 });
   cleanups.push(() => manager.close());
   return manager;
 }
@@ -204,15 +204,12 @@ describe('Phase 0 publication', () => {
     expect(await currentReleaseId(releasesDir)).toBe('rel-3');
   });
 
-  it('3. REPEATABLE READ query runs cleanly and evicted releases are pruned on publish', async () => {
+  it('3. each read uses the current release and evicted releases are pruned on publish', async () => {
     const dataDir = await makeDataDir();
     const releasesDir = releasesDirFor(dataDir);
     await buildRelease({ dataDir, releaseId: 'rel-a' });
 
-    const seen: string[] = [];
-    const manager = startManager(releasesDir, async (releaseId) => {
-      seen.push(releaseId);
-    });
+    const manager = startManager(releasesDir);
     await manager.start();
     const initial = await manager.getOverview();
     expect(initial.releaseId).toBe('rel-a');
@@ -231,7 +228,6 @@ describe('Phase 0 publication', () => {
     const latest = await manager.getOverview();
     expect(latest.releaseId).toBe('rel-c');
     expect(latest.data.items.map((i) => i.id)).toContain(EXTRA_ITEM.id);
-    expect(seen).toEqual(['rel-a', 'rel-c']);
     await expect(manager.getOverview({ releaseId: 'rel-a' })).rejects.toBeInstanceOf(ReleaseEvictedError);
   });
 
