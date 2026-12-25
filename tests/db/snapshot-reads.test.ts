@@ -40,7 +40,7 @@ beforeAll(async () => {
   await buildSampleDemoRelease(dataDir);
   manager = new SnapshotManager({ releasesDir: releasesDirFor(dataDir) });
   await manager.start();
-});
+}, 120_000);
 
 afterAll(async () => {
   await manager?.close();

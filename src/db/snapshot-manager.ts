@@ -131,7 +131,8 @@ type ResultSets<K extends string> = Record<K, Row[]>;
 
 /**
  * Combines a plan into one statement. The first row carries the release and every other set as a JSON
- * array; the streamed set's rows follow. Each set keeps the order of its own query.
+ * array; the streamed set's rows follow. Each set keeps the order of its own query: the streamed set is
+ * numbered straight over its ordered subquery, so don't join anything at that level.
  */
 function buildReadSql<K extends string>({ ctes, sets, streamed }: ReadPlan<K>): string {
   const columns = Object.entries<string>(sets)
