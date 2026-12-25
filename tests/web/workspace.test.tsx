@@ -475,3 +475,149 @@ describe('analyst workspace edge states', () => {
     expect(aborted).toBe(false);
   });
 });
+
+describe('long overview lists', () => {
+  const FILINGS: OverviewItem[] = Array.from({ length: 250 }, (_, i) => ({
+    ...ACME,
+    id: `filing-${i}`,
+    issuerName: `Issuer ${i}`,
+    pillar: i % 2 ? 'form4' : '13d',
+    status: i % 5 ? 'verified' : 'withheld',
+  }));
+
+  /** Filters and limits like the API: the summary always covers the whole release. */
+  function stubLongList(intercept: (url: URL) => Response | Promise<unknown> | undefined = () => undefined) {
+    return stubApi({
+      overview: async (url) => {
+        const intercepted = await intercept(url);
+        if (intercepted instanceof Response) return intercepted;
+        const param = (name: string) => url.searchParams.get(name);
+        const matches = FILINGS.filter((item) =>
+          item.issuerName.toLowerCase().includes(param('q')?.toLowerCase() ?? '')
+          && (!param('pillar') || item.pillar === param('pillar'))
+          && (!param('status') || item.status === param('status')));
+        const envelope = overview('rel-a', FILINGS);
+        const limit = param('limit');
+        return json({ ...envelope, data: { ...envelope.data, items: matches.slice(0, limit ? Number(limit) : undefined) } });
+      },
+      current: () => json(health('rel-a')),
+    });
+  }
+  const rows = () => screen.queryAllByTestId('evidence-row');
+  /** Holds a response back until the test opens it. */
+  function gate() {
+    let open = () => {};
+    const opened = new Promise<void>((resolve) => { open = resolve; });
+    return { opened, open: () => open() };
+  }
+
+  it('shows the first 100 filings with full totals, then all of them on request', async () => {
+    const api = stubLongList();
+    renderWorkspace('/');
+    await screen.findByText('First 100 of 250 filings shown');
+    expect(rows()).toHaveLength(100);
+    expect(screen.getByRole('region', { name: 'Snapshot summary' }).textContent).toContain('250');
+    expect(api.overviewCalls().every((url) => url.searchParams.get('limit') === '101')).toBe(true);
+
+    const button = screen.getByRole('button', { name: 'Show all filings' });
+    button.focus();
+    fireEvent.click(button);
+    await screen.findByText('250 filings shown');
+    expect(rows()).toHaveLength(250);
+    expect(document.activeElement).toBe(rows()[100]);
+    expect(screen.queryByRole('button', { name: 'Show all filings' })).toBeNull();
+    expect(api.overviewCalls().at(-1)!.searchParams.get('limit')).toBeNull();
+  });
+
+  it.each([
+    ['/?pillar=form4', 'First 100 of 125 filings shown'],
+    ['/?status=verified', 'First 100 of 200 filings shown'],
+    ['/?q=issuer', 'First 100 matching filings shown'],
+    ['/?pillar=13d&status=verified', '100 filings shown'],
+    ['/?q=Issuer%20249', '1 filing shown'],
+  ])('says how many filings match %s', async (path, text) => {
+    stubLongList();
+    renderWorkspace(path);
+    await screen.findByText(text);
+    expect(Boolean(screen.queryByRole('button', { name: 'Show all filings' }))).toBe(text.startsWith('First'));
+  });
+
+  it('leaves focus alone when the user moves on before the full list lands', async () => {
+    const full = gate();
+    stubLongList((url) => (url.searchParams.has('limit') ? undefined : full.opened));
+    renderWorkspace('/');
+    fireEvent.click(await screen.findByRole('button', { name: 'Show all filings' }));
+    await screen.findByRole('button', { name: 'Loading all filings…' });
+    const box = screen.getByRole('searchbox', { name: 'Search filings' });
+    box.focus();
+    full.open();
+    await screen.findByText('250 filings shown');
+    expect(document.activeElement).toBe(box);
+  });
+
+  it('keeps the count of the rows on screen while a filter loads', async () => {
+    const filtered = gate();
+    stubLongList((url) => (url.searchParams.has('pillar') ? filtered.opened : undefined));
+    const { router } = renderWorkspace('/');
+    await screen.findByText('First 100 of 250 filings shown');
+    fireEvent.click(screen.getByRole('button', { name: 'Form 4' }));
+    await waitFor(() => expect(router.state.location.search).toMatchObject({ pillar: 'form4' }));
+    screen.getByText('First 100 of 250 filings shown');
+    filtered.open();
+    await screen.findByText('First 100 of 125 filings shown');
+  });
+
+  it('does not move focus after "Show all" when the user clicks elsewhere', async () => {
+    const full = gate();
+    stubLongList((url) => (url.searchParams.has('limit') ? undefined : full.opened));
+    renderWorkspace('/?pillar=form4');
+    const showAll = await screen.findByRole('button', { name: 'Show all filings' });
+    showAll.focus();
+    fireEvent.click(showAll);
+    await screen.findByRole('button', { name: 'Loading all filings…' });
+    showAll.blur();
+    full.open();
+    await screen.findByText('125 filings shown');
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it('goes back to the first 100 when the filters change after "Show all"', async () => {
+    const api = stubLongList();
+    renderWorkspace('/');
+    fireEvent.click(await screen.findByRole('button', { name: 'Show all filings' }));
+    await screen.findByText('250 filings shown');
+    fireEvent.click(screen.getByRole('button', { name: 'Form 4' }));
+    await screen.findByText('First 100 of 125 filings shown');
+    expect(rows()).toHaveLength(100);
+    expect(api.overviewCalls().at(-1)!.searchParams.get('limit')).toBe('101');
+  });
+
+  it('does not load every filing when the linked one is on the first page of a new filter', async () => {
+    const api = stubLongList();
+    const { router } = renderWorkspace('/');
+    await screen.findByText('First 100 of 250 filings shown');
+    // Past the first 100 overall, within the first 100 Form 4 filings.
+    await router.navigate({ to: '/', search: { pillar: 'form4', selected: 'filing-151' } });
+    expect((await screen.findByTestId('evidence-drawer')).textContent).toContain('Issuer 151');
+    expect(api.overviewCalls().every((url) => url.searchParams.get('limit') === '101')).toBe(true);
+  });
+
+  it('drops the button when the snapshot is replaced while all filings load', async () => {
+    stubLongList((url) => (url.searchParams.has('limit') ? undefined : json({
+      error: 'release_evicted', requestedReleaseId: 'rel-a', currentReleaseId: 'rel-b', message: 'Release rel-a is no longer available.',
+    }, 409)));
+    renderWorkspace('/');
+    fireEvent.click(await screen.findByRole('button', { name: 'Show all filings' }));
+    await screen.findByTestId('banner-release-expired');
+    screen.getByText('First 100 of 250 filings shown');
+    expect(rows()).toHaveLength(100);
+    expect(screen.queryByRole('button', { name: /all filings/ })).toBeNull();
+  });
+
+  it('opens a linked filing that sits past the first 100', async () => {
+    stubLongList();
+    renderWorkspace('/?selected=filing-240');
+    expect((await screen.findByTestId('evidence-drawer')).textContent).toContain('Issuer 240');
+    expect(rows()).toHaveLength(250);
+  });
+});

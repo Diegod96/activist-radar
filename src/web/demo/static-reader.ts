@@ -66,7 +66,7 @@ export class StaticSnapshotReader implements SnapshotReaderInterface {
           (!q || has(i.ticker, q) || has(i.issuerName, q) || has(i.issuerCik, q) || has(i.headline, q)) &&
           (!options?.pillar || i.pillar === options.pillar) &&
           (!options?.status || i.status === options.status),
-      ),
+      ).slice(0, options?.limit),
     });
   }
 

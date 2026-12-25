@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { getRouteApi, Link, useNavigate } from '@tanstack/react-router';
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactElement } from 'react';
-import type { ApiEnvelope, OverviewData, OverviewItem, OverviewQueryOptions, Pillar } from '../shared/contracts.ts';
+import type { OverviewData, OverviewItem, OverviewQueryOptions, Pillar } from '../shared/contracts.ts';
 import { fetchOverview, type OverviewResult } from './api/client.ts';
 import { DetailPanel } from './detail-panel.tsx';
 import { FilterGroup, PinnedSnapshot, ResultsMeta, SearchField } from './filters.tsx';
@@ -21,6 +21,8 @@ import { CompactBreakdown, StatCard } from './ui/metrics.tsx';
 
 const rootApi = getRouteApi('__root__');
 const SEARCH_DEBOUNCE_MS = 250;
+/** Rows loaded at first. Search, filters and the summary still cover every filing. */
+const FIRST_PAGE = 100;
 
 const PILLAR_OPTIONS: { value: Pillar | undefined; label: string }[] = [
   { value: undefined, label: 'All' },
@@ -67,11 +69,17 @@ export function Workspace(): ReactElement {
 
   // --- Overview query against the pinned snapshot -----------------------------
   const urlReleaseId = search.releaseId;
+  const releaseId = urlReleaseId ?? capturedReleaseId ?? undefined;
+  // "Show all" applies to one snapshot and set of filters; any change goes back to the first page.
+  const view = JSON.stringify([releaseId, search.q, search.pillar, search.status]);
+  const [expandedView, setExpandedView] = useState<string | null>(null);
+  const showAll = expandedView === view;
   const params: OverviewQueryOptions = {
-    releaseId: urlReleaseId ?? capturedReleaseId ?? undefined,
+    releaseId,
     q: search.q,
     pillar: search.pillar,
     status: search.status,
+    limit: showAll ? undefined : FIRST_PAGE,
   };
   const overview = useQuery<OverviewResult>({
     queryKey: ['overview', params],
@@ -82,10 +90,10 @@ export function Workspace(): ReactElement {
   });
   const result: OverviewResult | undefined = overview.data;
 
-  const [lastOk, setLastOk] = useState<ApiEnvelope<OverviewData> | null>(null);
+  const [lastOk, setLastOk] = useState<Extract<OverviewResult, { kind: 'ok' }> | null>(null);
   useEffect(() => {
     if (result?.kind !== 'ok' || overview.isPlaceholderData) return;
-    setLastOk(result.envelope);
+    setLastOk(result);
     if (!urlReleaseId && capturedReleaseId === null) {
       // Pin the first snapshot we read so later filters and drill-downs stay consistent.
       queryClient.setQueryData(['overview', { ...params, releaseId: result.envelope.releaseId }], result);
@@ -94,9 +102,11 @@ export function Workspace(): ReactElement {
   }, [result, overview.isPlaceholderData, urlReleaseId, capturedReleaseId]);
 
   const conflict = result?.kind === 'evicted' ? result.conflict : null;
-  const envelope = result?.kind === 'ok'
-    ? result.envelope
-    : conflict && lastOk?.releaseId === params.releaseId && params.releaseId === conflict.requestedReleaseId ? lastOk : null;
+  const shown = result?.kind === 'ok'
+    ? result
+    : conflict && lastOk?.envelope.releaseId === params.releaseId && params.releaseId === conflict.requestedReleaseId ? lastOk : null;
+  const envelope = shown?.envelope;
+  const hasMore = shown?.hasMore ?? false;
 
   const isRefreshingLatest = !urlReleaseId && capturedReleaseId === null && overview.isFetching;
 
@@ -118,6 +128,26 @@ export function Workspace(): ReactElement {
     setSearch({ q: undefined, status: undefined, pillar: undefined });
   };
 
+  // A linked filing can sit past the first page.
+  const selectionMissing = Boolean(
+    search.selected && hasMore && !conflict && !overview.isPlaceholderData && !envelope?.data.items.some((item) => item.id === search.selected),
+  );
+  useEffect(() => {
+    if (selectionMissing) setExpandedView(view);
+  }, [selectionMissing, view]);
+
+  // The button goes away once every row is in, so move focus to the first new row, unless the user has moved on.
+  const primaryRef = useRef<HTMLDivElement>(null);
+  /** The view whose new rows should take focus. */
+  const focusNewRows = useRef<string | null>(null);
+  useEffect(() => {
+    if (conflict || focusNewRows.current !== view) focusNewRows.current = null;
+    if (focusNewRows.current === null || hasMore || overview.isPlaceholderData) return;
+    focusNewRows.current = null;
+    if (document.activeElement && document.activeElement !== document.body) return;
+    primaryRef.current?.querySelectorAll<HTMLElement>('.evidence-table tbody tr')[FIRST_PAGE]?.focus({ preventScroll: true });
+  }, [view, conflict, hasMore, overview.isPlaceholderData]);
+
   // --- Render ------------------------------------------------------------------
   if (result?.kind === 'no_release') return <NoReleaseCard />;
 
@@ -126,7 +156,7 @@ export function Workspace(): ReactElement {
 
   return (
     <div className="workspace overview">
-      <div className="workspace__primary">
+      <div className="workspace__primary" ref={primaryRef}>
         <section className="page-heading">
           <h1>Filing overview</h1>
           <p>Track activist campaigns, officer purchases and shared holdings.</p>
@@ -175,17 +205,39 @@ export function Workspace(): ReactElement {
           <PinnedSnapshot onReturn={refreshToLatest} />
         </div>
 
-        {envelope ? (
+        {shown && envelope ? (
           <>
             <ResultsMeta
               builtAt={envelope.builtAt}
               updating={overview.isFetching}
               onReset={hasFilters && items.length > 0 ? resetFilters : undefined}
             >
-              {plural(items.length, 'filing', 'filings')} shown
+              {!hasMore
+                ? `${plural(items.length, 'filing', 'filings')} shown`
+                : shown.total === null
+                  ? `First ${formatCount(items.length)} matching filings shown`
+                  : `First ${formatCount(items.length)} of ${plural(shown.total, 'filing', 'filings')} shown`}
             </ResultsMeta>
             {items.length > 0 ? (
-              <EvidenceTable items={items} selectedId={search.selected} onSelect={(id) => setSearch({ selected: id })} />
+              <>
+                <EvidenceTable items={items} selectedId={search.selected} onSelect={(id) => setSearch({ selected: id })} />
+                {hasMore && !conflict && (
+                  <button
+                    type="button"
+                    className="button show-all"
+                    aria-disabled={showAll}
+                    onClick={() => {
+                      if (showAll) return;
+                      focusNewRows.current = view;
+                      setExpandedView(view);
+                    }}
+                    // React doesn't call this when the button itself goes away, only when the user leaves it.
+                    onBlur={() => { focusNewRows.current = null; }}
+                  >
+                    {showAll ? 'Loading all filings…' : 'Show all filings'}
+                  </button>
+                )}
+              </>
             ) : hasFilters ? (
               <NoMatches search={search} onReset={resetFilters} />
             ) : (

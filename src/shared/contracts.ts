@@ -148,6 +148,8 @@ export const OverviewQueryOptionsSchema = z.object({
   q: z.string().optional(),
   pillar: PillarSchema.optional(),
   status: EvidenceStatusSchema.optional(),
+  /** Returns only the newest N matches. The summary always covers the whole release. */
+  limit: z.string().regex(/^[1-9]\d{0,8}$/).transform(Number).optional(),
 });
 export type OverviewQueryOptions = z.infer<typeof OverviewQueryOptionsSchema>;
 
