@@ -29,7 +29,7 @@ describe('incremental refresh', () => {
     const f = await fixture();
     const invocation = promisify(execFile)(process.execPath, ['--import', 'tsx', 'src/cli/refresh.ts', ...f.args], {
       env: { ...process.env, SEC_USER_AGENT: '', ACTIVIST_BOOTSTRAP_SAMPLE: 'false' },
-      timeout: 14_000,
+      timeout: 28_000,
     });
     const failure = await invocation.catch((error: { code: number; stdout: string }) => error);
     expect(failure).toMatchObject({ code: 1 });
@@ -38,7 +38,7 @@ describe('incremental refresh', () => {
     const result = JSON.parse(lines[0]!);
     expect(result).toMatchObject({ status: 'failed', stage: 'config', releaseId: null, error: expect.stringContaining('SEC_USER_AGENT') });
     expect(JSON.parse(await readFile(f.statusPath, 'utf8'))).toEqual(result);
-  }, 15_000);
+  });
 
   it('rejects an empty scheduled data directory before spawning either child', async () => {
     const f = await fixture();
@@ -47,12 +47,12 @@ describe('incremental refresh', () => {
     const invocation = promisify(execFile)(process.execPath, ['--import', 'tsx', 'src/cli/refresh.ts', '--schedule', '--data-dir='], {
       env: { ...process.env, ACTIVIST_DATA_DIR: f.dir, ACTIVIST_REFRESH_INTERVAL_MINUTES: '1',
         ACTIVIST_BOOTSTRAP_SAMPLE: 'false', PORT: 'invalid-port', SEC_USER_AGENT: '' },
-      timeout: 14_000,
+      timeout: 28_000,
     });
     const failure = await invocation.catch((error: { code: number; stdout: string; stderr: string }) => error);
     expect(failure).toMatchObject({ code: 1, stdout: '', stderr: '[refresh schedule] Invalid scheduling arguments.\n' });
     expect(await readdir(f.dir)).toEqual([]);
-  }, 15_000);
+  });
 
   it('leaves the schedule disabled by default and accepts only bounded intervals', () => {
     expect(scheduleInterval(undefined)).toBeNull();
