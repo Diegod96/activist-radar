@@ -23,7 +23,7 @@ import {
 import { openDatabase } from '../../src/db/pg-client.ts';
 import { SAMPLE_INPUTS_DIR } from '../../src/db/snapshot-provenance.ts';
 import { SnapshotManager } from '../../src/db/snapshot-manager.ts';
-import { run13fPipeline } from '../../src/ingest/13f/index.ts';
+import { managerQuarterKey, run13fPipeline } from '../../src/ingest/13f/index.ts';
 import {
   ManagerHoldingsDetailSchema,
   OverlapEdgeDetailSchema,
@@ -92,6 +92,48 @@ describe('isForm13fInput', () => {
     expect(isForm13fInput({ path: 'raw/13f/notes.txt', kind: 'raw' })).toBe(false);
     expect(isForm13fInput({ path: 'raw/13f/x.json', kind: 'config' })).toBe(false);
     expect(isForm13fInput({ path: 'raw/form4/form4-daily.json', kind: 'raw' })).toBe(false);
+  });
+});
+
+describe('mergeForm13fBundles split evidence', () => {
+  const split = BUNDLE.splitEvents![0]!;
+  const differentFactor = { ...split, splitFactor: 4 };
+  const weak = { ...split, status: 'weak_consensus' as const };
+
+  function merge(...groups: (typeof split)[][]) {
+    const contents = new Map(groups.map((splitEvents, i) => [
+      `raw/13f/${i}.json`, Buffer.from(JSON.stringify({ ...BUNDLE, splitEvents })),
+    ]));
+    const inputs = [...contents].map(([path, data]) => ({
+      path, kind: 'raw' as const, sha256: 'a'.repeat(64), bytes: data.length,
+    }));
+    const merged = mergeForm13fBundles(inputs, contents);
+    const { cohort } = run13fPipeline(merged);
+    const positions = cohort.positionsByManagerQuarter.get(managerQuarterKey(ELLIOTT, '2026Q3'))!;
+    return { events: merged.splitEvents, position: byTicker(positions, 'VRTX') };
+  }
+
+  it.each([
+    ['factor', differentFactor],
+    ['status', weak],
+  ] as const)('withholds a conflicting %s in either order within and across bundles', (_, other) => {
+    for (const [first, second] of [[split, other], [other, split]] as const) {
+      for (const result of [merge([first, second]), merge([first], [second])]) {
+        expect(result.position).toMatchObject({
+          deltaStatus: 'withheld_weak_split_consensus', shareDeltaPct: null, splitFactorApplied: null, weightDeltaBps: 34.2,
+        });
+        expect(result.events).toHaveLength(2);
+        expect(result.events).toEqual(expect.arrayContaining([split, other]));
+      }
+    }
+  });
+
+  it('deduplicates exact repeats and retains agreeing declarations with different confirmation counts', () => {
+    const corroborated = { ...split, confirmedByManagers: 3 };
+    const { events, position } = merge([split, split], [split, corroborated]);
+    expect(events).toHaveLength(2);
+    expect(events).toEqual(expect.arrayContaining([split, corroborated]));
+    expect(position).toMatchObject({ deltaStatus: 'held', shareDeltaPct: 10, splitFactorApplied: 2, weightDeltaBps: 34.2 });
   });
 });
 
