@@ -25,6 +25,7 @@ import { SnapshotManager } from '../db/snapshot-manager.ts';
 import { SAMPLE_EXTRACTION_TIMESTAMP } from '../ai/sample-provenance.ts';
 import { deriveParserConfigDigest, reconstructCampaignAndCacheKey, type ReconstructCampaignInput } from '../ingest/13d/state-machine.ts';
 import {
+  overviewIssuerCik,
   snapshotMetadata,
   type CampaignExtractionSidecar,
   type ClusterWindow,
@@ -136,7 +137,7 @@ async function collectDemoPayload(manager: SnapshotManager): Promise<DemoSnapsho
   }
 
   const issuers = new Set<string>([
-    ...overview.items.map((i) => i.issuerCik),
+    ...overview.items.flatMap((i) => overviewIssuerCik(i) ?? []),
     ...campaigns.campaigns.map((c) => c.issuerCik),
     ...Object.values(clusterDetails).map((d) => d.cluster.issuerCik),
     ...Object.values(managerHoldings).flatMap((h) => h.positions.flatMap((p) => p.issuerCik ?? [])),
@@ -279,7 +280,8 @@ function kvuePurchase(
         footnoteIds: ['F1'],
       },
     ],
-    edgarUrl: `https://www.sec.gov/Archives/edgar/data/1944048/${accession.replace(/-/g, '')}/${accession}-index.htm`,
+    // Required URI field. Identify the sample locally without inventing an SEC destination.
+    edgarUrl: `urn:activist-radar:sample:${accession}`,
   };
 }
 

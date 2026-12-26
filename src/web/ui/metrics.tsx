@@ -24,11 +24,13 @@ export interface BreakdownRow {
   link?: (content: ReactNode) => ReactNode;
 }
 
-export function CompactBreakdown({ title, total, caption, rows, children }: {
+export function CompactBreakdown({ title, total, caption, rows, barValues = rows, action, children }: {
   title: string;
   total?: string;
   caption?: string;
   rows: BreakdownRow[];
+  barValues?: Pick<BreakdownRow, 'id' | 'value'>[];
+  action?: ReactNode;
   children?: ReactNode;
 }) {
   const [active, setActive] = useState<string>();
@@ -37,15 +39,16 @@ export function CompactBreakdown({ title, total, caption, rows, children }: {
       <h2>{title}</h2>
       {total && <strong className="breakdown__total">{total}</strong>}
       {caption && <span className="subtle">{caption}</span>}
-      {rows.some((row) => row.value > 0) && (
+      {action}
+      {barValues.some((row) => row.value > 0) && (
         <div className="breakdown__bar" aria-hidden="true" onPointerLeave={() => setActive(undefined)}>
-          {rows.map(({ id, value }, index) => value > 0 && (
+          {barValues.map(({ id, value }, index) => value > 0 && (
             <i key={id} data-tone={index % 5} onPointerEnter={() => setActive(id)}
               style={{ flex: value, opacity: active == null || active === id ? 1 : 0.35 }} />
           ))}
         </div>
       )}
-      <div className="breakdown__rows" onPointerLeave={() => setActive(undefined)} onBlur={() => setActive(undefined)}>
+      <div className="breakdown__rows" tabIndex={rows.length > 4 ? 0 : undefined} onPointerLeave={() => setActive(undefined)} onBlur={() => setActive(undefined)}>
         {rows.map(({ id, label, display, detail, link, onSelect }, index) => {
           const content = (
             <>

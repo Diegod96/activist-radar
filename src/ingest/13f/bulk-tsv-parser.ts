@@ -269,6 +269,8 @@ function parseSubmissionsAcceptanceTimes(json: unknown): Map<string, string> {
   accessions.forEach((accession, i) => {
     const time = times[i];
     if (typeof accession !== 'string' || typeof time !== 'string') return;
+    // Date.parse also accepts bare dates and assumes the host timezone for unzoned clocks.
+    if (!Form13fFilingRawInputSchema.shape.edgarAcceptanceTime.safeParse(time).success) return;
     const ms = Date.parse(time);
     if (Number.isNaN(ms)) return;
     try {

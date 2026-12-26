@@ -47,9 +47,12 @@ export const ReleaseManifestSchema = z.object({
   /** Pinned model profile used to select extraction sidecars, or null when none is active. */
   activeAiProfile: z.string().min(1).nullable(),
   inputs: z.array(ManifestInputSchema),
+  /** Older releases counted every distinct stored CIK, including 13F manager placeholders. */
+  watchlistCountMode: z.literal('issuers').optional(),
   stats: z.object({
     watchlistCount: z.number().int().nonnegative(),
     withheldCount: z.number().int().nonnegative(),
+    /** Legacy name for the number of overview results across all pillars. */
     filingCount: z.number().int().nonnegative(),
   }),
 });
@@ -98,6 +101,14 @@ export const OverviewItemSchema = z.object({
   edgarUrl: z.url().nullable(),
 });
 export type OverviewItem = z.infer<typeof OverviewItemSchema>;
+
+/** Legacy 13F rows store a manager CIK in the required identity field when there is no issuer. */
+export function overviewIssuerCik(item: OverviewItem): string | null {
+  if (item.pillar !== '13f') return item.issuerCik;
+  if (item.id.startsWith('13f:manager:')) return null;
+  if (item.id.startsWith('13f:edge:') && item.id.split(':').includes(item.issuerCik)) return null;
+  return item.issuerCik;
+}
 
 export const OverviewDataSchema = z.object({
   summary: z.object({

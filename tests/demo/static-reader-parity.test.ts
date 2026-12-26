@@ -68,6 +68,27 @@ describe('StaticSnapshotReader parity with SnapshotManager', () => {
     await expectAllParity(['/api/releases/by-id/evicted'], 404);
   });
 
+  it('keeps generated purchases as local sample evidence throughout the export', () => {
+    const cluster = payload.clusterDetails[payload.tour.cluster!.clusterId]!;
+    expect(cluster.trades).toHaveLength(2);
+    for (const trade of cluster.trades) {
+      expect(trade.edgarUrl).toBe(`urn:activist-radar:sample:${trade.accession}`);
+      expect(json).not.toContain(trade.accession.replaceAll('-', ''));
+    }
+    expect(cluster.cluster.latestEdgarUrl).toMatch(/^urn:activist-radar:sample:/);
+    expect(payload.overview.items.find((i) => i.pillar === 'form4' && i.issuerCik === KVUE)?.edgarUrl).toBeNull();
+  });
+
+  it('counts a multi-filing campaign once and keeps snapshot totals across filters', async () => {
+    const { data } = (await expectParity('/api/overview?pillar=13d&q=KVUE')).body as { data: DemoSnapshotPayload['overview'] };
+    expect(payload.campaignDetails[CAMPAIGNS[0]!]!.campaign.filingCount).toBe(3);
+    expect(data.items).toHaveLength(1);
+    expect(data.summary).toEqual(payload.overview.summary);
+    expect(data.summary.totalItems).toBe(payload.overview.items.length);
+    expect(data.summary.pillars.d13).toBe(3);
+    expect(payload.manifest.stats.filingCount).toBe(data.summary.totalItems);
+  });
+
   it('filters the overview identically', async () => {
     await expectAllParity(
       ['/api/overview', '/api/overview?limit=2', '/api/overview?limit=1&pillar=form4', '/api/overview?limit=500', '/api/overview?pillar=13d', '/api/overview?status=verified', '/api/overview?q=KVUE', '/api/overview?q=%20kenvue%20'],

@@ -14,7 +14,7 @@ import {
   plural,
 } from './format.ts';
 import { Icon } from './icons.tsx';
-import { pivotSearch } from './pivot-bar.tsx';
+import { buildReturnToPath, pivotSearch } from './pivot-bar.tsx';
 import { keepSnapshotData, usePinnedRelease, type StatusFilter, type WorkspaceSearch } from './state.ts';
 import { EdgarLink } from './ui/edgar-link.tsx';
 import { CompactBreakdown, StatCard } from './ui/metrics.tsx';
@@ -74,6 +74,9 @@ export function Workspace(): ReactElement {
   const view = JSON.stringify([releaseId, search.q, search.pillar, search.status]);
   const [expandedView, setExpandedView] = useState<string | null>(null);
   const showAll = expandedView === view;
+  useEffect(() => {
+    setExpandedView((expanded) => expanded === view ? expanded : null);
+  }, [view]);
   const params: OverviewQueryOptions = {
     releaseId,
     q: search.q,
@@ -185,7 +188,7 @@ export function Workspace(): ReactElement {
 
         <div className="toolbar" role="search">
           <SearchField
-            label="Search filings"
+            label="Search results"
             placeholder="Issuer, ticker, CIK or headline"
             value={draft}
             onChange={setDraft}
@@ -205,6 +208,20 @@ export function Workspace(): ReactElement {
           <PinnedSnapshot onReturn={refreshToLatest} />
         </div>
 
+        <p className="subtle overview-scope">
+          Status applies to each result. For 13D campaigns it covers Item 4 and exhibit readability, separate from thesis citations.
+          For 13F results, the evidence date is the acceptance date when known, otherwise the filing date.
+        </p>
+        {search.selected && result?.kind === 'ok' && !selectedItem && !hasMore &&
+          !overview.isPlaceholderData && !overview.isFetching && !overview.isError && (
+          <section className="banner banner--warning" role="status">
+            <strong>Result unavailable in this view</strong>
+            <button type="button" className="button" onClick={() => {
+              setSearch({ selected: undefined });
+              primaryRef.current?.querySelector<HTMLElement>('input[type="search"]')?.focus();
+            }}>Clear selection</button>
+          </section>
+        )}
         {shown && envelope ? (
           <>
             <ResultsMeta
@@ -213,10 +230,10 @@ export function Workspace(): ReactElement {
               onReset={hasFilters && items.length > 0 ? resetFilters : undefined}
             >
               {!hasMore
-                ? `${plural(items.length, 'filing', 'filings')} shown`
+                ? `${plural(items.length, 'result', 'results')} shown`
                 : shown.total === null
-                  ? `First ${formatCount(items.length)} matching filings shown`
-                  : `First ${formatCount(items.length)} of ${plural(shown.total, 'filing', 'filings')} shown`}
+                  ? `First ${formatCount(items.length)} matching results shown`
+                  : `First ${formatCount(items.length)} of ${plural(shown.total, 'result', 'results')} shown`}
             </ResultsMeta>
             {items.length > 0 ? (
               <>
@@ -234,7 +251,7 @@ export function Workspace(): ReactElement {
                     // React doesn't call this when the button itself goes away, only when the user leaves it.
                     onBlur={() => { focusNewRows.current = null; }}
                   >
-                    {showAll ? 'Loading all filings…' : 'Show all filings'}
+                    {showAll ? 'Loading all results…' : 'Show all results'}
                   </button>
                 )}
               </>
@@ -242,14 +259,14 @@ export function Workspace(): ReactElement {
               <NoMatches search={search} onReset={resetFilters} />
             ) : (
               <div className="empty-card" data-testid="empty-snapshot">
-                <h2>This snapshot has no filings yet</h2>
-                <p>The published snapshot is live but does not contain any filings. Run a new build after ingesting filings.</p>
+                <h2>This snapshot has no results yet</h2>
+                <p>There are no analytical results in this snapshot.</p>
               </div>
             )}
           </>
         ) : overview.isError ? (
           <div className="empty-card" role="alert">
-            <h2>Filings could not be loaded</h2>
+            <h2>Results could not be loaded</h2>
             <p>{overview.error.message}</p>
             <button type="button" className="button" onClick={() => void overview.refetch()}>
               Try again
@@ -260,7 +277,7 @@ export function Workspace(): ReactElement {
             <h2>Snapshot no longer available</h2>
             <p>
               Snapshot {shortReleaseId(conflict.requestedReleaseId)} is no longer retained.
-              Load the latest snapshot to view current filings with your filters kept.
+              Load the latest snapshot to view current results with your filters kept.
             </p>
             <button type="button" className="button button--primary" disabled={isRefreshingLatest} onClick={refreshToLatest}>
               {isRefreshingLatest ? 'Loading latest…' : 'Load latest snapshot'}
@@ -268,7 +285,7 @@ export function Workspace(): ReactElement {
           </div>
         ) : overview.isPending ? (
           <div className="empty-card empty-card--loading" role="status" aria-busy="true">
-            Loading filings…
+            Loading results…
           </div>
         ) : null}
       </div>
@@ -289,7 +306,7 @@ function KpiStrip({ summary }: { summary: OverviewData['summary'] }) {
   return (
     <section className="snapshot-summary tabular" aria-label="Snapshot summary">
       <dl className="summary-total">
-        <StatCard label="Total filings" value={formatCount(summary.totalItems)}>
+        <StatCard label="Snapshot results" value={formatCount(summary.totalItems)}>
           <div className="summary-status">
             <span className="verified">Verified <b>{formatCount(summary.verifiedCount)}</b></span>
             <span className="withheld">Withheld <b>{formatCount(summary.withheldCount)}</b></span>
@@ -297,7 +314,7 @@ function KpiStrip({ summary }: { summary: OverviewData['summary'] }) {
         </StatCard>
       </dl>
       <CompactBreakdown
-        title="Filings by type"
+        title="Results by type"
         rows={[...pillars].sort((a, b) => b.value - a.value).map(({ label, value, to, latest }) => ({
           id: to, value, label, display: formatCount(value),
           detail: (
@@ -330,6 +347,16 @@ function StatusBadge({ status }: { status: OverviewItem['status'] }) {
 
 const PILLAR_ICON = { '13d': 'campaign', form4: 'cluster', '13f': 'overlap' } as const;
 
+// Keep the initial bundle free of runtime schema imports. Older snapshots store
+// a manager CIK and a single manager URL as fallbacks on unmapped pairs.
+function overviewIdentity(item: OverviewItem) {
+  const pair = item.pillar === '13f' && item.id.startsWith('13f:edge:');
+  const manager = item.pillar === '13f' && item.id.startsWith('13f:manager:');
+  const issuer = !manager && !(pair && item.id.split(':').includes(item.issuerCik)) && Boolean(item.issuerCik);
+  const identity = manager ? `Manager CIK ${item.issuerCik}` : issuer ? `CIK ${item.issuerCik}` : 'Issuer CIK unavailable';
+  return { pair, manager, issuer, identity };
+}
+
 function EvidenceTable({
   items,
   selectedId,
@@ -348,11 +375,11 @@ function EvidenceTable({
   };
   return (
     <div className="table-frame">
-      <table className="evidence-table overview-table" aria-label="Filings">
+      <table className="evidence-table overview-table" aria-label="Snapshot results">
         <thead>
           <tr>
-            <th scope="col">Filed</th>
-            <th scope="col">Issuer</th>
+            <th scope="col">Date</th>
+            <th scope="col">Issuer or manager</th>
             <th scope="col">Type</th>
             <th scope="col">Evidence</th>
             <th scope="col">Status</th>
@@ -370,10 +397,13 @@ function EvidenceTable({
               onClick={() => onSelect(item.id)}
               onKeyDown={(event) => onKeyDown(event, item.id)}
             >
-              <td className="tabular nowrap">{formatFiledDate(item.filedAt)}</td>
+              <td className="tabular nowrap">
+                {formatFiledDate(item.filedAt)}
+                {item.pillar === '13f' && <div className="subtle">13F evidence date</div>}
+              </td>
               <td>
-                <div className="issuer">{item.issuerName}</div>
-                <div className="subtle mono">{item.ticker ?? `CIK ${item.issuerCik}`}</div>
+                <button type="button" tabIndex={-1} className="issuer result-name" aria-haspopup="dialog">{item.issuerName}</button>
+                <div className="subtle mono">{item.ticker ?? overviewIdentity(item).identity}</div>
               </td>
               <td>
                 <span className={`filing-type type--${PILLAR_ICON[item.pillar]}`}>
@@ -385,7 +415,7 @@ function EvidenceTable({
                 {item.status === 'withheld' && (
                   <div className="withheld-note">
                     {item.withheldReason ?? 'This figure was withheld because it could not be verified.'}
-                    {item.edgarUrl && (
+                    {item.edgarUrl && !overviewIdentity(item).pair && (
                       <>
                         {' '}
                         <EdgarLink url={item.edgarUrl} label="SEC EDGAR ↗" />
@@ -407,6 +437,8 @@ function EvidenceTable({
 }
 
 function EvidenceDrawer({ item, onClose, onLoadLatest }: { item: OverviewItem; onClose: () => void; onLoadLatest: () => void }) {
+  const { manager, pair, identity } = overviewIdentity(item);
+  const { sourceMode } = usePinnedRelease();
   return (
     <DetailPanel
       label="Filing detail"
@@ -418,25 +450,23 @@ function EvidenceDrawer({ item, onClose, onLoadLatest }: { item: OverviewItem; o
       <PinnedSnapshot onReturn={onLoadLatest} />
       <div className="drawer__header">
         <div>
-          <div className="drawer__eyebrow">{PILLAR_LABEL[item.pillar]} filing</div>
+          <div className="drawer__eyebrow">{PILLAR_LABEL[item.pillar]} {manager ? 'manager' : pair ? 'manager pair' : 'result'}</div>
           <h2>{item.issuerName}</h2>
         </div>
       </div>
       <dl className="facts">
+        {!manager && (
+          <div>
+            <dt>Ticker</dt>
+            <dd className="mono">{item.ticker ?? 'Unavailable'}</dd>
+          </div>
+        )}
         <div>
-          <dt>Ticker</dt>
-          <dd className="mono">{item.ticker ?? 'Not listed'}</dd>
+          <dt>{manager ? 'Manager' : 'Issuer'}</dt>
+          <dd className="mono">{identity}</dd>
         </div>
         <div>
-          <dt>CIK</dt>
-          <dd className="mono">{item.issuerCik}</dd>
-        </div>
-        <div>
-          <dt>Filing type</dt>
-          <dd>{PILLAR_LABEL[item.pillar]}</dd>
-        </div>
-        <div>
-          <dt>Filed</dt>
+          <dt>{item.pillar === '13f' ? '13F evidence date' : 'Latest filing'}</dt>
           <dd className="tabular">{formatFiledDate(item.filedAt)}</dd>
         </div>
         <div>
@@ -457,11 +487,8 @@ function EvidenceDrawer({ item, onClose, onLoadLatest }: { item: OverviewItem; o
         </section>
       )}
       <IssuerLink item={item} />
-      {item.edgarUrl ? (
-        <EdgarLink url={item.edgarUrl} />
-      ) : (
-        <p className="subtle">No SEC EDGAR link is available for this filing.</p>
-      )}
+      {pair && sourceMode === 'sample_fixtures' && <span className="source-note">Sample evidence</span>}
+      {!pair && <EdgarLink url={item.edgarUrl} />}
     </DetailPanel>
   );
 }
@@ -470,18 +497,29 @@ function IssuerLink({ item }: { item: OverviewItem }) {
   const search = rootApi.useSearch();
   const { capturedReleaseId } = usePinnedRelease();
   const to = { '13d': '/campaigns', form4: '/clusters', '13f': '/overlap' } as const;
-  // Withheld 13F managers and unmapped shared holdings use a manager CIK as a fallback.
-  if (item.pillar === '13f' && (item.id.startsWith('13f:manager:') || item.id.split(':').includes(item.issuerCik))) {
-    return null;
-  }
+  const { issuer, pair, manager } = overviewIdentity(item);
+  const releaseId = search.releaseId ?? capturedReleaseId ?? undefined;
+  const [, , key, scope] = item.id.split(':');
+  const quarter = pair ? key : scope;
   return (
-    <Link
-      to={to[item.pillar]}
-      search={pivotSearch('/', search, item.issuerCik, search.releaseId ?? capturedReleaseId ?? undefined)}
-      className="issuer-link"
-    >
-      Explore {item.ticker ?? item.issuerName} across filings <Icon name="arrow" />
-    </Link>
+    <>
+      {(pair || manager) && quarter && /^\d{4}Q[1-4]$/.test(quarter) && (
+        <Link to="/overlap" className="issuer-link" search={{
+          releaseId, quarter, returnTo: buildReturnToPath('/', search), ...(pair ? { edge: item.id.slice('13f:edge:'.length) } : { manager: key }),
+        }}>
+          {pair ? 'Open pair audit and both managers’ sources' : 'Open manager audit'} <Icon name="arrow" />
+        </Link>
+      )}
+      {issuer && (
+        <Link
+          to={to[item.pillar]}
+          search={pivotSearch('/', search, item.issuerCik, releaseId)}
+          className="issuer-link"
+        >
+          Explore {item.ticker ?? item.issuerName} across filings <Icon name="arrow" />
+        </Link>
+      )}
+    </>
   );
 }
 
@@ -492,7 +530,7 @@ function NoMatches({ search, onReset }: { search: WorkspaceSearch; onReset: () =
   if (search.status) active.push(`Status: ${STATUS_LABEL[search.status]}`);
   return (
     <div className="empty-card" data-testid="empty-no-matches">
-      <h2>No filings match these filters</h2>
+      <h2>No results match these filters</h2>
       <ul className="chips" aria-label="Active filters">
         {active.map((label) => (
           <li key={label} className="chip">

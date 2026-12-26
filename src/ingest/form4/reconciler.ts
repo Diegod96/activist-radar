@@ -158,6 +158,7 @@ interface ActiveLine {
   tx: Form4TransactionInput;
   /** Original submission date this line belongs to (`filingDate` of a 4, `dateOfOrigSub` of a 4/A). */
   origDate: string | null;
+  originalAccession: string | null;
 }
 
 /** Reconciles purchase lines by default. Other callers can supply the line codes they consume. */
@@ -179,7 +180,7 @@ export function reconcileForm4Amendments(
     if (filing.formType === '4') {
       chain.originals.push(filing);
       for (const tx of includedLines) {
-        chain.active.set(tx.lineId, { tx, origDate: filing.filingDate });
+        chain.active.set(tx.lineId, { tx, origDate: filing.filingDate, originalAccession: filing.accession });
         lines.set(tx.lineId, { action: 'initial', targetLineId: null, note: null, supersededByAccession: null });
       }
       continue;
@@ -189,10 +190,10 @@ export function reconcileForm4Amendments(
     const origDate = filing.dateOfOrigSub;
     const sPre =
       origDate === null ? [] : [...chain.active.values()].filter((line) => line.origDate === origDate).map((line) => line.tx);
-    const original = origDate === null ? undefined : chain.originals.find((o) => o.filingDate === origDate);
+    const originals = chain.originals.filter((o) => o.filingDate === origDate);
+    const uniqueOriginal = originals.length === 1 ? originals[0]!.accession : null;
     const base = {
       amendmentAccession: filing.accession,
-      originalAccession: original?.accession ?? null,
       issuerCik: filing.issuerCik,
       dateOfOrigSub: origDate,
       ownerSetKey: ownerSetKey(filing),
@@ -243,19 +244,28 @@ export function reconcileForm4Amendments(
       }
     }
 
+    // Capture each target's root before removing it. An addition can itself have unknown provenance.
+    const resolved = outcomes.map((o) => ({
+      ...o,
+      originalAccession: o.target === null ? uniqueOriginal : chain.active.get(o.target)!.originalAccession,
+    }));
+
     // ---- Phase B: atomic S_post ------------------------------------------
-    for (const o of outcomes) {
+    for (const o of resolved) {
       if (o.action === 'correct') {
         chain.active.delete(o.target!);
         const prior = lines.get(o.target!);
         if (prior) lines.set(o.target!, { ...prior, supersededByAccession: filing.accession });
       }
     }
-    for (const o of outcomes) {
-      if (o.action === 'correct' || o.action === 'add') chain.active.set(o.tx.lineId, { tx: o.tx, origDate });
+    for (const o of resolved) {
+      if (o.action === 'correct' || o.action === 'add') {
+        chain.active.set(o.tx.lineId, { tx: o.tx, origDate, originalAccession: o.originalAccession });
+      }
       lines.set(o.tx.lineId, { action: o.action, targetLineId: o.target, note: o.reason, supersededByAccession: null });
       records.push({
         ...base,
+        originalAccession: o.originalAccession,
         id: `${o.tx.lineId}:${o.action}`,
         amendmentLineId: o.tx.lineId,
         targetLineId: o.target,

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { QueryClient } from '@tanstack/react-query';
 import { createMemoryHistory } from '@tanstack/react-router';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   ApiEnvelope,
@@ -335,8 +335,8 @@ function stubApi(handlers: { campaigns: Handler; detail?: Handler; current: Hand
 
 const current = (releaseId: string) => () => json(health(releaseId));
 
-function renderCampaigns() {
-  const router = createAppRouter({ history: createMemoryHistory({ initialEntries: ['/campaigns'] }) });
+function renderCampaigns(path = '/campaigns') {
+  const router = createAppRouter({ history: createMemoryHistory({ initialEntries: [path] }) });
   const appDefaults = createAppQueryClient().getDefaultOptions().queries;
   const queryClient = new QueryClient({ defaultOptions: { queries: { ...appDefaults, retry: false } } });
   render(<App router={router} queryClient={queryClient} />);
@@ -351,8 +351,8 @@ async function selectCampaign(issuer: string) {
   return screen.getByTestId('campaign-detail');
 }
 
-function openTab(detail: HTMLElement, name: RegExp) {
-  fireEvent.click(within(detail).getByRole('tab', { name }));
+async function openTab(detail: HTMLElement, name: RegExp) {
+  await act(async () => { fireEvent.click(within(detail).getByRole('tab', { name })); });
 }
 
 beforeEach(() => {
@@ -394,9 +394,12 @@ describe('/campaigns list', () => {
     const rows = await screen.findAllByTestId('campaign-row');
     expect(rows).toHaveLength(2);
 
+    const summary = screen.getByText(/All issuers in this snapshot/);
+    expect(summary.closest('details')?.open).toBe(false);
+    fireEvent.click(summary);
     const kpis = screen.getByLabelText('Campaign summary');
     expect(kpis.textContent).toContain('Total campaigns2');
-    expect(kpis.textContent).toContain('Complete state1');
+    expect(kpis.textContent).toContain('Item 4 complete1');
     expect(kpis.textContent).toContain('Incremental / uncertain1');
     expect(kpis.textContent).toContain('Pre-XML legacy1');
     expect(kpis.textContent).toContain('13G → 13D switches1');
@@ -405,7 +408,7 @@ describe('/campaigns list', () => {
     const acme = rows.find((row) => row.textContent?.includes('Acme Corp'))!;
     expect(acme.textContent).toContain('13D/A #2');
     expect(acme.textContent).toContain('Elm Partners');
-    expect(acme.textContent).toContain('Complete state');
+    expect(acme.textContent).toContain('Item 4 complete');
     expect(within(acme).queryByTestId('badge-13g-switch')).toBeNull();
     expect(acme.querySelector('[data-exhibit-quality="unresolved_scanned_page"]')?.textContent).toBe(
       'Scanned page — view PDF on SEC EDGAR',
@@ -476,7 +479,7 @@ describe('/campaigns detail', () => {
     );
     expect(within(detail).queryByTestId('uncertainty-callout')).toBeNull();
 
-    openTab(detail, /Filings & ownership/);
+    await openTab(detail, /Filings & ownership/);
     const items = within(detail).getAllByTestId('timeline-filing');
     expect(items.map((item) => item.querySelector('.timeline__form')?.textContent)).toEqual(['13D', '13D/A #1', '13D/A #2']);
     const latest = items[2]!;
@@ -514,20 +517,20 @@ describe('/campaigns detail', () => {
     expect([...body.querySelectorAll('del.diff-removed')].map((el) => el.textContent)).toEqual(['for investment purposes']);
     expect(within(diff).getByTestId('diff-summary').textContent).toBe('+11 words added−3 words removed');
 
-    fireEvent.click(within(diff).getByRole('button', { name: 'Line diff' }));
+    await act(async () => { fireEvent.click(within(diff).getByRole('button', { name: 'Line diff' })); });
     expect([...body.querySelectorAll('del.diff-removed')].map((el) => el.textContent)).toEqual([ACME_ITEM4[1]]);
     expect([...body.querySelectorAll('ins.diff-added')].map((el) => el.textContent)).toEqual([ACME_ITEM4[2]]);
     expect(within(diff).getByTestId('diff-summary').textContent).toBe('+2 lines added−2 lines removed');
 
-    fireEvent.click(within(diff).getByRole('button', { name: 'Word diff' }));
-    fireEvent.change(within(diff).getByLabelText('Base filing'), { target: { value: '0' } });
+    await act(async () => { fireEvent.click(within(diff).getByRole('button', { name: 'Word diff' })); });
+    await act(async () => { fireEvent.change(within(diff).getByLabelText('Base filing'), { target: { value: '0' } }); });
     expect([...body.querySelectorAll('del.diff-removed')].map((el) => el.textContent)).toEqual([
       'for investment purposes',
       'may engage with management',
     ]);
     expect(within(diff).getByTestId('diff-summary').textContent).toBe('+16 words added−7 words removed');
 
-    fireEvent.change(within(diff).getByLabelText('Compare filing'), { target: { value: '0' } });
+    await act(async () => { fireEvent.change(within(diff).getByLabelText('Compare filing'), { target: { value: '0' } }); });
     expect(within(diff).getByTestId('diff-summary').textContent).toBe('Choose two different filings to compare.');
 
     for (const link of within(diff).getAllByRole('link')) {
@@ -536,12 +539,48 @@ describe('/campaigns detail', () => {
     }
   });
 
+  it('opens by keyboard, reports an absent disclosure and restores the row on Escape', async () => {
+    stubApi({
+      campaigns: () => json(list('rel-a', [ACME])),
+      detail: () => json({ releaseId: 'rel-a', builtAt: BUILT_AT, data: { ...ACME_DETAIL, filings: [] } }),
+      current: current('rel-a'),
+    });
+    renderCampaigns();
+    const row = await screen.findByTestId('campaign-row');
+    row.focus();
+    fireEvent.keyDown(row, { key: 'Enter' });
+    const diff = await screen.findByTestId('item4-diff');
+    expect(diff.textContent).toContain('No Item 4 purpose disclosure');
+    expect(within(diff).queryByRole('combobox')).toBeNull();
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    await waitFor(() => expect(document.activeElement === row).toBe(true));
+  });
+
+  it('keeps a nonadjacent line comparison through keyboard tab changes and filing inspection', async () => {
+    stubApi({ campaigns: (url) => json(list('rel-a', filtered(url))), current: current('rel-a') });
+    renderCampaigns();
+    const detail = await selectCampaign('Acme Corp');
+    await act(async () => { fireEvent.change(within(detail).getByLabelText('Base filing'), { target: { value: '0' } }); });
+    await act(async () => { fireEvent.click(within(detail).getByRole('button', { name: 'Line diff' })); });
+    const changes = within(detail).getByRole('tab', { name: /Item 4 changes/ });
+    changes.focus();
+    await act(async () => { fireEvent.keyDown(changes, { key: 'ArrowRight' }); });
+    expect(document.activeElement).toBe(within(detail).getByRole('tab', { name: /Evidence/ }));
+    await openTab(detail, /Filings & ownership/);
+    await openTab(detail, /Item 4 changes/);
+    expect((within(detail).getByLabelText('Base filing') as HTMLSelectElement).value).toBe('0');
+    expect((within(detail).getByLabelText('Compare filing') as HTMLSelectElement).value).toBe('2');
+    expect(within(detail).getByRole('button', { name: 'Line diff' }).getAttribute('aria-pressed')).toBe('true');
+  });
+
   it('resets the diff picks when another campaign is selected', async () => {
     stubApi({ campaigns: (url) => json(list('rel-a', filtered(url))), current: current('rel-a') });
     renderCampaigns();
     let detail = await selectCampaign('Acme Corp');
-    fireEvent.change(within(detail).getByLabelText('Base filing'), { target: { value: '0' } });
+    await act(async () => { fireEvent.change(within(detail).getByLabelText('Base filing'), { target: { value: '0' } }); });
 
+    fireEvent.click(within(detail).getByRole('button', { name: 'Close campaign detail' }));
+    await waitFor(() => expect(screen.queryByTestId('campaign-detail')).toBeNull());
     detail = await selectCampaign('Globex Holdings');
     expect((within(detail).getByLabelText('Base filing') as HTMLSelectElement).value).toBe('1');
     expect((within(detail).getByLabelText('Compare filing') as HTMLSelectElement).value).toBe('2');
@@ -562,7 +601,7 @@ describe('/campaigns detail', () => {
     expect(callout.textContent).toContain('before December 2024');
     expect(callout.textContent).toContain('full restatement');
 
-    openTab(detail, /Evidence/);
+    await openTab(detail, /Evidence/);
     const section = within(detail).getByTestId('evidence-scope-section');
     const currentPanel = within(section).getByTestId('current-evidence');
     expect(currentPanel.textContent).toContain('Current Active Evidence (1)');
@@ -590,7 +629,7 @@ describe('/campaigns detail', () => {
     expect(rows[0]!.textContent).toContain(Q.text);
     expect(rows[1]!.textContent).toContain(S.text);
     expect(rows[2]!.textContent).toContain(R.text);
-    expect(rows[2]!.textContent).toContain('p3');
+    expect(rows[2]!.textContent).toContain('p. 3');
     expect(rows[2]!.querySelector('[data-exhibit-quality="local_complex_layout_fallback"]')?.textContent).toBe(
       'Complex layout (local text)',
     );
@@ -601,7 +640,7 @@ describe('/campaigns detail', () => {
     renderCampaigns();
 
     let detail = await selectCampaign('Acme Corp');
-    openTab(detail, /Exhibits \(3\)/);
+    await openTab(detail, /Exhibits \(3\)/);
     let exhibits = within(detail).getByTestId('campaign-exhibits');
     const rows = within(exhibits).getAllByTestId('exhibit-row');
     expect(rows.map((row) => row.querySelector('.exhibit-doctype')?.textContent)).toEqual(['EX-99.1', 'EX-99.2', 'EX-99']);
@@ -626,8 +665,10 @@ describe('/campaigns detail', () => {
       expect(link.getAttribute('rel')).toBe('noopener noreferrer');
     }
 
+    fireEvent.click(within(detail).getByRole('button', { name: 'Close campaign detail' }));
+    await waitFor(() => expect(screen.queryByTestId('campaign-detail')).toBeNull());
     detail = await selectCampaign('Globex Holdings');
-    openTab(detail, /Exhibits \(1\)/);
+    await openTab(detail, /Exhibits \(1\)/);
     exhibits = within(detail).getByTestId('campaign-exhibits');
     expect(exhibits.querySelector('[data-exhibit-quality="unresolved_image_only_exhibit"]')?.textContent).toBe(
       'Image-only exhibit — view on SEC EDGAR',
@@ -643,11 +684,13 @@ describe('/campaigns snapshot pinning', () => {
       currentReleaseId: 'rel-c',
       message: 'Release rel-a is no longer available.',
     };
+    let evict!: () => void;
+    const pending = new Promise<Response>((resolve) => { evict = () => resolve(json(conflict, 409)); });
     const api = stubApi({
       campaigns: (url) => {
         const releaseId = url.searchParams.get('releaseId');
         const q = url.searchParams.get('q');
-        if (releaseId === 'rel-a' && q) return json(conflict, 409);
+        if (releaseId === 'rel-a' && q) return pending;
         if (releaseId === null && q) return json(list('rel-c', filtered(url)));
         if (releaseId === 'rel-c') return json(list('rel-c', filtered(url)));
         return json(list('rel-a', filtered(url)));
@@ -656,18 +699,22 @@ describe('/campaigns snapshot pinning', () => {
     });
     const { router } = renderCampaigns();
 
+    const searchBox = await screen.findByRole('searchbox', { name: 'Search campaigns' }) as HTMLInputElement;
+    await screen.findAllByTestId('campaign-row');
+    // Type first, then open the detail before the pending search resolves.
+    fireEvent.change(searchBox, { target: { value: 'acme' } });
     await selectCampaign('Acme Corp');
     expect(api.detailCalls().at(-1)!.searchParams.get('releaseId')).toBe('rel-a');
 
-    const searchBox = screen.getByRole('searchbox', { name: 'Search campaigns' }) as HTMLInputElement;
-    fireEvent.change(searchBox, { target: { value: 'acme' } });
-
+    evict();
     const banner = await screen.findByTestId('banner-release-expired');
     expect(api.listCalls().at(-1)!.searchParams.get('releaseId')).toBe('rel-a');
     expect(searchBox.value).toBe('acme');
     expect(within(screen.getByTestId('campaign-detail')).getByRole('heading', { name: 'Acme Corp' })).toBeTruthy();
     expect(router.state.location.search).toMatchObject({ q: 'acme', campaign: ACME_KEY });
 
+    fireEvent.keyDown(screen.getByTestId('campaign-detail'), { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByTestId('campaign-detail')).toBeNull());
     fireEvent.click(within(banner).getByRole('button', { name: 'Load latest snapshot' }));
 
     await waitFor(() => expect(screen.queryByTestId('banner-release-expired')).toBeNull());
@@ -675,6 +722,7 @@ describe('/campaigns snapshot pinning', () => {
     expect(latest.searchParams.get('releaseId')).toBeNull();
     expect(latest.searchParams.get('q')).toBe('acme');
     await waitFor(() => expect(screen.getAllByTestId('campaign-row')).toHaveLength(1));
+    await selectCampaign('Acme Corp');
     await waitFor(() => expect(api.detailCalls().at(-1)!.searchParams.get('releaseId')).toBe('rel-c'));
     expect(within(screen.getByTestId('campaign-detail')).getByRole('heading', { name: 'Acme Corp' })).toBeTruthy();
     expect(searchBox.value).toBe('acme');
@@ -832,11 +880,82 @@ async function renderThesis(detailData: CampaignDetail) {
 }
 
 describe('/campaigns extracted thesis', () => {
+  it('round-trips a citation and nonadjacent line comparison through links, reload and close', async () => {
+    const data = thesisCampaign(VERIFIED_EXTRACTION);
+    stubApi({
+      campaigns: () => json(list('rel-a', [data.campaign])),
+      detail: () => json({ releaseId: 'rel-a', builtAt: BUILT_AT, data }),
+      current: current('rel-a'),
+    });
+    const { router } = renderCampaigns();
+    const detail = await selectCampaign(data.campaign.issuerName);
+    await act(async () => { fireEvent.change(within(detail).getByLabelText('Base filing'), { target: { value: '0' } }); });
+    await act(async () => { fireEvent.click(within(detail).getByRole('button', { name: 'Line diff' })); });
+    await act(async () => { fireEvent.click(within(detail).getByRole('button', { name: /Show cited text: Exhibit/ })); });
+    expect(router.state.location.search).toMatchObject({
+      campaign: data.campaign.campaignKey, tab: 'evidence', citation: EXHIBIT_CITE, base: G0, compare: G2, mode: 'lines',
+    });
+    const evidenceLink = router.state.location.href;
+    await openTab(detail, /Filings & ownership/);
+    const filingsLink = router.state.location.href;
+    cleanup();
+
+    const reloaded = renderCampaigns(filingsLink);
+    const drawer = await screen.findByTestId('campaign-detail');
+    await within(drawer).findByRole('tab', { name: /Filings & ownership/, selected: true });
+    await openTab(drawer, /Item 4 changes/);
+    expect((within(drawer).getByLabelText('Base filing') as HTMLSelectElement).value).toBe('0');
+    expect((within(drawer).getByLabelText('Compare filing') as HTMLSelectElement).value).toBe('2');
+    expect(within(drawer).getByRole('button', { name: 'Line diff', pressed: true })).toBeTruthy();
+    await openTab(drawer, /Evidence/);
+    expect(within(drawer).getByText('Return to citation')).toBeTruthy();
+    expect(document.activeElement?.id).not.toBe(`evidence-para-${EXHIBIT_CITE}`);
+    fireEvent.click(within(drawer).getByRole('button', { name: 'Close campaign detail' }));
+    await waitFor(() => expect(reloaded.router.state.location.href).toBe('/campaigns'));
+    cleanup();
+
+    renderCampaigns(evidenceLink);
+    await waitFor(() => expect(document.activeElement?.id).toBe(`evidence-para-${EXHIBIT_CITE}`));
+    fireEvent.click(screen.getByText('Return to citation'));
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: /Show cited text: Exhibit/ }));
+  });
+
+  it('keeps Return to Overview separate from Back and drops drawer state on section links', async () => {
+    stubApi({ campaigns: (url) => json(list('rel-a', filtered(url))), current: current('rel-a') });
+    const origin = encodeURIComponent('/?q=acme&status=verified&selected=filing-a');
+    const { router } = renderCampaigns(`/campaigns?issuer=0000320193&returnTo=${origin}&releaseId=rel-a`);
+    const detail = await selectCampaign('Acme Corp');
+    await openTab(detail, /Exhibits/);
+    expect(router.history.length).toBe(1);
+    expect(screen.getByRole('link', { name: '13F Overlap' }).getAttribute('href')).toBe('/overlap?releaseId=rel-a');
+    fireEvent.click(within(detail).getByRole('button', { name: 'Close campaign detail' }));
+    await waitFor(() => expect(screen.queryByTestId('campaign-detail')).toBeNull());
+    fireEvent.click(screen.getByRole('link', { name: /Return to Overview/ }));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/'));
+    expect(router.state.location.search).toEqual({ q: 'acme', status: 'verified', selected: 'filing-a', releaseId: 'rel-a' });
+    await act(async () => { router.history.back(); });
+    await screen.findAllByTestId('campaign-row');
+    expect(router.state.location.pathname).toBe('/campaigns');
+    expect(router.state.location.search).toEqual({ issuer: '0000320193', returnTo: decodeURIComponent(origin), releaseId: 'rel-a' });
+  });
+
+  it('ignores an invalid tab, mode, uncited paragraph and incomplete or foreign pair', async () => {
+    stubApi({ campaigns: (url) => json(list('rel-a', filtered(url))), current: current('rel-a') });
+    renderCampaigns(`/campaigns?campaign=${GLOBEX_KEY}&tab=bogus&mode=bogus&base=${G0}&compare=stale&citation=${P.id}`);
+    const diff = await screen.findByTestId('item4-diff');
+    expect((within(diff).getByLabelText('Base filing') as HTMLSelectElement).value).toBe('1');
+    expect((within(diff).getByLabelText('Compare filing') as HTMLSelectElement).value).toBe('2');
+    expect(within(diff).getByRole('button', { name: 'Word diff', pressed: true })).toBeTruthy();
+    await openTab(screen.getByTestId('campaign-detail'), /Evidence/);
+    expect(screen.queryByText('Return to citation')).toBeNull();
+    expect(document.querySelector('.paragraph--highlighted')).toBeNull();
+  });
+
   it('renders verified catalysts with readable labels, source citations and SEC EDGAR links', async () => {
     const { row, detail, thesis } = await renderThesis(thesisCampaign(VERIFIED_EXTRACTION));
 
     const cell = within(row).getByTestId('campaign-thesis-cell');
-    expect(within(cell).getByTestId('badge-thesis').textContent).toBe('Verified thesis');
+    expect(within(cell).getByTestId('badge-thesis').textContent).toBe('Verified citations');
     expect(cell.textContent).toContain('2 catalysts');
     expect(within(screen.getByRole('table')).getByRole('columnheader', { name: 'Thesis' })).toBeTruthy();
 
@@ -845,8 +964,8 @@ describe('/campaigns extracted thesis', () => {
     expect(within(detail).getByRole('tab', { name: 'Item 4 changes' }).getAttribute('aria-selected')).toBe('true');
 
     expect(within(thesis).getByRole('heading', { name: 'Thesis & catalysts' })).toBeTruthy();
-    expect(within(thesis).getByTestId('badge-thesis').textContent).toBe('Verified thesis');
-    expect(thesis.textContent).toContain('2 catalysts');
+    expect(within(thesis).getByTestId('badge-thesis').textContent).toBe('Verified citations');
+    expect(thesis.textContent).toContain('Citations were checked against readable text only.');
     expect(thesis.textContent).toContain('Extracted ');
     expect(thesis.textContent).toContain('2 catalysts · Extracted ');
     expect(within(thesis).getByTestId('thesis-incremental-note').textContent).toBe(
@@ -866,7 +985,7 @@ describe('/campaigns extracted thesis', () => {
     expect(within(first[0]!).getByRole('link', { name: 'SEC EDGAR ↗' }).getAttribute('href')).toBe(THESIS_ITEM4.edgarUrl);
 
     const second = within(cards[1]!).getAllByTestId('catalyst-citation');
-    expect(second.map((chip) => chip.textContent)).toEqual(['Exhibit EX99.1 · p. 3 · ¶1SEC EDGAR ↗', 'Exhibit EX99.2 · p. 2 · ¶5']);
+    expect(second.map((chip) => chip.textContent)).toEqual(['Exhibit EX99.1 · p. 3 · ¶1SEC EDGAR ↗', 'Exhibit EX99.2 · p. 2 · ¶5 · Text unavailable']);
     const exhibitLink = within(second[0]!).getByRole('link', { name: 'SEC EDGAR ↗' });
     expect(exhibitLink.getAttribute('href')).toBe(THESIS_EXHIBIT.edgarUrl);
     expect(exhibitLink.getAttribute('target')).toBe('_blank');
@@ -878,7 +997,7 @@ describe('/campaigns extracted thesis', () => {
     expectNoJargon(thesis);
     expectNoJargon(row);
 
-    fireEvent.click(within(second[0]!).getByRole('button', { name: 'Show cited text: Exhibit EX99.1 · p. 3 · ¶1' }));
+    await act(async () => { fireEvent.click(within(second[0]!).getByRole('button', { name: 'Show cited text: Exhibit EX99.1 · p. 3 · ¶1' })); });
     expect(within(detail).getByRole('tab', { name: /Evidence/ }).getAttribute('aria-selected')).toBe('true');
     const anchor = document.getElementById(`evidence-para-${EXHIBIT_CITE}`)!;
     expect(within(detail).getByTestId('current-evidence').contains(anchor)).toBe(true);
@@ -892,12 +1011,81 @@ describe('/campaigns extracted thesis', () => {
     expect(highlighted.every((el) => el.textContent?.includes(THESIS_EXHIBIT.text))).toBe(true);
   });
 
+  it('keeps sample citations local and offers a single filing without a comparison', async () => {
+    const data = thesisCampaign(VERIFIED_EXTRACTION, { filingCount: 1 });
+    data.filings = data.filings.slice(-1);
+    stubApi({
+      campaigns: () => json(list('rel-a', [data.campaign])),
+      detail: () => json({ releaseId: 'rel-a', builtAt: BUILT_AT, data }),
+      current: () => json(health('rel-a', { sourceMode: 'sample_fixtures' })),
+    });
+    renderCampaigns();
+    const preview = await screen.findByRole('button', { name: /View campaign/ });
+    preview.focus();
+    fireEvent.click(preview);
+    const detail = await screen.findByTestId('campaign-detail');
+    const diff = await within(detail).findByTestId('item4-diff');
+    expect(diff.textContent).toContain('no amendments to compare');
+    expect(diff.textContent).toContain('Sample evidence');
+    expect(detail.textContent).toContain('Verified sample citations');
+    expect(detail.querySelector('a[href*="sec.gov"]')).toBeNull();
+    await act(async () => { fireEvent.click(within(detail).getByRole('button', { name: /Show cited text: Exhibit/ })); });
+    const target = document.getElementById(`evidence-para-${EXHIBIT_CITE}`)!;
+    expect(target.querySelector('a, button')?.textContent).toBe('Return to citation');
+    fireEvent.keyDown(target, { key: 'Escape' });
+    await waitFor(() => expect(document.activeElement === preview).toBe(true));
+  });
+
+  it('repeats an instant jump, names the exact quote and returns to the invoking chip and row', async () => {
+    const data = thesisCampaign(VERIFIED_EXTRACTION);
+    data.extraction = { ...VERIFIED_EXTRACTION, catalysts: VERIFIED_EXTRACTION.catalysts.map((catalyst) => ({
+      ...catalyst, paragraphIds: [EXHIBIT_CITE],
+    })) };
+    const { row, detail, thesis } = await renderThesis(data);
+    const chips = within(thesis).getAllByRole('button', { name: /Show cited text: Exhibit/ });
+    await openTab(detail, /Evidence/);
+    const target = document.getElementById(`evidence-para-${EXHIBIT_CITE}`)!;
+    const scroll = vi.fn();
+    target.scrollIntoView = scroll;
+    for (const chip of [chips[0]!, chips[0]!, chips[1]!]) {
+      chip.focus();
+      await act(async () => { fireEvent.click(chip); });
+      expect(document.activeElement === target).toBe(true);
+      expect(target.getAttribute('tabindex')).toBe('-1');
+      expect(target.getAttribute('aria-label')).toContain('Current');
+      expect(document.getElementById(target.getAttribute('aria-describedby')!)?.textContent).toBe(THESIS_EXHIBIT.text);
+      expect(target.querySelector('a, button')?.getAttribute('href')).toBe(THESIS_EXHIBIT.edgarUrl);
+      fireEvent.click(within(target).getByRole('button', { name: 'Return to citation' }));
+      expect(document.activeElement === chip).toBe(true);
+    }
+    expect(scroll).toHaveBeenCalledTimes(3);
+    expect(scroll).toHaveBeenCalledWith({ block: 'start', behavior: 'instant' });
+    fireEvent.keyDown(chips[1]!, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByTestId('campaign-detail')).toBeNull());
+    expect(document.activeElement === row).toBe(true);
+  });
+
+  it('jumps into permanent history when the citation is absent from current evidence', async () => {
+    const data = thesisCampaign(VERIFIED_EXTRACTION);
+    data.currentActiveEvidence = [P];
+    const { detail, thesis } = await renderThesis(data);
+    await act(async () => { fireEvent.click(within(thesis).getByRole('button', { name: /Show cited text: Exhibit/ })); });
+    const destination = document.activeElement!;
+    expect(within(detail).getByTestId('permanent-history').contains(destination)).toBe(true);
+    expect(destination.id).toBe(`evidence-para-${EXHIBIT_CITE}`);
+    expect(destination.getAttribute('aria-label')).toContain('Permanent history');
+    const evidence = within(detail).getByRole('tab', { name: /Evidence/ });
+    await act(async () => { fireEvent.keyDown(evidence, { key: 'ArrowLeft' }); });
+    await act(async () => { fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' }); });
+    expect(document.activeElement === evidence).toBe(true);
+  });
+
   it('states plainly when a verified thesis has no catalysts', async () => {
     const { row, thesis } = await renderThesis(
       thesisCampaign({ ...VERIFIED_EXTRACTION, catalysts: [] }, { extractionScope: 'full_current_state' }),
     );
-    expect(within(row).getByTestId('campaign-thesis-cell').textContent).toBe('Verified thesisNo catalysts stated');
-    expect(within(thesis).getByTestId('badge-thesis').textContent).toBe('Verified thesis');
+    expect(within(row).getByTestId('campaign-thesis-cell').textContent).toBe('Verified citationsNo catalysts stated');
+    expect(within(thesis).getByTestId('badge-thesis').textContent).toBe('Verified citations');
     expect(thesis.textContent).toContain('No specific activist catalysts or proposals were stated in the verified filing text.');
     expect(within(thesis).queryAllByTestId('catalyst-card')).toHaveLength(0);
     expect(within(thesis).queryByTestId('thesis-incremental-note')).toBeNull();

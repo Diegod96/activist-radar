@@ -131,8 +131,6 @@ const STYLE: StylesheetJson = [
       'text-background-shape': 'roundrectangle',
       width: 'data(size)',
       height: 'data(size)',
-      'transition-property': 'opacity, background-color, border-color',
-      'transition-duration': 160,
     },
   },
   { selector: 'node[?withheld]', style: { 'border-color': WITHHELD, 'border-style': 'dashed' } },
@@ -156,8 +154,6 @@ const STYLE: StylesheetJson = [
       'text-border-width': 0.5,
       'text-border-color': '#dcdcdf',
       'text-border-opacity': 1,
-      'transition-property': 'opacity, line-color',
-      'transition-duration': 160,
     },
   },
   {
@@ -206,7 +202,7 @@ export default function OverlapGraph({
   const handlers = useRef({ onSelectEdge, onSelectManager });
   handlers.current = { onSelectEdge, onSelectManager };
 
-  const elementsKey = `${nodes.map((node) => `${node.id}:${node.positionCountN ?? '-'}:${node.verified ? 1 : 0}`).join(',')}|${links.map((link) => `${link.id}=${link.weight}`).join(',')}`;
+  const elementsKey = JSON.stringify([nodes, links]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -237,8 +233,12 @@ export default function OverlapGraph({
       setCanvasReady(false);
       return;
     }
-    cy.on('tap', 'edge', (event) => handlers.current.onSelectEdge(event.target.id()));
-    cy.on('tap', 'node', (event) => handlers.current.onSelectManager(event.target.id()));
+    // Give the dialog a real, stationary opener even when the tap lands on a canvas pixel.
+    cy.on('tap', 'node, edge', (event) => {
+      container.focus({ preventScroll: true });
+      const select = event.target.isNode() ? handlers.current.onSelectManager : handlers.current.onSelectEdge;
+      select(event.target.id());
+    });
     cy.on('mouseover', 'node, edge', () => { container.style.cursor = 'pointer'; });
     cy.on('mouseout', 'node, edge', () => { container.style.cursor = ''; });
     // The panel can change width after mount (grid reflow, scrollbars). Refit so nothing is clipped.
@@ -288,8 +288,9 @@ export default function OverlapGraph({
         <div
           ref={containerRef}
           className={`overlap-graph__canvas${canvasReady === false ? ' overlap-graph__canvas--hidden' : ''}`}
+          tabIndex={-1}
           role="img"
-          aria-label={`Overlap graph: ${links.length} manager ${links.length === 1 ? 'pair' : 'pairs'} across ${nodes.length} managers. Use the lists below to select a pair or manager.`}
+          aria-label={`Overlap graph: ${links.length} manager ${links.length === 1 ? 'pair' : 'pairs'} across ${nodes.length} managers. Open Pair and manager audits below to select a pair or manager.`}
         />
         {canvasReady && (
           <p className="overlap-graph__key subtle" aria-hidden="true">

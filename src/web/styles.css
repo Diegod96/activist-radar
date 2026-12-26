@@ -1004,9 +1004,60 @@ code {
   margin-top: 16px;
 }
 
+.loading-tabs {
+  min-height: 36px;
+  width: min(100%, 520px);
+  background: var(--subtle);
+  border-radius: var(--radius);
+}
+
+.loading-banner { min-height: 36px; }
 .empty-card--loading {
   color: var(--ink-3);
+  text-align: left;
 }
+
+.empty-card--loading::after {
+  content: "";
+  display: block;
+  margin-top: 18px;
+  height: 210px;
+  border-radius: var(--radius);
+  background: repeating-linear-gradient(to bottom, var(--subtle) 0 32px, transparent 32px 46px);
+}
+
+.source-note, .overview-scope {
+  color: var(--ink-3);
+  font-size: 13px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.overview-scope { margin: 0; }
+.result-name, .manager-card__name {
+  background: none;
+  border: 0;
+  padding: 0;
+  text-align: left;
+  color: var(--accent);
+  overflow-wrap: anywhere;
+}
+
+.result-name:hover, .manager-card__name:hover { text-decoration: underline; }
+.cluster-comparison, .overlap-metrics { min-width: 0; align-self: start; }
+.cluster-comparison { padding: 12px 16px; }
+.cluster-comparison summary, .overlap-metrics summary {
+  cursor: pointer;
+  color: var(--ink-2);
+  font-weight: 550;
+  padding-block: 6px;
+}
+.overlap-metrics { width: 100%; }
+.overlap-metrics[open] summary { margin-bottom: 8px; }
+.breakdown__total, .breakdown h2, .breakdown__rows span { overflow-wrap: anywhere; }
+.breakdown__rows > div > * { flex-wrap: wrap; }
+.breakdown__rows > div > * > span:first-of-type { flex: 1 1 4em; min-width: 0; }
+
 
 .chips {
   display: flex;
@@ -2028,7 +2079,11 @@ button.holding-chip:hover {
 }
 
 .graph-loading {
-  padding: 32px;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  min-height: 362px;
+  padding: 24px;
   text-align: center;
   color: var(--ink-3);
 }
@@ -2154,6 +2209,7 @@ button.holding-chip:hover {
 }
 
 .manager-card {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -2200,6 +2256,14 @@ button.holding-chip:hover {
   font-weight: 600;
   text-wrap: balance;
 }
+
+.manager-card__name::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius);
+}
+.manager-card .edgar-link { position: relative; }
 
 .manager-card__reason {
   margin: 0;
@@ -2682,7 +2746,7 @@ button.holding-chip:hover {
   max-height: 150px;
   overflow-y: auto;
 }
-.overlap-stage .button { align-self: flex-start; }
+.overlap-stage .button { align-self: flex-start; margin-top: 10px; }
 .graph-audits summary { cursor: pointer; font-size: 13px; color: var(--accent); font-weight: 550; }
 .graph-audits[open] summary { margin-bottom: 12px; }
 .graph-audits .overlap-graph__legend { display: grid; grid-template-columns: 1fr 1fr; }
@@ -2752,6 +2816,13 @@ button.holding-chip:hover {
   .diff-view__controls .select-field { width: 100%; }
   .graph-audits .overlap-graph__legend { grid-template-columns: minmax(0, 1fr); }
   .graph-audits summary { align-content: center; }
+  .cluster-comparison { padding: 0; }
+  .cluster-summary .kpi { flex-wrap: wrap; }
+  .cluster-comparison summary, .overlap-metrics summary { min-height: 40px; }
+  .graph-loading { min-height: 402px; }
+  @media (max-width: 560px) { .graph-loading { min-height: 374px; } }
+  .overlap-stage .link-button { margin-block: 0; }
+  .overlap-graph__item, .pair-switcher button { white-space: normal; overflow-wrap: anywhere; }
   .holding-side .nowrap { white-space: normal; }
   .holding-side__conviction { display: block; }
   .holding-side__conviction::before { content: none; }
