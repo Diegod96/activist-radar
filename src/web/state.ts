@@ -6,6 +6,7 @@ import type {
   ClusterWindow,
   FilingCoverage,
   Pillar,
+  SnapshotSourceMode,
 } from '../shared/contracts.ts';
 
 // ---------------------------------------------------------------------------
@@ -14,6 +15,9 @@ import type {
 
 export type StatusFilter = 'verified' | 'withheld';
 export type ExhibitWarningFilter = 'true' | 'false';
+
+export type DetailTab = 'diff' | 'evidence' | 'filings' | 'exhibits';
+export type DiffMode = 'words' | 'lines';
 
 export interface WorkspaceSearch {
   q?: string;
@@ -29,6 +33,12 @@ export interface WorkspaceSearch {
   thesis?: CampaignExtractionStatus;
   /** /campaigns only: the selected campaign key. */
   campaign?: string;
+  /** Drawer state belongs to the selected campaign only. */
+  tab?: DetailTab;
+  citation?: string;
+  base?: string;
+  compare?: string;
+  mode?: DiffMode;
   /** /clusters only: purchase window (the API defaults to 14d). */
   window?: ClusterWindow;
   /** /clusters only: officer title filter. */
@@ -53,6 +63,8 @@ export interface WorkspaceSearch {
 const oneOf = <T extends string>(members: Record<T, true>) => (value: unknown): T | undefined =>
   typeof value === 'string' && Object.hasOwn(members, value) ? (value as T) : undefined;
 
+const asTab = oneOf<DetailTab>({ diff: true, evidence: true, filings: true, exhibits: true });
+const asMode = oneOf<DiffMode>({ words: true, lines: true });
 const asPillar = oneOf<Pillar>({ '13d': true, form4: true, '13f': true });
 const asUncertainty = oneOf<CampaignUncertaintyState>({ certain: true, uncertain_amendment_target: true });
 const asClusterWindow = oneOf<ClusterWindow>({ '7d': true, '14d': true, '30d': true });
@@ -110,6 +122,9 @@ export function asInternalPath(value: unknown): string | undefined {
 export function validateWorkspaceSearch(raw: Record<string, unknown>): WorkspaceSearch {
   const status = raw.status === 'verified' || raw.status === 'withheld' ? raw.status : undefined;
   const title = asText(raw.title)?.trim();
+  const campaign = asText(raw.campaign);
+  const drawerId = (value: unknown) =>
+    campaign && typeof value === 'string' && /^\S{1,512}$/.test(value) ? value : undefined;
   return {
     q: asText(raw.q),
     pillar: asPillar(raw.pillar),
@@ -119,7 +134,12 @@ export function validateWorkspaceSearch(raw: Record<string, unknown>): Workspace
     uncertainty: asUncertainty(raw.uncertainty),
     exhibitWarning: asExhibitWarning(raw.exhibitWarning),
     thesis: asThesis(raw.thesis),
-    campaign: asText(raw.campaign),
+    campaign,
+    tab: campaign ? asTab(raw.tab) : undefined,
+    citation: drawerId(raw.citation),
+    base: drawerId(raw.base),
+    compare: drawerId(raw.compare),
+    mode: campaign ? asMode(raw.mode) : undefined,
     window: asClusterWindow(raw.window),
     title,
     cluster: asText(raw.cluster),
@@ -137,6 +157,7 @@ export function validateWorkspaceSearch(raw: Record<string, unknown>): Workspace
 // ---------------------------------------------------------------------------
 
 interface PinnedRelease {
+  sourceMode: SnapshotSourceMode | undefined;
   filingCoverage: FilingCoverage | null;
   capturedReleaseId: string | null;
   setCapturedReleaseId: (releaseId: string | null) => void;

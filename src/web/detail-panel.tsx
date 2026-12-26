@@ -24,8 +24,8 @@ export function DetailPanel({ label, closeLabel, testId, contentClassName, onClo
     if (!dialog) return;
     const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     // Tour links disappear when the disclosure closes. Restore its visible trigger instead.
-    const priorFocus = trigger?.closest('details')?.querySelector('summary') ?? trigger;
-    const selected = document.querySelector<HTMLElement>('.workspace [aria-selected="true"][tabindex], .manager-card[aria-pressed="true"]');
+    const disclosure = trigger?.closest('details');
+    const selected = document.querySelector<HTMLElement>('.workspace [aria-selected="true"][tabindex], .manager-card__name[aria-pressed="true"]');
     const priorOverflow = document.body.style.overflow;
     const priorScrollX = window.scrollX;
     const priorScrollY = window.scrollY;
@@ -42,6 +42,7 @@ export function DetailPanel({ label, closeLabel, testId, contentClassName, onClo
       if (window.scrollX !== priorScrollX || window.scrollY !== priorScrollY) {
         window.scrollTo(priorScrollX, priorScrollY);
       }
+      const priorFocus = disclosure && !disclosure.open ? disclosure.querySelector('summary') : trigger;
       if (priorFocus?.isConnected && priorFocus !== document.body) {
         priorFocus.focus({ preventScroll: true });
       } else if (selected?.isConnected) {
@@ -61,8 +62,8 @@ export function DetailPanel({ label, closeLabel, testId, contentClassName, onClo
     }
     if (event.key !== 'Tab') return;
     const candidates = Array.from(
-      dialog.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'),
-    ).filter((element) => element.tabIndex >= 0 && !element.hidden && element.getAttribute('aria-hidden') !== 'true');
+      dialog.querySelectorAll<HTMLElement>('a[href], summary, button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'),
+    ).filter((element) => element.tabIndex >= 0 && !element.closest('[hidden]') && element.getAttribute('aria-hidden') !== 'true');
     if (!candidates.length) return;
     const first = candidates[0]!;
     const last = candidates[candidates.length - 1]!;

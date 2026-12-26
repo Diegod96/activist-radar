@@ -1,10 +1,10 @@
 import { diffLines, diffWords, type Change } from 'diff';
-import { useMemo, useState, type ReactElement } from 'react';
+import { useMemo, type ReactElement } from 'react';
 import type { CampaignFiling } from '../shared/contracts.ts';
 import { AMENDMENT_BRANCH_LABEL, formatCount, formatFiledDate, formatFormLabel } from './format.ts';
+import { EdgarLink } from './ui/edgar-link.tsx';
 import { DiffTimeline } from './ui/diff-timeline.tsx';
-
-type DiffMode = 'words' | 'lines';
+import type { DiffMode, WorkspaceSearch } from './state.ts';
 
 interface Item4DiffSummary {
   added: number;
@@ -41,27 +41,39 @@ function plural(count: number, unit: string): string {
 }
 
 interface Selection {
-  signature: string;
   base: number;
   compare: number;
   mode: DiffMode;
 }
 
-function defaultSelection(signature: string, length: number, mode: DiffMode): Selection {
-  return { signature, base: Math.max(0, length - 2), compare: Math.max(0, length - 1), mode };
+export function diffSelection(
+  filings: CampaignFiling[],
+  search: WorkspaceSearch,
+  setSearch: (patch: Partial<WorkspaceSearch>) => void,
+) {
+  const base = filings.findIndex((filing) => filing.accession === search.base);
+  const compare = filings.findIndex((filing) => filing.accession === search.compare);
+  // A stale half must never silently produce a different pair.
+  const validPair = base >= 0 && compare >= 0;
+  const selection: Selection = {
+    base: validPair ? base : Math.max(0, filings.length - 2),
+    compare: validPair ? compare : Math.max(0, filings.length - 1),
+    mode: search.mode ?? 'words',
+  };
+  const update = (patch: Partial<Selection>) => {
+    const next = { ...selection, ...patch };
+    setSearch({ base: filings[next.base]?.accession, compare: filings[next.compare]?.accession, mode: next.mode });
+  };
+  return { selection, update };
 }
 
 /**
  * Item 4 (Purpose of Transaction) comparison across a campaign's filings, oldest first.
  * Defaults to the latest amendment against the filing before it.
  */
-export function Item4DiffView({ filings }: { filings: CampaignFiling[] }): ReactElement {
-  const signature = filings.map((filing) => filing.accession).join('|');
-  const [stored, setStored] = useState<Selection>(() => defaultSelection(signature, filings.length, 'words'));
-  // A different campaign (or a refreshed filing list) resets the picks; the diff mode is kept.
-  const selection = stored.signature === signature ? stored : defaultSelection(signature, filings.length, stored.mode);
-  const update = (patch: Partial<Omit<Selection, 'signature'>>) => setStored({ ...selection, ...patch });
-
+export function Item4DiffView({ filings, selection, update }: {
+  filings: CampaignFiling[];
+} & ReturnType<typeof diffSelection>): ReactElement {
   const steps = useMemo(() => filings.map((filing, index) => ({
     id: filing.accession,
     form: formatFormLabel(filing.formType, filing.amendmentNo),
@@ -89,7 +101,7 @@ export function Item4DiffView({ filings }: { filings: CampaignFiling[] }): React
         <div className="diff-view__text">
           {only.item4Text.trim() === '' ? <span className="subtle">This filing has no Item 4 text.</span> : only.item4Text}
         </div>
-        <SecLink url={only.edgarUrl} label="View filing on SEC EDGAR ↗" />
+        <EdgarLink url={only.edgarUrl} label="View filing on SEC EDGAR ↗" />
       </div>
     );
   }
@@ -156,14 +168,14 @@ export function Item4DiffView({ filings }: { filings: CampaignFiling[] }): React
         <div className="diff-view__filings">
           <span>
             Base: {formatFormLabel(base.formType, base.amendmentNo)}{' '}
-            <SecLink url={base.edgarUrl} label="SEC EDGAR ↗" />
+            <EdgarLink url={base.edgarUrl} label="SEC EDGAR ↗" />
           </span>
           <span>
             Compare: {formatFormLabel(compare.formType, compare.amendmentNo)}{' '}
             <span className={`badge badge--branch badge--branch-${compare.classificationBranch}`}>
               {AMENDMENT_BRANCH_LABEL[compare.classificationBranch]}
             </span>{' '}
-            <SecLink url={compare.edgarUrl} label="SEC EDGAR ↗" />
+            <EdgarLink url={compare.edgarUrl} label="SEC EDGAR ↗" />
           </span>
         </div>
         <div className="diff-view__summary tabular" data-testid="diff-summary" aria-live="polite">
@@ -209,13 +221,5 @@ export function Item4DiffView({ filings }: { filings: CampaignFiling[] }): React
         )}
       </div>
     </div>
-  );
-}
-
-function SecLink({ url, label }: { url: string; label: string }) {
-  return (
-    <a className="edgar-link" href={url} target="_blank" rel="noopener noreferrer">
-      {label}
-    </a>
   );
 }

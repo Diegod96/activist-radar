@@ -15,7 +15,6 @@ import {
   type SetStateAction,
 } from 'react';
 import type {
-  ApiEnvelope,
   ClusterOfficerSummary,
   ClustersListData,
   ClustersQueryOptions,
@@ -194,10 +193,10 @@ export function ClustersWorkspace(): ReactElement {
   });
   const result: ClustersResult | undefined = clusters.data;
 
-  const [lastOk, setLastOk] = useState<ApiEnvelope<ClustersListData> | null>(null);
+  const [lastRelease, setLastRelease] = useState<string>();
   useEffect(() => {
     if (result?.kind !== 'ok' || clusters.isPlaceholderData) return;
-    setLastOk(result.envelope);
+    setLastRelease(result.envelope.releaseId);
     if (!urlReleaseId && capturedReleaseId === null) {
       // Pin the first snapshot we read so later filters and drill-downs stay consistent.
       queryClient.setQueryData(['clusters', { ...params, releaseId: result.envelope.releaseId }], result);
@@ -206,9 +205,9 @@ export function ClustersWorkspace(): ReactElement {
   }, [result, clusters.isPlaceholderData, urlReleaseId, capturedReleaseId]);
 
   const conflict = result?.kind === 'evicted' ? result.conflict : null;
-  const envelope = result?.kind === 'ok'
-    ? result.envelope
-    : conflict && lastOk?.releaseId === params.releaseId && params.releaseId === conflict.requestedReleaseId ? lastOk : null;
+  // The drawer belongs to the selected ID, but the list and totals must belong to the current filters.
+  const envelope = result?.kind === 'ok' && !clusters.isPlaceholderData ? result.envelope : null;
+  const detailRelease = envelope?.releaseId ?? (lastRelease === params.releaseId ? lastRelease : undefined);
 
   const isRefreshingLatest = !urlReleaseId && capturedReleaseId === null && clusters.isFetching;
 
@@ -239,7 +238,7 @@ export function ClustersWorkspace(): ReactElement {
   if (result?.kind === 'no_release') return <NoReleaseCard />;
 
   const rows = envelope?.data.clusters ?? EMPTY_CLUSTERS;
-  const titles = envelope?.data.availableTitles ?? [];
+  const titles = result?.kind === 'ok' ? result.envelope.data.availableTitles : [];
   const titleOptions = search.title && !titles.includes(search.title) ? [...titles, search.title] : titles;
 
   return (
@@ -282,7 +281,7 @@ export function ClustersWorkspace(): ReactElement {
           </div>
         )}
 
-        {envelope && <ClusterKpis data={envelope.data} onSelect={(cluster) => setSearch({ cluster })} />}
+        {envelope && <ClusterKpis filtered={hasFilters || Boolean(search.issuer)} data={envelope.data} onSelect={(cluster) => setSearch({ cluster })} />}
 
         <div className="toolbar" role="search">
           <SearchField
@@ -383,18 +382,18 @@ export function ClustersWorkspace(): ReactElement {
               {isRefreshingLatest ? 'Loading latest…' : 'Load latest snapshot'}
             </button>
           </div>
-        ) : clusters.isPending ? (
+        ) : clusters.isPending || clusters.isPlaceholderData ? (
           <div className="empty-card empty-card--loading" role="status" aria-busy="true">
             Loading clusters…
           </div>
         ) : null}
       </div>
 
-      {envelope && search.cluster && (
+      {detailRelease && search.cluster && (
         <ClusterAuditDrawer
           key={search.cluster}
           clusterId={search.cluster}
-          releaseId={envelope.releaseId}
+          releaseId={detailRelease}
           isRefreshingLatest={isRefreshingLatest}
           onLoadLatest={refreshToLatest}
           onClose={() => setSearch({ cluster: undefined })}
@@ -436,7 +435,7 @@ function OpenMarketBadge() {
   );
 }
 
-function ClusterKpis({ data, onSelect }: { data: ClustersListData; onSelect: (id: string) => void }) {
+function ClusterKpis({ data, filtered, onSelect }: { filtered: boolean; data: ClustersListData; onSelect: (id: string) => void }) {
   const { summary } = data;
   const verified = data.clusters.filter((cluster) => cluster.status === 'verified').sort((a, b) => b.totalUsd - a.totalUsd);
   const rows: BreakdownRow[] = verified.slice(0, 3).map((cluster) => ({
@@ -447,27 +446,34 @@ function ClusterKpis({ data, onSelect }: { data: ClustersListData; onSelect: (id
     detail: <span className="subtle">{plural(cluster.distinctOfficerCount, 'officer', 'officers')}</span>,
     onSelect: () => onSelect(cluster.clusterId),
   }));
-  // A filtered list can still carry totals for the entire window.
-  if (summary.verifiedClusters > rows.length) {
-    const value = Math.max(0, summary.totalUsd - rows.reduce((sum, row) => sum + row.value, 0));
+  const total = verified.reduce((sum, cluster) => sum + cluster.totalUsd, 0);
+  if (verified.length > rows.length) {
+    const value = verified.slice(rows.length).reduce((sum, cluster) => sum + cluster.totalUsd, 0);
     rows.push({ id: 'other', label: 'Other verified clusters', value, display: formatUsd(value) });
   }
-
+  const windowLabel = CLUSTER_WINDOW_LABEL[data.window];
+  const single = data.clusters.length === 1 ? data.clusters[0] : undefined;
+  const scope = single ? `${windowLabel} · ${formatDateRange(single.windowStartDate, single.windowEndDate)}` : windowLabel;
+  const withheld = data.clusters.length - verified.length;
   return (
     <section className="cluster-summary" aria-label="Cluster summary">
       <CompactBreakdown
-        title="Reported value"
-        total={formatUsd(summary.totalUsd)}
-        caption={`Verified clusters only · ${CLUSTER_WINDOW_LABEL[data.window]}`}
+        title={filtered ? 'Matching purchase value' : 'Reported value'}
+        total={verified.length ? formatUsd(total) : 'No verified value'}
+        caption={`${scope} · ${plural(verified.length, 'verified cluster', 'verified clusters')} · ${formatCount(withheld)} withheld`}
         rows={rows}
       />
-      <dl className="kpis">
-        <StatCard label="Clusters" value={formatCount(summary.totalClusters)} />
-        <StatCard label="Distinct officers" value={formatCount(summary.totalOfficers)} />
-        <StatCard label="Verified" status="verified" value={formatCount(summary.verifiedClusters)} />
-        <StatCard label="Withheld" status="withheld" value={formatCount(summary.withheldClusters)} />
-        <StatCard label="Open-market verified" value={formatCount(summary.openMarketVerifiedClusters)} />
-      </dl>
+      <details className="cluster-comparison">
+        <summary>All issuers · {windowLabel} · {summary.verifiedClusters ? formatUsd(summary.totalUsd) : 'No verified value'}</summary>
+        <p className="subtle">Unfiltered window. Value includes verified clusters only. Officers count once per verified cluster.</p>
+        <dl className="kpis">
+          <StatCard label="Clusters" value={formatCount(summary.totalClusters)} />
+          <StatCard label="Officer counts summed" value={formatCount(summary.totalOfficers)} />
+          <StatCard label="Verified" status="verified" value={formatCount(summary.verifiedClusters)} />
+          <StatCard label="Withheld" status="withheld" value={formatCount(summary.withheldClusters)} />
+          <StatCard label="Open-market verified" value={formatCount(summary.openMarketVerifiedClusters)} />
+        </dl>
+      </details>
     </section>
   );
 }
@@ -518,8 +524,8 @@ function VerificationCell({ cluster }: { cluster: Form4ClusterSummary }) {
       <div className="cell-badges cell-badges--flush">
         {cluster.status === 'verified' ? (
           <>
-            <span className="badge badge--verified">Verified</span>
-            <NoPlanBadge />
+            <span className="verified">Verified</span>
+            <span className="subtle" data-testid="badge-plan-status" data-plan-status="no_plan_indicated">{FORM4_PLAN_STATUS_LABEL.no_plan_indicated}</span>
           </>
         ) : <WithheldBadge />}
         {cluster.status === 'verified' && cluster.footnoteVerifiedOpenMarket && <OpenMarketBadge />}
@@ -758,6 +764,9 @@ function ClusterAuditDrawer({
 function ClusterDetailBody({ detail }: { detail: Form4ClusterDetail }) {
   const { cluster } = detail;
   const withheld = cluster.status === 'withheld';
+  const asOfTime = Date.parse(cluster.asOfAcceptanceTime);
+  const asOf = detail.trades.filter((trade) => Date.parse(trade.edgarAcceptanceTime) === asOfTime);
+  const dateOnly = asOf.find((trade) => trade.timestampPrecision === 'filing_date');
   const facts = [
     {
       label: 'Officers',
@@ -790,8 +799,10 @@ function ClusterDetailBody({ detail }: { detail: Form4ClusterDetail }) {
           <span className="subtle"> · {CLUSTER_WINDOW_LABEL[cluster.window]}</span>
         </div>
         <div>
-          <span className="subtle">As of SEC acceptance </span>
-          <span className="tabular">{formatDateTime(cluster.asOfAcceptanceTime)}</span>
+          <span className="subtle">{dateOnly ? 'Filing date only' : 'As of SEC acceptance'} </span>
+          <span className="tabular">
+            {dateOnly ? formatFiledDate(dateOnly.filingDate) : asOf.length ? formatDateTime(cluster.asOfAcceptanceTime) : 'Time unavailable'}
+          </span>
         </div>
         <div className="cell-badges">
           {withheld ? <WithheldBadge /> : <NoPlanBadge />}
@@ -995,7 +1006,8 @@ function TradeRow({ trade }: { trade: Form4AttributedTrade }) {
           </blockquote>
         )}
       </td>
-      <td data-label="Source" className="nowrap">
+      <td data-label="Source">
+        <div className="subtle mono">{trade.accession}</div>
         <EdgarLink url={trade.edgarUrl} label="SEC EDGAR ↗" />
       </td>
     </tr>

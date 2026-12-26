@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { getRouteApi, useNavigate } from '@tanstack/react-router';
+import { getRouteApi, Link, useNavigate } from '@tanstack/react-router';
 import {
   createColumnHelper,
   useTable,
@@ -38,6 +38,7 @@ import {
   formatConviction,
   formatCount,
   formatDateTime,
+  formatFiledDate,
   formatDeltaStatusLabel,
   formatForm13fLabel,
   formatPercent,
@@ -52,13 +53,20 @@ import {
 } from './format.ts';
 import { DetailPanel, DrawerMessage } from './detail-panel.tsx';
 import { PinnedSnapshot, ResultsMeta, SearchField } from './filters.tsx';
-import { PivotIssuerButton, TickerPivotBar, useIssuerPivot } from './pivot-bar.tsx';
+import { parseReturnTo, PivotIssuerButton, TickerPivotBar, useIssuerPivot } from './pivot-bar.tsx';
 import { keepSnapshotData, usePinnedRelease, type WorkspaceSearch } from './state.ts';
 import { EdgarLink } from './ui/edgar-link.tsx';
 import { CompactBreakdown, StatCard } from './ui/metrics.tsx';
 import { ARIA_SORT, features, SORT_INDICATOR } from './ui/sorted-table.ts';
 
-const OverlapGraph = lazy(() => import('./overlap-graph.tsx'));
+const OverlapGraph = lazy(() => import('./overlap-graph.tsx').catch(() => ({
+  default: () => (
+    <div className="graph-loading" role="alert">
+      <p>Graph unavailable. Use the pair table and manager cohort below.</p>
+      <button type="button" className="button" onClick={() => window.location.reload()}>Reload to retry</button>
+    </div>
+  ),
+})));
 
 const rootApi = getRouteApi('__root__');
 const SEARCH_DEBOUNCE_MS = 250;
@@ -213,6 +221,7 @@ export function OverlapView(): ReactElement {
   const data = envelope?.data;
   const rows = data?.edges ?? EMPTY_EDGES;
   const managers = data?.managers ?? EMPTY_MANAGERS;
+  const origin = parseReturnTo(search.returnTo);
   const selectedEdgeId = search.edge;
   const selectedManagerCik = search.edge ? undefined : search.manager;
   const activePair = rows.find((edge) => edge.edgeId === (selectedEdgeId ?? previewId))
@@ -235,6 +244,11 @@ export function OverlapView(): ReactElement {
           </p>
         </section>
 
+        {!search.issuer && origin?.to === '/' && (
+          <Link className="pivot-bar__return" to="/" search={{ ...origin.search, releaseId: envelope?.releaseId ?? params.releaseId }}>
+            ← Return to Overview
+          </Link>
+        )}
         {search.issuer && (
           <TickerPivotBar
             issuerCik={search.issuer}
@@ -264,7 +278,15 @@ export function OverlapView(): ReactElement {
           </div>
         )}
 
-        {envelope && <OverlapKpis summary={envelope.data.summary} />}
+        {envelope && (
+          <details className="overlap-metrics">
+            <summary>
+              {formatQuarterLabel(envelope.data.quarter)} · {plural(envelope.data.summary.verifiedManagers, 'verified manager', 'verified managers')}
+              {' · '}{formatCount(envelope.data.summary.withheldManagers)} withheld · More metrics
+            </summary>
+            <OverlapKpis summary={envelope.data.summary} />
+          </details>
+        )}
 
         <div className="toolbar" role="search">
           <SearchField
@@ -337,7 +359,7 @@ export function OverlapView(): ReactElement {
                         <h2 id="overlap-graph-title">Overlap graph</h2>
                         <p className="subtle">Select a line or manager to open its audit.</p>
                       </div>
-                      <Suspense fallback={<div className="graph-loading">Loading overlap graph…</div>}>
+                      <Suspense fallback={<div className="graph-loading" role="status">Loading overlap graph…</div>}>
                         <OverlapGraph
                           edges={rows}
                           managers={managers}
@@ -459,25 +481,35 @@ function OverlapPairBreakdown({ edges, pair, onChange, onOpen }: {
   onChange: (edgeId: string) => void;
   onOpen: (edgeId: string) => void;
 }) {
+  const [expandedPair, setExpandedPair] = useState<string>();
+  const expanded = expandedPair === pair.edgeId;
+  const holdings = expanded ? pair.sharedHoldings : pair.sharedHoldings.slice(0, 4);
   return (
     <CompactBreakdown
       title={pairLabel(pair)}
       total={formatPercent(pair.overlapPct)}
-      caption="Sum of the smaller weight in each shared holding"
-      rows={pair.sharedHoldings.map((holding) => ({
+      caption={`Sum of the smaller weight in each shared holding · ${holdings.length} of ${pair.sharedHoldings.length} shown`}
+      action={<button type="button" className="button button--primary" onClick={() => onOpen(pair.edgeId)}>Open audit →</button>}
+      barValues={pair.sharedHoldings.map((holding) => ({ id: holding.securityId, value: holding.minWeightPct }))}
+      rows={holdings.map((holding) => ({
         id: holding.securityId,
         label: holding.ticker ? <span className="mono">{holding.ticker}</span> : holding.issuerName,
         value: holding.minWeightPct,
         display: formatPercent(holding.minWeightPct),
       }))}
     >
+      {pair.sharedHoldings.length > 4 && (
+        <button type="button" className="link-button" aria-expanded={expanded}
+          onClick={() => setExpandedPair(expanded ? undefined : pair.edgeId)}>
+          {expanded ? 'Show top four holdings' : `Show all ${pair.sharedHoldings.length} holdings`}
+        </button>
+      )}
       <div className="pair-switcher" role="group" aria-label="Compare manager pairs">
         {edges.map((edge) => (
           <button key={edge.edgeId} type="button" aria-pressed={edge.edgeId === pair.edgeId}
             onClick={() => onChange(edge.edgeId)}>{pairLabel(edge)}</button>
         ))}
       </div>
-      <button type="button" className="button button--primary" onClick={() => onOpen(pair.edgeId)}>Open audit →</button>
     </CompactBreakdown>
   );
 }
@@ -605,6 +637,8 @@ function DenominatorsCell({ edge }: { edge: Form13fOverlapEdgeSummary }) {
 }
 
 function SourcesCell({ edge }: { edge: Form13fOverlapEdgeSummary }) {
+  const { sourceMode } = usePinnedRelease();
+  if (sourceMode === 'sample_fixtures') return <span className="source-note">Sample evidence</span>;
   return (
     <div className="sources">
       <EdgarLink url={edge.managerASourceUrl} label={`${shortManagerName(edge.managerAName)} 13F ↗`} />
@@ -737,13 +771,6 @@ function ManagerRoster({
   onSelect: (managerCik: string) => void;
 }) {
   const verified = managers.filter((manager) => manager.status === 'verified').length;
-  const onKeyDown = (event: KeyboardEvent<HTMLLIElement>, managerCik: string) => {
-    if (event.target !== event.currentTarget) return;
-    if (event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault();
-      onSelect(managerCik);
-    }
-  };
   return (
     <section className="manager-roster" aria-labelledby="manager-roster-title" data-testid="manager-roster">
       <div className="section-head">
@@ -765,15 +792,16 @@ function ManagerRoster({
               data-testid="manager-card"
               data-manager-cik={manager.managerCik}
               data-status={manager.status}
-              role="button"
-              tabIndex={0}
-              aria-pressed={selected}
-              onClick={() => onSelect(manager.managerCik)}
-              onKeyDown={(event) => onKeyDown(event, manager.managerCik)}
             >
               <div className="manager-card__head">
                 <div>
-                  <div className="manager-card__name">{manager.managerName}</div>
+                  <button type="button" className="manager-card__name" aria-pressed={selected}
+                    aria-haspopup="dialog" onClick={(event) => {
+                      event.currentTarget.focus({ preventScroll: true });
+                      onSelect(manager.managerCik);
+                    }}>
+                    {manager.managerName}
+                  </button>
                   <div className="subtle mono">CIK {manager.managerCik}</div>
                 </div>
                 <PortfolioStatusBadge manager={manager} />
@@ -1405,14 +1433,16 @@ function FilingAuditTable({ title, filings }: { title: string; filings: Form13fF
                 <tr key={filing.accessionNumber} data-testid="filing-audit-row">
                   <td data-label="Filing">
                     <div>{formatForm13fLabel(filing.formType, filing.amendmentNo)}</div>
+                    <div className="subtle mono">{filing.accessionNumber}</div>
                     <div className="subtle">
                       {filing.amendmentType ? `${AMENDMENT_TYPE_LABEL[filing.amendmentType]} · ` : ''}
                       {filing.contributing ? 'Used for this quarter' : 'Superseded'}
                     </div>
                   </td>
                   <td data-label="Accepted" className="tabular">
-                    {formatDateTime(filing.edgarAcceptanceTime)}
-                    {filing.timestampPrecision === 'filing_date' && <div className="subtle">Filing date only</div>}
+                    {filing.timestampPrecision === 'filing_date'
+                      ? <>{formatFiledDate(filing.edgarAcceptanceTime.slice(0, 10))}<div className="subtle">Filing date only</div></>
+                      : formatDateTime(filing.edgarAcceptanceTime)}
                   </td>
                   <td data-label="Scale check">
                     <span

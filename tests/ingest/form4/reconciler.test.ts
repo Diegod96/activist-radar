@@ -105,6 +105,42 @@ describe('reconcileForm4Amendments: linking', () => {
     expect(result.lines.get(`${ORIGINAL_ACC}:ND:1`)?.supersededByAccession).toBeNull();
   });
 
+  it.each([false, true])('tracks each original across same-day filings and chained corrections (reverse=%s)', (reverse) => {
+    const first = { date: '2026-11-11', shares: 500, price: 51 };
+    const second = { date: '2026-11-12', shares: 700, price: 51 };
+    const other = original([second], { accession: '0001910001-26-000101' });
+    const correction = amendment([
+      { ...second, shares: 800, fn: ['F1'] },
+      { ...first, shares: 600, fn: ['F1'] },
+      { date: '2026-11-10', shares: 400, price: 51, fn: ['F2'] },
+    ], [CORRECT_NOTE, ADD_NOTE]);
+    const next = amendment([
+      { ...second, shares: 900, fn: ['F1'] },
+      { date: '2026-11-10', shares: 450, price: 51, fn: ['F1'] },
+    ], [CORRECT_NOTE], { accession: '0001910001-26-000300', filingDate: '2026-11-17' });
+    const filings = [original([first]), other, correction, next];
+    const { records, lines } = reconcileForm4Amendments(reverse ? filings.reverse() : filings);
+    expect(records.map((r) => [r.action, r.targetLineId, r.originalAccession])).toEqual([
+      ['correct', `${other.accession}:ND:1`, other.accession],
+      ['correct', `${ORIGINAL_ACC}:ND:1`, ORIGINAL_ACC],
+      ['add', null, null],
+      ['correct', `${AMEND_ACC}:ND:1`, other.accession],
+      ['correct', `${AMEND_ACC}:ND:3`, null],
+    ]);
+    expect(lines.get(`${AMEND_ACC}:ND:1`)?.supersededByAccession).toBe(next.accession);
+  });
+
+  it('only attributes untargeted lines to a unique original', () => {
+    const add = amendment([{ date: '2026-11-10', shares: 500, price: 51, fn: ['F2'] }], [ADD_NOTE]);
+    expect(reconcileForm4Amendments([add, base]).records[0]?.originalAccession).toBe(ORIGINAL_ACC);
+    expect(reconcileForm4Amendments([add]).records[0]?.originalAccession).toBeNull();
+    const twin = original([{ date: '2026-11-12', shares: 1500, price: 51 }], { accession: '0001910001-26-000101' });
+    const correction = amendment([{ date: '2026-11-12', shares: 1600, price: 51, fn: ['F1'] }], [CORRECT_NOTE]);
+    expect(reconcileForm4Amendments([base, twin, correction]).records[0]).toMatchObject({
+      action: 'withheld_ambiguous_amendment', originalAccession: null, targetLineId: null,
+    });
+  });
+
   it('keys owner sets by the sorted unique CIK list', () => {
     const joint = makeFiling({ accession: AMEND_ACC, filingDate: '2026-11-16', owners: [CFO, CEO, CFO], lines: [] });
     expect(ownerSetKey(joint)).toBe(`${CEO.cik},${CFO.cik}`);
@@ -163,7 +199,8 @@ describe('reconcileForm4Amendments: Phase A cardinality and injectivity', () => 
       [{ date: '2026-11-11', shares: 900, price: 52, fn: ['F1'], di: 'I' }],
       [{ id: 'F1', text: 'Corrects 700 shares originally reported to 900 shares.' }],
     );
-    expect(reconcileForm4Amendments([base, byShares]).lines.get(`${AMEND_ACC}:ND:1`)?.targetLineId).toBe(`${ORIGINAL_ACC}:ND:2`);
+    const sameOwnership = original(base.transactions.map((tx) => ({ date: tx.transDate, shares: tx.shares!, price: 52, di: 'I' })));
+    expect(reconcileForm4Amendments([sameOwnership, byShares]).lines.get(`${AMEND_ACC}:ND:1`)?.targetLineId).toBe(`${ORIGINAL_ACC}:ND:2`);
 
     const byDirect = amendment([{ date: '2026-11-11', shares: 550, price: 52, fn: ['F1'], di: 'D' }], [CORRECT_NOTE]);
     expect(reconcileForm4Amendments([base, byDirect]).lines.get(`${AMEND_ACC}:ND:1`)?.targetLineId).toBe(`${ORIGINAL_ACC}:ND:1`);
@@ -196,7 +233,10 @@ describe('reconcileForm4Amendments: Phase A cardinality and injectivity', () => 
     expect(result.lines.get(`${AMEND_ACC}:ND:1`)?.action).toBe('withheld_ambiguous_amendment');
     expect(result.lines.get(`${AMEND_ACC}:ND:2`)?.action).toBe('withheld_ambiguous_amendment');
     expect(result.lines.get(`${ORIGINAL_ACC}:ND:1`)?.supersededByAccession).toBeNull();
-    expect(result.records.every((r) => /Non-injective/.test(r.reason))).toBe(true);
+    expect(result.records.map((r) => [r.amendmentLineId, r.reason])).toEqual([
+      [`${AMEND_ACC}:ND:1`, expect.stringMatching(/Non-injective/)],
+      [`${AMEND_ACC}:ND:2`, expect.stringMatching(/Non-injective/)],
+    ]);
   });
 
   it('does not let a footnote mentioning dateOfOrigSub hijack a correction targeting an earlier transDate', () => {

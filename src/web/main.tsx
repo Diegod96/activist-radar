@@ -2,6 +2,7 @@ import { StrictMode, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App, createAppQueryClient, createAppRouter } from './app.tsx';
 import { createDemoHistory } from './demo/history.ts';
+import { RadarMark } from './icons.tsx';
 import './styles.css';
 
 const container = document.getElementById('root');
@@ -13,9 +14,20 @@ const render = (node: ReactNode) => root.render(<StrictMode>{node}</StrictMode>)
 if (import.meta.env.VITE_DEMO_MODE === 'true') {
   const boot = async (): Promise<void> => {
     render(
-      <div className="demo-status" role="status" aria-busy="true">
-        Loading demo snapshot…
-      </div>,
+      <>
+        <header className="masthead" aria-hidden="true">
+          <div className="masthead__inner">
+            <span className="brand"><RadarMark />ActivistRadar</span>
+            <div className="tabs loading-tabs" />
+          </div>
+        </header>
+        <div className="demo-banner loading-banner" aria-hidden="true">Read-only demo</div>
+        <main className="main">
+          <div className="empty-card empty-card--loading" role="status" aria-busy="true">
+            Loading demo snapshot…
+          </div>
+        </main>
+      </>,
     );
     try {
       const { initDemoMode } = await import('./demo/bootstrap.ts');
@@ -32,10 +44,7 @@ if (import.meta.env.VITE_DEMO_MODE === 'true') {
       render(
         <div className="demo-status demo-status--error" role="alert">
           <h1>Demo snapshot unavailable</h1>
-          <p>
-            <code>demo-snapshot.json</code> could not be loaded, so the read-only demo cannot start. Check your
-            connection and try again.
-          </p>
+          <p>The read-only demo could not start. Check your connection and try again.</p>
           <button type="button" className="button button--primary" onClick={() => void boot()}>
             Retry
           </button>

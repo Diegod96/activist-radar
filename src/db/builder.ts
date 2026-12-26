@@ -22,6 +22,7 @@ import {
   ExhibitBlockSchema,
   FilingExhibitSchema,
   OverviewItemSchema,
+  overviewIssuerCik,
   ReleaseManifestSchema,
   ReportingPersonSchema,
   Schedule13dFormTypeSchema,
@@ -47,9 +48,16 @@ import {
   type SnapshotSourceMode,
 } from '../shared/contracts.ts';
 import { canonicalJson, sha256Buffer, sha256File } from '../shared/hash.ts';
-import { reconstructCampaignAndCacheKey, type ReconstructCampaignInput } from '../ingest/13d/state-machine.ts';
+import { deriveParserConfigDigest, reconstructCampaignAndCacheKey, type ReconstructCampaignInput } from '../ingest/13d/state-machine.ts';
 import { CLUSTER_WINDOWS, buildForm4Clusters, type Form4ClusterBuild } from '../ingest/form4/clusters.ts';
-import { tryParsePinnedAiProfile } from '../shared/ai-profile.ts';
+import { verifyThesisExtraction } from '../ai/schemas.ts';
+import {
+  RECONSTRUCTION_VERSION,
+  THESIS_13D_PROMPT_VERSION,
+  THESIS_13D_SCHEMA_VERSION,
+  VERIFIER_VERSION,
+  tryParsePinnedAiProfile,
+} from '../shared/ai-profile.ts';
 import { parseForm13fBundle } from '../ingest/13f/bundle-codec.ts';
 import { managerQuarterKey, run13fPipeline, type Computed13fCohort, type Evaluate13fBundleOptions } from '../ingest/13f/index.ts';
 import { parseCompanyTickersJson, type CompanyTickerEntry } from '../ingest/13f/bulk-tsv-parser.ts';
@@ -400,7 +408,7 @@ async function pathExists(path: string): Promise<boolean> {
 
 function computeOverviewStats(items: ReadonlyArray<OverviewItem>): ReleaseManifest['stats'] {
   return {
-    watchlistCount: new Set(items.map((item) => item.issuerCik)).size,
+    watchlistCount: new Set(items.flatMap((item) => overviewIssuerCik(item) ?? [])).size,
     withheldCount: items.filter((item) => item.status === 'withheld').length,
     filingCount: items.length,
   };
@@ -450,6 +458,7 @@ async function publishRelease(
     filingCoverage,
     activeAiProfile: selection.activeAiProfile,
     inputs: selection.inputs,
+    watchlistCountMode: 'issuers',
     stats,
   });
 
@@ -1047,15 +1056,32 @@ function resolveCampaignExtraction(
   if (sidecar.campaignKey !== campaignKey) {
     throw new Error(`Extraction sidecar ${path} is for campaign ${sidecar.campaignKey}, expected ${campaignKey}`);
   }
+  const expected = {
+    aiProfile: profile,
+    extractionScope: detail.campaign.extractionScope,
+    schemaVersion: THESIS_13D_SCHEMA_VERSION,
+    promptVersion: THESIS_13D_PROMPT_VERSION,
+    verifierVersion: VERIFIER_VERSION,
+    reconstructionVersion: RECONSTRUCTION_VERSION,
+    parserConfigDigest: deriveParserConfigDigest(detail),
+    ...(pinned && {
+      provider: pinned.provider,
+      configuredPinnedModelId: pinned.configuredPinnedModelId,
+      structuredOutputMethod: pinned.structuredOutputMethod,
+      generationParams: pinned.generationParams,
+    }),
+  };
+  const context = `Extraction sidecar ${path} (campaign ${campaignKey})`;
+  for (const key of Object.keys(expected) as (keyof typeof expected)[]) {
+    if (canonicalJson(sidecar[key]) !== canonicalJson(expected[key])) {
+      throw new Error(`${context} has inconsistent ${key}`);
+    }
+  }
   if (sidecar.status === 'citations_valid') {
     const allowed = new Set(detail.currentActiveEvidence.map((p) => p.id));
-    for (const [index, catalyst] of sidecar.catalysts.entries()) {
-      const unknown = catalyst.paragraphIds.filter((id) => !allowed.has(id));
-      if (unknown.length > 0) {
-        throw new Error(
-          `Extraction sidecar ${path} (campaign ${campaignKey}) catalyst ${index} cites paragraph(s) outside current evidence: ${unknown.join(', ')}`,
-        );
-      }
+    const result = verifyThesisExtraction({ catalysts: sidecar.catalysts }, sidecar.refusalReason, allowed);
+    if (!result.ok) {
+      throw new Error(`${context} failed citation verification: ${result.errors.join('; ')}`);
     }
   }
   return {
@@ -1141,7 +1167,7 @@ function form4ClusterOverviewItem(detail: Form4ClusterDetail): OverviewItem {
     filedAt: c.latestFilingDate,
     status: verified ? 'verified' : 'withheld',
     withheldReason: verified ? null : `${reasons.join(' ')} Review the filing on EDGAR.`,
-    edgarUrl: c.latestEdgarUrl,
+    edgarUrl: c.latestEdgarUrl.startsWith('urn:activist-radar:sample:') ? null : c.latestEdgarUrl,
   });
 }
 
@@ -1164,15 +1190,30 @@ function form13fOverviewItems(cohort: Computed13fCohort): OverviewItem[] {
   const managersByCik = new Map<string, Form13fManagerSummary>(
     cohort.managers.filter((m) => m.quarterLabel === latest).map((m) => [m.managerCik, m]),
   );
-  const filedDate = (...ciks: string[]) =>
-    ciks
-      .map((cik) => managersByCik.get(cik)?.latestAcceptanceTime.slice(0, 10) ?? '')
-      .sort(comparePaths)
-      .at(-1)!;
+  function hasExactAcceptance(manager: Form13fManagerSummary): boolean {
+    const filings = cohort.filingsByManagerQuarter.get(managerQuarterKey(manager.managerCik, manager.quarterLabel));
+    return filings?.find((f) =>
+      f.sourceUrl === manager.latestSourceUrl && f.edgarAcceptanceTime === manager.latestAcceptanceTime
+    )?.timestampPrecision === 'acceptance_datetime';
+  }
+
+  function pairSource(a: Form13fManagerSummary, b: Form13fManagerSummary): Form13fManagerSummary {
+    const exactA = hasExactAcceptance(a);
+    const exactB = hasExactAcceptance(b);
+    if (exactA && exactB) return Date.parse(b.latestAcceptanceTime) > Date.parse(a.latestAcceptanceTime) ? b : a;
+    const dayA = a.latestAcceptanceTime.slice(0, 10);
+    const dayB = b.latestAcceptanceTime.slice(0, 10);
+    if (dayA !== dayB) return dayB > dayA ? b : a;
+    // A synthetic clock cannot establish same-day order. Cite the exact observation when available.
+    return exactB ? b : a;
+  }
 
   const items: OverviewItem[] = [];
   for (const edge of cohort.edgesAll.filter((e: Form13fOverlapEdgeSummary) => e.quarterLabel === latest)) {
     const top = edge.sharedHoldings[0]!;
+    const a = managersByCik.get(edge.managerACik)!;
+    const b = managersByCik.get(edge.managerBCik)!;
+    const source = pairSource(a, b);
     items.push(
       OverviewItemSchema.parse({
         id: `13f:edge:${edge.edgeId}`,
@@ -1181,10 +1222,10 @@ function form13fOverviewItems(cohort: Computed13fCohort): OverviewItem[] {
         issuerName: top.issuerName,
         pillar: '13f',
         headline: `${shortManagerName(edge.managerAName)} and ${shortManagerName(edge.managerBName)} overlap ${pct1(edge.overlapPct)} across ${edge.sharedHoldingCount} shared holding${edge.sharedHoldingCount === 1 ? '' : 's'} (${latest} 13F)`,
-        filedAt: filedDate(edge.managerACik, edge.managerBCik),
+        filedAt: source.latestAcceptanceTime.slice(0, 10),
         status: 'verified',
         withheldReason: null,
-        edgarUrl: edge.managerASourceUrl,
+        edgarUrl: source.latestSourceUrl,
       }),
     );
   }
@@ -1198,7 +1239,7 @@ function form13fOverviewItems(cohort: Computed13fCohort): OverviewItem[] {
         issuerName: m.managerName,
         pillar: '13f',
         headline: `${m.managerName} ${m.quarterLabel} 13F portfolio withheld from overlap`,
-        filedAt: filedDate(m.managerCik),
+        filedAt: m.latestAcceptanceTime.slice(0, 10),
         status: 'withheld',
         withheldReason: m.withheldReason,
         edgarUrl: m.latestSourceUrl,

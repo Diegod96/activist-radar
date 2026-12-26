@@ -410,7 +410,7 @@ describe('/clusters table', () => {
     expect(kpis.textContent).toContain('Clusters3');
     expect(kpis.textContent).toContain('Verified2');
     expect(kpis.textContent).toContain('Withheld1');
-    expect(kpis.textContent).toContain('Distinct officers6');
+    expect(kpis.textContent).toContain('Officer counts summed6');
     expect(kpis.textContent).toContain('Reported value$1,150,000');
     expect(kpis.textContent).toContain('Open-market verified1');
 
@@ -778,6 +778,7 @@ describe('/clusters edge states', () => {
     expect(banner.textContent).toContain('Your search, filters and selected cluster are kept.');
     expect(api.listCalls().at(-1)!.searchParams.get('releaseId')).toBe('rel-a');
     expect(searchBox.value).toBe('acme');
+    expect(screen.queryByLabelText('Cluster summary')).toBeNull();
     expect(within(screen.getByTestId('cluster-audit-drawer')).getByRole('heading', { name: 'Acme Corp' })).toBeTruthy();
     expect(router.state.location.search).toMatchObject({ q: 'acme', status: 'verified', cluster: ACME_ID });
 
@@ -793,4 +794,33 @@ describe('/clusters edge states', () => {
     expect(within(screen.getByTestId('cluster-audit-drawer')).getByRole('heading', { name: 'Acme Corp' })).toBeTruthy();
     expect(router.state.location.search).toMatchObject({ q: 'acme', status: 'verified', cluster: ACME_ID });
   });
+});
+
+it('separates filtered verified value from all issuers in the same window', async () => {
+  const snapshot = list('rel-a', ALL);
+  snapshot.data.clusters = [ACME];
+  stubApi({ clusters: () => json(snapshot), current: current('rel-a') });
+  renderClusters('/clusters?issuer=0000320193');
+  const summary = await screen.findByLabelText('Cluster summary');
+  expect(summary.querySelector('.breakdown__total')?.textContent).toBe('$250,000');
+  expect(summary.textContent).toContain('14 days');
+  expect(summary.textContent).toContain('All issuers');
+  expect(summary.textContent).toContain('$1,150,000');
+  expect(summary.textContent).not.toContain('Other verified clusters');
+});
+
+it('keeps date-only Form 4 evidence local and distinguishes withheld value from zero', async () => {
+  const data = { ...GLOBEX_DETAIL, trades: [trade({
+    tradeId: 'dated', transDate: '2026-11-13', filingDate: '2026-11-14',
+    timestampPrecision: 'filing_date', edgarAcceptanceTime: GLOBEX_DETAIL.cluster.asOfAcceptanceTime,
+    edgarUrl: 'urn:activist-radar:sample:dated',
+  })] };
+  stubApi({ clusters: listFor('rel-a'), detail: () => json({ releaseId: 'rel-a', builtAt: BUILT_AT, data }),
+    current: () => json(health('rel-a', { sourceMode: 'sample_fixtures' })) });
+  renderClusters('/clusters?status=withheld');
+  const drawer = await selectCluster('Globex Holdings');
+  expect(screen.getByLabelText('Cluster summary').querySelector('.breakdown__total')?.textContent).toBe('No verified value');
+  expect(drawer.textContent).toContain('Filing date only Nov 14, 2026');
+  expect(drawer.textContent).toContain(data.trades[0]!.accession);
+  expect(drawer.querySelector('a[href]')).toBeNull();
 });

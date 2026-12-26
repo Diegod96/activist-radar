@@ -150,7 +150,7 @@ export function TickerPivotBar({
       pillar: '13f',
       label: (count) => `13F Overlap (${count} ${counts?.['13f'] === 1 ? 'holder' : 'holders'})`,
     },
-    { pillar: 'form4', label: (count) => `Form 4 Clusters (${count})` },
+    { pillar: 'form4', label: (count) => `Form 4 Clusters (${count} across all windows)` },
     { pillar: '13d', label: (count) => `13D Campaigns (${count})` },
   ];
 
@@ -180,7 +180,7 @@ export function TickerPivotBar({
       <nav className="pivot-bar__links" aria-label="Pivot this issuer across pillars">
         {pillars.map(({ pillar, label }) => {
           const active = pillar === activePillar;
-          const count = counts ? formatCount(counts[pillar]) : '…';
+          const count = counts ? formatCount(counts[pillar]) : pivot.isPending ? '…' : 'unavailable';
           return (
             <Link
               key={pillar}

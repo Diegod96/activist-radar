@@ -292,13 +292,54 @@ describe('Phase 2 Schedule 13D extraction join', () => {
     expect((await manager.getCampaigns({ extractionStatus: 'pending_extraction' })).data.campaigns).toHaveLength(ALL_INPUTS.length);
   });
 
+  it('accepts an empty verified catalyst list for a campaign with evidence', async () => {
+    const dataDir = await makeDataDir();
+    const empty = makeSidecar(STARBOARD_INPUT, 'citations_valid', []);
+    await writeData(dataDir, sidecarRel(empty.cacheKey), empty);
+    await buildRelease({ dataDir, sourceMode: 'sample_fixtures', releaseId: 'rel-empty', activeAiProfile: PROFILE });
+    const manager = await startManager(dataDir);
+    expect((await manager.getCampaignDetail(STARBOARD))!.data.extraction).toMatchObject({ status: 'citations_valid', catalysts: [] });
+  });
+
   it.each([
     [
       'cites a paragraph outside current evidence',
       () => makeSidecar(STARBOARD_INPUT, 'citations_valid', [
         { ...STARBOARD_CATALYSTS[0]!, paragraphIds: ['0000921895-25-000214:item4:1'] }, // superseded paragraph
       ]),
-      /cites paragraph\(s\) outside current evidence: 0000921895-25-000214:item4:1/,
+      /campaign 0001944048:0001517137.*0000921895-25-000214:item4:1.*allowed paragraph IDs/,
+    ],
+    [
+      'duplicates a citation',
+      () => makeSidecar(STARBOARD_INPUT, 'citations_valid', [
+        { ...STARBOARD_CATALYSTS[0]!, paragraphIds: Array(2).fill(STARBOARD_CATALYSTS[0]!.paragraphIds[0]) },
+      ]),
+      /duplicate paragraph ID/,
+    ],
+    [
+      'exceeds the catalyst limit',
+      () => makeSidecar(STARBOARD_INPUT, 'citations_valid', Array(21).fill(STARBOARD_CATALYSTS[0])),
+      /catalysts.*20/,
+    ],
+    [
+      'misstates the profile',
+      () => ({ ...makeSidecar(STARBOARD_INPUT, 'citations_valid', []), aiProfile: OTHER_PROFILE }),
+      /aiProfile/,
+    ],
+    [
+      'misstates pinned model metadata',
+      () => ({ ...makeSidecar(STARBOARD_INPUT, 'citations_valid', []), configuredPinnedModelId: OTHER_PROFILE }),
+      /configuredPinnedModelId/,
+    ],
+    [
+      'reports a refusal as verified',
+      () => ({ ...makeSidecar(STARBOARD_INPUT, 'citations_valid', []), refusalReason: 'unavailable' }),
+      /Model refused/,
+    ],
+    [
+      'misstates the scope',
+      () => ({ ...makeSidecar(STARBOARD_INPUT, 'citations_valid', []), extractionScope: 'incremental_amendment_only' }),
+      /extractionScope/,
     ],
     [
       'declares a different cacheKey',

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { QueryClient } from '@tanstack/react-query';
 import { createMemoryHistory } from '@tanstack/react-router';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   ApiEnvelope,
@@ -34,6 +34,8 @@ import { buildOverlapElements } from '../../src/web/overlap-graph.tsx';
 import { buildReturnToPath, parseReturnTo } from '../../src/web/pivot-bar.tsx';
 import { validateWorkspaceSearch } from '../../src/web/state.ts';
 import { health } from './helpers.ts';
+const graphRenderer = vi.hoisted(() => vi.fn());
+vi.mock('cytoscape', () => ({ default: graphRenderer }));
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -842,7 +844,9 @@ describe('/overlap ranked table', () => {
     expect(within(elliott).getByTestId('badge-portfolio-status').textContent).toBe('Verified');
     expect(elliott.textContent).toContain('$1,965,000,000');
 
-    fireEvent.click(icahn);
+    const trigger = within(icahn).getByRole('button', { name: 'Carl C. Icahn' });
+    expect(within(icahn).getByRole('link').closest('button, [role="button"]')).toBeNull();
+    fireEvent.click(trigger);
     const drawer = await screen.findByTestId('manager-holdings-drawer');
     await waitFor(() => within(drawer).getByRole('heading', { name: 'Carl C. Icahn' }));
     expect(within(drawer).getByTestId('withheld-callout').textContent).toContain(ICAHN_REASON);
@@ -921,6 +925,15 @@ describe('/overlap audit drawers', () => {
     fireEvent.click(within(graph).getAllByTestId('graph-edge-button').find((b) => b.dataset.edgeId === EDGE_SS)!);
     await waitFor(() => expect(router.state.location.search).toMatchObject({ edge: EDGE_SS }));
     expect(await screen.findByText('This manager pair is not in the current snapshot')).toBeTruthy();
+  });
+
+  it('restores focus to the selected manager when a direct link has no opener', async () => {
+    stubApi();
+    renderApp(`/overlap?manager=${ELLIOTT}`);
+    const drawer = await screen.findByTestId('manager-holdings-drawer');
+    const button = await screen.findByRole('button', { name: 'Elliott Investment Management L.P.', pressed: true });
+    fireEvent.keyDown(drawer, { key: 'Escape' });
+    await waitFor(() => expect(document.activeElement).toBe(button));
   });
 
   it('shows manager holdings with split-adjusted share % and weight bps, split badges and exited positions', async () => {
@@ -1070,7 +1083,7 @@ describe('cross-pillar ticker pivot', () => {
     let bar = await screen.findByTestId('ticker-pivot-bar');
     await waitFor(() => expect(within(bar).getByTestId('pivot-link-13f').textContent).toBe('13F Overlap (3 holders)'));
     expect(within(bar).getByTestId('pivot-issuer-badge').textContent).toContain(`KVUE · Kenvue Inc · CIK ${ISSUER.KVUE}`);
-    expect(within(bar).getByTestId('pivot-link-form4').textContent).toBe('Form 4 Clusters (1)');
+    expect(within(bar).getByTestId('pivot-link-form4').textContent).toBe('Form 4 Clusters (1 across all windows)');
     expect(within(bar).getByTestId('pivot-link-13d').textContent).toBe('13D Campaigns (1)');
     expect(within(bar).getByTestId('pivot-link-13f').getAttribute('aria-current')).toBe('page');
     expect(api.pivotCalls().at(-1)!.pathname).toBe(`/api/tickers/${ISSUER.KVUE}/pivot`);
@@ -1146,9 +1159,90 @@ describe('cross-pillar ticker pivot', () => {
     stubApi();
     renderApp(`/overlap?issuer=${ISSUER.ACMI}`);
     const bar = await screen.findByTestId('ticker-pivot-bar');
-    await waitFor(() => expect(within(bar).getByTestId('pivot-link-form4').textContent).toBe('Form 4 Clusters (0)'));
+    await waitFor(() => expect(within(bar).getByTestId('pivot-link-form4').textContent).toBe('Form 4 Clusters (0 across all windows)'));
     expect(bar.textContent).toContain('This issuer has no 13F, Form 4 or 13D records in this snapshot.');
     expect(within(bar).queryByTestId('pivot-return')).toBeNull();
     expect(within(bar).getByTestId('pivot-issuer-badge').textContent).toContain(`CIK ${ISSUER.ACMI}`);
   });
+});
+
+it('shows calendar dates without a surrogate clock and keeps exact acceptance times', async () => {
+  const data = edgeDetail(false);
+  data.managerAFilings[0] = filing(ELLIOTT, { accessionNumber: ELLIOTT + '-26-000009',
+    timestampPrecision: 'filing_date', edgarAcceptanceTime: '2026-08-14T23:59:59Z' });
+  stubApi({ edge: () => json({ releaseId: 'rel-a', builtAt: BUILT_AT, data }) });
+  renderApp();
+  const drawer = await openEdge();
+  const audits = await within(drawer).findAllByTestId('filing-audit-row');
+  expect(audits[0]!.querySelector('[data-label="Accepted"]')?.textContent).toBe('Aug 14, 2026Filing date only');
+  expect(audits[1]!.querySelector('[data-label="Accepted"]')?.textContent).toMatch(/\d+:\d+/);
+});
+
+it.each(['/overlap', '/campaigns', '/clusters', '/'])('only shares a visible status filter from %s', async (path) => {
+  stubApi();
+  renderApp(`${path}?status=withheld`);
+  const nav = await screen.findByRole('navigation', { name: 'Workspace sections' });
+  for (const name of ['Overview', 'Form 4 Clusters']) {
+    const href = within(nav).getByRole('link', { name }).getAttribute('href')!;
+    expect(href.includes('status=withheld')).toBe(path === '/' || path === '/clusters');
+  }
+});
+
+it('returns to the exact graph list button and drops unrelated evidence status on navigation', async () => {
+  stubApi();
+  const { router } = renderApp('/clusters?status=withheld');
+  fireEvent.click(await screen.findByRole('link', { name: '13F Overlap' }));
+  const graph = await screen.findByTestId('overlap-graph');
+  expect(router.state.location.search.status).toBeUndefined();
+  const button = within(graph).getAllByTestId('graph-edge-button').find((item) => item.dataset.edgeId === EDGE_ES)!;
+  button.focus();
+  fireEvent.click(button);
+  const drawer = await screen.findByTestId('edge-audit-drawer');
+  fireEvent.keyDown(drawer, { key: 'Escape' });
+  await waitFor(() => expect(document.activeElement).toBe(button));
+});
+
+it('restores the canvas after consecutive edge and manager taps and refreshes changed node labels', async () => {
+  vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue('Canvas test');
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({} as CanvasRenderingContext2D);
+  const collection = {
+    removeClass: vi.fn(), addClass: () => collection, connectedNodes: () => collection,
+    connectedEdges: () => collection, union: () => collection, nonempty: () => false,
+  };
+  const on = vi.fn();
+  const cy = { on, destroy: vi.fn(), elements: () => collection, collection: () => collection, getElementById: () => collection };
+  graphRenderer.mockReturnValue(cy);
+  stubApi({ overlap: (url) => {
+    const list = overlapList('rel-a', new URL(url.pathname, url.origin));
+    if (url.searchParams.has('q')) list.data.managers[0]!.managerName = 'Renamed Manager';
+    return json(list);
+  } });
+  const { router } = renderApp();
+  const canvas = await screen.findByRole('img', { name: /Pair and manager audits/ });
+  for (const id of [EDGE_ES, ELLIOTT]) {
+    const tap = on.mock.calls.find(([event]) => event === 'tap')![2];
+    await act(async () => tap({ target: { id: () => id, isNode: () => id === ELLIOTT } }));
+    const drawer = await screen.findByRole('dialog');
+    fireEvent.keyDown(drawer, { key: 'Escape' });
+    await waitFor(() => expect(document.activeElement).toBe(canvas));
+  }
+  const calls = graphRenderer.mock.calls.length;
+  await router.navigate({ to: '/overlap', search: { q: 'a' } });
+  await waitFor(() => expect(graphRenderer.mock.calls.length).toBeGreaterThan(calls));
+  expect(JSON.stringify(graphRenderer.mock.calls.at(-1)?.[0]?.elements)).toContain('Renamed');
+});
+
+it('keeps all holdings in the total and bar while expanding the ranked contributors', async () => {
+  stubApi();
+  renderApp();
+  await rows();
+  const expand = screen.getByRole('button', { name: 'Show all 5 holdings' });
+  const breakdown = expand.closest('section')!;
+  expect(breakdown.querySelectorAll('.breakdown__rows > div')).toHaveLength(4);
+  expect(breakdown.querySelectorAll('.breakdown__bar i')).toHaveLength(5);
+  expect(breakdown.querySelector('.breakdown__total')?.textContent).toBe('42.5%');
+  fireEvent.click(expand);
+  expect(breakdown.querySelectorAll('.breakdown__rows > div')).toHaveLength(5);
+  expect(breakdown.querySelector('.breakdown__total')?.textContent).toBe('42.5%');
+  expect(breakdown.querySelector('.breakdown__rows')?.getAttribute('tabindex')).toBe('0');
 });

@@ -147,7 +147,11 @@ describe('parseForm13fZip', () => {
   });
 
   it('marks every manager as seed without seedCiks, and drops peers with includeNonSeed: false', () => {
-    expect(parseTables(TABLES).every((f) => f.isSeedCohort)).toBe(true);
+    expect(parseTables(TABLES).map((f) => [f.accessionNumber, f.isSeedCohort])).toEqual([
+      ['0001791786-26-000010', true],
+      ['0001791786-26-000011', true],
+      ['0001900099-26-000001', true],
+    ]);
     const seedOnly = parseTables(TABLES, { seedCiks: new Set([SEED]), includeNonSeed: false });
     expect(seedOnly.map((f) => f.managerCik)).toEqual([SEED, SEED]);
   });
@@ -329,10 +333,26 @@ describe('enrichAcceptanceTimesFromSubmissions', () => {
     for (const f of enriched) Form13fFilingRawInputSchema.parse(f);
   });
 
+  it.each(['2026-11-14', '2026-11-14T12:00:00', '2026-02-30T12:00:00Z', null])(
+    'keeps the filing date and any previously known instant for incomplete or invalid acceptance %s',
+    (time) => {
+      const filings = parseTables(TABLES);
+      const recent = { accessionNumber: [filings[0]!.accessionNumber], acceptanceDateTime: [time] };
+      const source = { [SEED]: { filings: { recent } } };
+      expect(enrichAcceptanceTimesFromSubmissions(filings, source)).toEqual(filings);
+      const exact = enrichAcceptanceTimesFromSubmissions(filings, {
+        [SEED]: { filings: { recent: { ...recent, acceptanceDateTime: ['2026-11-14T00:00:00-05:00'] } } },
+      });
+      expect(exact[0]).toMatchObject({ timestampPrecision: 'acceptance_datetime', edgarAcceptanceTime: '2026-11-14T05:00:00.000Z' });
+      expect(enrichAcceptanceTimesFromSubmissions(exact, source)).toEqual(exact);
+    },
+  );
+
   it('accepts a Map and ignores malformed submissions JSON', () => {
     const filings = parseTables(TABLES);
     const enriched = enrichAcceptanceTimesFromSubmissions(filings, new Map([[SEED, { filings: {} }]]));
-    expect(enriched.every((f) => f.timestampPrecision === 'filing_date')).toBe(true);
+    expect(filings).toHaveLength(3);
+    expect(enriched).toEqual(filings);
   });
 });
 

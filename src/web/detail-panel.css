@@ -203,3 +203,54 @@
   .detail-sheet__content td:is([data-label="Holding"], [data-label="Status"], [data-label="Text quality"]),
   .detail-sheet__content .overlap-holdings-table td:last-child { grid-column: 1 / -1; }
 }
+
+.campaign-detail .citation-chip {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
+.campaign-detail .citation-chip__inspect,
+.campaign-detail .citation-chip .edgar-link,
+.campaign-detail .paragraph .edgar-link {
+  display: inline-flex;
+  align-items: center;
+  min-width: 24px;
+  min-height: 32px;
+  margin-block: 0;
+  overflow-wrap: anywhere;
+}
+
+.campaign-detail .paragraph {
+  scroll-margin-block: 12px;
+  overflow-wrap: anywhere;
+}
+
+.campaign-detail .paragraph:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+.paragraph__return,
+.paragraph__id {
+  display: block;
+  margin-top: 8px;
+}
+
+.paragraph__id summary {
+  cursor: pointer;
+  min-height: 24px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .detail-sheet[open],
+  .detail-sheet[open]::backdrop {
+    animation: none;
+  }
+}
+
+.campaign-summary > summary {
+  cursor: pointer;
+  padding-block: 8px;
+  color: var(--ink-2);
+  font-size: 14px;
+}

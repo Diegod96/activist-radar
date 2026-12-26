@@ -6,6 +6,7 @@ import {
   Link,
   Outlet,
   RouterProvider,
+  useLocation,
   type RouterHistory,
 } from '@tanstack/react-router';
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
@@ -151,7 +152,7 @@ function DemoBanner({ demoMode }: { demoMode: DemoModeInfo }): ReactElement {
     <section className="demo-banner" aria-label="Interactive demo tour" data-testid="demo-banner">
       <div className="demo-banner__meta">
         <strong>Read-only demo</strong>
-        {demoMode.sourceMode === 'sample_fixtures' && <small>Simulated filings</small>}
+        {demoMode.sourceMode === 'sample_fixtures' && <small>Simulated filings and theses</small>}
         <span>{demoMode.sourceMode === 'sample_fixtures' ? 'Includes simulated filings and thesis summaries' : 'Interactive Demo'}</span>
       </div>
       <Disclosure summary={<><Icon name="tour" size={16} /> Guided tour</>}>
@@ -166,7 +167,7 @@ function DemoBanner({ demoMode }: { demoMode: DemoModeInfo }): ReactElement {
                 title={overlap.label}
                 data-testid="tour-chip-overlap"
               >
-                Explore 13F Overlap Graph
+                Audit a 13F pair
               </Link>
             )}
             {campaign && (
@@ -201,14 +202,19 @@ function DemoBanner({ demoMode }: { demoMode: DemoModeInfo }): ReactElement {
   );
 }
 
+function supportsStatus(path: string): boolean {
+  return path === '/' || path === '/clusters' || path === '/clusters/';
+}
+
 function Layout(): ReactElement {
+  const from = useLocation({ select: (location) => location.pathname });
   const demoMode = useContext(DemoModeContext);
   const { releaseId } = rootRoute.useSearch();
   const [capturedReleaseId, setCapturedReleaseId] = useState<string | null>(null);
   const status = useSnapshotStatus(releaseId ?? capturedReleaseId ?? undefined);
   const pinned = useMemo(() => ({
-    capturedReleaseId, setCapturedReleaseId, filingCoverage: status.filingCoverage ?? null,
-  }), [capturedReleaseId, status.filingCoverage]);
+    capturedReleaseId, setCapturedReleaseId, sourceMode: demoMode?.sourceMode ?? status.sourceMode, filingCoverage: status.filingCoverage ?? null,
+  }), [capturedReleaseId, status.filingCoverage, status.sourceMode, demoMode]);
   return (
     <PinnedReleaseContext.Provider value={pinned}>
       <SnapshotSourceContext.Provider value={status.label}>
@@ -225,7 +231,11 @@ function Layout(): ReactElement {
                 <Link
                   key={item.to}
                   to={item.to}
-                  search={(prev: WorkspaceSearch) => ({ q: prev.q, status: prev.status, releaseId: prev.releaseId })}
+                  search={(prev: WorkspaceSearch) => ({
+                    q: prev.q,
+                    status: supportsStatus(from) && supportsStatus(item.to) ? prev.status : undefined,
+                    releaseId: prev.releaseId,
+                  })}
                   aria-label={item.label}
                   className="tabs__link"
                   activeProps={{ className: 'tabs__link tabs__link--active', 'aria-current': 'page' }}

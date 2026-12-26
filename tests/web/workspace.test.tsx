@@ -198,7 +198,7 @@ describe('analyst workspace edge states', () => {
 
     const dialog = screen.getByRole('dialog', { name: 'Filing detail' });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Return to latest' }));
-    await screen.findByText('Loading filings…');
+    await screen.findByText('Loading results…');
     expect(api.overviewCalls().at(-1)!.searchParams.get('releaseId')).toBeNull();
     expect(screen.queryByTestId('evidence-row')).toBeNull();
     expect(screen.queryByTestId('evidence-drawer')).toBeNull();
@@ -246,16 +246,16 @@ describe('analyst workspace edge states', () => {
     renderWorkspace('/?q=zzz&status=verified');
 
     const empty = await screen.findByTestId('empty-no-matches');
-    expect(empty.textContent).toContain('No filings match these filters');
+    expect(empty.textContent).toContain('No results match these filters');
     expect(empty.textContent).toContain('Search “zzz”');
     expect(empty.textContent).toContain('Status: Verified');
-    expect((screen.getByRole('searchbox', { name: 'Search filings' }) as HTMLInputElement).value).toBe('zzz');
+    expect((screen.getByRole('searchbox', { name: 'Search results' }) as HTMLInputElement).value).toBe('zzz');
 
     fireEvent.click(within(empty).getByRole('button', { name: 'Reset filters' }));
 
     expect(await screen.findAllByTestId('evidence-row')).toHaveLength(2);
     expect(screen.queryByTestId('empty-no-matches')).toBeNull();
-    expect((screen.getByRole('searchbox', { name: 'Search filings' }) as HTMLInputElement).value).toBe('');
+    expect((screen.getByRole('searchbox', { name: 'Search results' }) as HTMLInputElement).value).toBe('');
     const last = api.overviewCalls().at(-1)!;
     expect(last.searchParams.get('q')).toBeNull();
     expect(last.searchParams.get('status')).toBeNull();
@@ -348,7 +348,7 @@ describe('analyst workspace edge states', () => {
     expect((await screen.findByTestId('evidence-drawer')).textContent).toContain('Acme Corp');
 
     // Searching re-queries the pinned rel-a, which has since been evicted.
-    const searchBox = screen.getByRole('searchbox', { name: 'Search filings' });
+    const searchBox = screen.getByRole('searchbox', { name: 'Search results' });
     fireEvent.change(searchBox, { target: { value: 'acme' } });
 
     const banner = await screen.findByTestId('banner-release-expired');
@@ -419,7 +419,7 @@ describe('analyst workspace edge states', () => {
     await screen.findByTestId('banner-release-expired');
     const expiredCard = await screen.findByTestId('empty-release-expired');
     expect(expiredCard.textContent).toContain('Snapshot no longer available');
-    expect(screen.queryByText('Loading filings…')).toBeNull();
+    expect(screen.queryByText('Loading results…')).toBeNull();
 
     fireEvent.click(within(expiredCard).getByRole('button', { name: 'Load latest snapshot' }));
     expect(await screen.findAllByTestId('evidence-row')).toHaveLength(2);
@@ -514,44 +514,44 @@ describe('long overview lists', () => {
   it('shows the first 100 filings with full totals, then all of them on request', async () => {
     const api = stubLongList();
     renderWorkspace('/');
-    await screen.findByText('First 100 of 250 filings shown');
+    await screen.findByText('First 100 of 250 results shown');
     expect(rows()).toHaveLength(100);
     expect(screen.getByRole('region', { name: 'Snapshot summary' }).textContent).toContain('250');
     expect(api.overviewCalls().every((url) => url.searchParams.get('limit') === '101')).toBe(true);
 
-    const button = screen.getByRole('button', { name: 'Show all filings' });
+    const button = screen.getByRole('button', { name: 'Show all results' });
     button.focus();
     fireEvent.click(button);
-    await screen.findByText('250 filings shown');
+    await screen.findByText('250 results shown');
     expect(rows()).toHaveLength(250);
     expect(document.activeElement).toBe(rows()[100]);
-    expect(screen.queryByRole('button', { name: 'Show all filings' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Show all results' })).toBeNull();
     expect(api.overviewCalls().at(-1)!.searchParams.get('limit')).toBeNull();
   });
 
   it.each([
-    ['/?pillar=form4', 'First 100 of 125 filings shown'],
-    ['/?status=verified', 'First 100 of 200 filings shown'],
-    ['/?q=issuer', 'First 100 matching filings shown'],
-    ['/?pillar=13d&status=verified', '100 filings shown'],
-    ['/?q=Issuer%20249', '1 filing shown'],
+    ['/?pillar=form4', 'First 100 of 125 results shown'],
+    ['/?status=verified', 'First 100 of 200 results shown'],
+    ['/?q=issuer', 'First 100 matching results shown'],
+    ['/?pillar=13d&status=verified', '100 results shown'],
+    ['/?q=Issuer%20249', '1 result shown'],
   ])('says how many filings match %s', async (path, text) => {
     stubLongList();
     renderWorkspace(path);
     await screen.findByText(text);
-    expect(Boolean(screen.queryByRole('button', { name: 'Show all filings' }))).toBe(text.startsWith('First'));
+    expect(Boolean(screen.queryByRole('button', { name: 'Show all results' }))).toBe(text.startsWith('First'));
   });
 
   it('leaves focus alone when the user moves on before the full list lands', async () => {
     const full = gate();
     stubLongList((url) => (url.searchParams.has('limit') ? undefined : full.opened));
     renderWorkspace('/');
-    fireEvent.click(await screen.findByRole('button', { name: 'Show all filings' }));
-    await screen.findByRole('button', { name: 'Loading all filings…' });
-    const box = screen.getByRole('searchbox', { name: 'Search filings' });
+    fireEvent.click(await screen.findByRole('button', { name: 'Show all results' }));
+    await screen.findByRole('button', { name: 'Loading all results…' });
+    const box = screen.getByRole('searchbox', { name: 'Search results' });
     box.focus();
     full.open();
-    await screen.findByText('250 filings shown');
+    await screen.findByText('250 results shown');
     expect(document.activeElement).toBe(box);
   });
 
@@ -559,59 +559,62 @@ describe('long overview lists', () => {
     const filtered = gate();
     stubLongList((url) => (url.searchParams.has('pillar') ? filtered.opened : undefined));
     const { router } = renderWorkspace('/');
-    await screen.findByText('First 100 of 250 filings shown');
+    await screen.findByText('First 100 of 250 results shown');
     fireEvent.click(screen.getByRole('button', { name: 'Form 4' }));
     await waitFor(() => expect(router.state.location.search).toMatchObject({ pillar: 'form4' }));
-    screen.getByText('First 100 of 250 filings shown');
+    screen.getByText('First 100 of 250 results shown');
     filtered.open();
-    await screen.findByText('First 100 of 125 filings shown');
+    await screen.findByText('First 100 of 125 results shown');
   });
 
   it('does not move focus after "Show all" when the user clicks elsewhere', async () => {
     const full = gate();
     stubLongList((url) => (url.searchParams.has('limit') ? undefined : full.opened));
     renderWorkspace('/?pillar=form4');
-    const showAll = await screen.findByRole('button', { name: 'Show all filings' });
+    const showAll = await screen.findByRole('button', { name: 'Show all results' });
     showAll.focus();
     fireEvent.click(showAll);
-    await screen.findByRole('button', { name: 'Loading all filings…' });
+    await screen.findByRole('button', { name: 'Loading all results…' });
     showAll.blur();
     full.open();
-    await screen.findByText('125 filings shown');
+    await screen.findByText('125 results shown');
     expect(document.activeElement).toBe(document.body);
   });
 
   it('goes back to the first 100 when the filters change after "Show all"', async () => {
     const api = stubLongList();
     renderWorkspace('/');
-    fireEvent.click(await screen.findByRole('button', { name: 'Show all filings' }));
-    await screen.findByText('250 filings shown');
+    fireEvent.click(await screen.findByRole('button', { name: 'Show all results' }));
+    await screen.findByText('250 results shown');
     fireEvent.click(screen.getByRole('button', { name: 'Form 4' }));
-    await screen.findByText('First 100 of 125 filings shown');
+    await screen.findByText('First 100 of 125 results shown');
     expect(rows()).toHaveLength(100);
     expect(api.overviewCalls().at(-1)!.searchParams.get('limit')).toBe('101');
+    fireEvent.click(within(screen.getByRole('group', { name: 'Filing type' })).getByRole('button', { name: 'All' }));
+    await screen.findByText('First 100 of 250 results shown');
+    expect(rows()).toHaveLength(100);
   });
 
   it('does not load every filing when the linked one is on the first page of a new filter', async () => {
     const api = stubLongList();
     const { router } = renderWorkspace('/');
-    await screen.findByText('First 100 of 250 filings shown');
+    await screen.findByText('First 100 of 250 results shown');
     // Past the first 100 overall, within the first 100 Form 4 filings.
     await router.navigate({ to: '/', search: { pillar: 'form4', selected: 'filing-151' } });
     expect((await screen.findByTestId('evidence-drawer')).textContent).toContain('Issuer 151');
     expect(api.overviewCalls().every((url) => url.searchParams.get('limit') === '101')).toBe(true);
   });
 
-  it('drops the button when the snapshot is replaced while all filings load', async () => {
+  it('drops the button when the snapshot is replaced while all results load', async () => {
     stubLongList((url) => (url.searchParams.has('limit') ? undefined : json({
       error: 'release_evicted', requestedReleaseId: 'rel-a', currentReleaseId: 'rel-b', message: 'Release rel-a is no longer available.',
     }, 409)));
     renderWorkspace('/');
-    fireEvent.click(await screen.findByRole('button', { name: 'Show all filings' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Show all results' }));
     await screen.findByTestId('banner-release-expired');
-    screen.getByText('First 100 of 250 filings shown');
+    screen.getByText('First 100 of 250 results shown');
     expect(rows()).toHaveLength(100);
-    expect(screen.queryByRole('button', { name: /all filings/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /all results/ })).toBeNull();
   });
 
   it('opens a linked filing that sits past the first 100', async () => {
@@ -620,4 +623,56 @@ describe('long overview lists', () => {
     expect((await screen.findByTestId('evidence-drawer')).textContent).toContain('Issuer 240');
     expect(rows()).toHaveLength(250);
   });
+});
+
+it('explains a stale selection and clears it without dropping the filter', async () => {
+  stubApi({ overview: () => json(overview('rel-a', [ACME])), current: () => json(health('rel-a')) });
+  const { router } = renderWorkspace('/?selected=missing&pillar=13d');
+  await screen.findByText('Result unavailable in this view');
+  fireEvent.click(screen.getByRole('button', { name: 'Clear selection' }));
+  await waitFor(() => expect(router.state.location.search.selected).toBeUndefined());
+  expect(router.state.location.search.pillar).toBe('13d');
+});
+
+it('opens the pinned pair audit without attributing a manager CIK or URL to an unmapped issuer', async () => {
+  const pair: OverviewItem = { ...ACME, id: '13f:edge:2026Q3:0000320193:0000051143', pillar: '13f', ticker: null };
+  stubApi({ overview: () => json(overview('rel-a', [pair])), current: () => json(health('rel-a', { sourceMode: 'edgar_release' })) });
+  renderWorkspace('/?selected=' + pair.id);
+  const drawer = await screen.findByTestId('evidence-drawer');
+  expect(drawer.textContent).toContain('Issuer CIK unavailable');
+  expect(within(drawer).getByText('13F evidence date')).toBeTruthy();
+  expect(screen.getByText(/acceptance date when known, otherwise the filing date/)).toBeTruthy();
+  expect(drawer.textContent).not.toContain(pair.issuerCik);
+  expect(drawer.querySelector('a[href^="https:"]')).toBeNull();
+  const audit = within(drawer).getByRole('link', { name: /pair audit/i });
+  await waitFor(() => expect(audit.getAttribute('href')).toContain('releaseId=rel-a'));
+  expect(audit.getAttribute('href')).toContain('quarter=2026Q3');
+});
+
+it('marks sample evidence at the source without navigating to a constructed URL', async () => {
+  stubApi({ overview: () => json(overview('rel-a', [ACME])), current: () => json(health('rel-a', { sourceMode: 'sample_fixtures' })) });
+  renderWorkspace('/?selected=' + ACME.id);
+  const drawer = await screen.findByTestId('evidence-drawer');
+  await within(drawer).findByText('Sample evidence');
+  expect(drawer.querySelector('a[href^="https:"]')).toBeNull();
+});
+
+it('withholds destinations until the source is known', async () => {
+  stubApi({ overview: () => json(overview('rel-a', [GLOBEX])), current: () => json(health('rel-a', { sourceMode: 'unknown' })) });
+  renderWorkspace('/?selected=' + GLOBEX.id);
+  const drawer = await screen.findByTestId('evidence-drawer');
+  await screen.findByText('Snapshot source unknown', { selector: 'strong' });
+  expect(within(drawer).getByText('Source unconfirmed')).toBeTruthy();
+  expect(document.querySelector('a[href*="sec.gov"]')).toBeNull();
+});
+
+it('shows a withheld manager identity without inventing an issuer or a ticker', async () => {
+  const manager: OverviewItem = { ...GLOBEX, pillar: '13f', id: '13f:manager:0000051143:2026Q2', ticker: null };
+  stubApi({ overview: () => json(overview('rel-a', [manager])), current: () => json(health('rel-a')) });
+  renderWorkspace('/?selected=' + manager.id);
+  const drawer = await screen.findByTestId('evidence-drawer');
+  expect(drawer.textContent).toContain('Manager CIK 0000051143');
+  expect(drawer.textContent).not.toContain('Ticker');
+  expect(within(drawer).queryByText(/Explore/)).toBeNull();
+  expect(within(drawer).getByRole('link', { name: /manager audit/i }).getAttribute('href')).toContain('quarter=2026Q2');
 });

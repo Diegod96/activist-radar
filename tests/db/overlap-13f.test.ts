@@ -20,12 +20,14 @@ import {
   mergeForm13fBundles,
   releasesDirFor,
 } from '../../src/db/builder.ts';
+import { rollbackSnapshot } from '../../src/db/refresh-operations.ts';
 import { openDatabase } from '../../src/db/pg-client.ts';
 import { SAMPLE_INPUTS_DIR } from '../../src/db/snapshot-provenance.ts';
 import { SnapshotManager } from '../../src/db/snapshot-manager.ts';
 import { managerQuarterKey, run13fPipeline } from '../../src/ingest/13f/index.ts';
 import {
   ManagerHoldingsDetailSchema,
+  overviewIssuerCik,
   OverlapEdgeDetailSchema,
   OverlapListDataSchema,
   TickerPivotDataSchema,
@@ -83,6 +85,93 @@ async function buildAndStart() {
 }
 
 const byTicker = (positions: Form13fPosition[], ticker: string) => positions.find((p) => p.ticker === ticker)!;
+
+it('pairs the overview date with the later manager source in both CIK orders', async () => {
+  const dataDir = await makeDataDir();
+  const bundle = structuredClone(BUNDLE);
+  // Keep the shared security identity, but remove the issuer mapping.
+  for (const mapping of bundle.securityMappings ?? []) {
+    if (mapping.ticker === 'KVUE') {
+      mapping.issuerCik = null;
+      mapping.ticker = null;
+    }
+  }
+  const later = bundle.filings.find((f) => f.managerCik === STARBOARD && f.edgarAcceptanceTime.startsWith('2026-11'))!;
+  later.filingDate = '2026-11-16';
+  later.edgarAcceptanceTime = '2026-11-16T09:00:00-05:00';
+  await writeFile(join(dataDir, SAMPLE_INPUTS_DIR, F13_REL), JSON.stringify(bundle));
+  const manifest = await buildRelease({ dataDir, sourceMode: 'sample_fixtures', releaseId: 'later' });
+  const manager = await startManager(dataDir);
+  const overview = (await manager.getOverview({ pillar: '13f' })).data;
+  const all = (await manager.getOverview()).data.items;
+  const issuers = new Set(all.map((item) => item.issuerCik).filter((cik) => ![ICAHN, STARBOARD, SABA, ELLIOTT].includes(cik)));
+  expect(manifest.stats.watchlistCount).toBe(issuers.size);
+  const detail = (await manager.getOverlapEdgeDetail(EDGE_ES))!.data;
+  expect(detail.edge.sharedHoldings[0]!.issuerCik).toBeNull();
+  expect(overviewIssuerCik(overview.items.find((i) => i.id === `13f:edge:${EDGE_ES}`)!)).toBeNull();
+  for (const pair of [EDGE_ES, `2026Q3:${SABA}:${STARBOARD}`]) {
+    expect(overview.items.find((i) => i.id === `13f:edge:${pair}`)).toMatchObject({
+      filedAt: '2026-11-16', edgarUrl: later.sourceUrl,
+    });
+  }
+});
+
+it('prefers exact same-day evidence in either CIK order and orders two exact acceptances by time', async () => {
+  const dataDir = await makeDataDir();
+  const bundle = structuredClone(BUNDLE);
+  const current = (cik: string) => bundle.filings.find((f) => f.managerCik === cik && f.filingDate === '2026-11-13')!;
+  const starboard = current(STARBOARD);
+  starboard.timestampPrecision = 'filing_date';
+  starboard.edgarAcceptanceTime = '2026-11-13T23:59:59.000Z';
+  const elliott = current(ELLIOTT);
+  // The acceptance date can precede the SEC filing date. Keep the date of the cited evidence.
+  elliott.filingDate = '2026-11-16';
+  elliott.edgarAcceptanceTime = '2026-11-13T23:30:00Z';
+  await writeFile(join(dataDir, SAMPLE_INPUTS_DIR, F13_REL), JSON.stringify(bundle));
+  await buildRelease({ dataDir, sourceMode: 'sample_fixtures', releaseId: 'precision' });
+  const manager = await startManager(dataDir);
+  const { items } = (await manager.getOverview({ pillar: '13f' })).data;
+  for (const [pair, source] of [
+    [EDGE_ES, elliott.sourceUrl],
+    [`2026Q3:${SABA}:${STARBOARD}`, current(SABA).sourceUrl],
+    [`2026Q3:${SABA}:${ELLIOTT}`, elliott.sourceUrl],
+  ] as const) {
+    expect(items.find((item) => item.id === `13f:edge:${pair}`)).toMatchObject({
+      filedAt: '2026-11-13', edgarUrl: source,
+    });
+  }
+});
+
+it.each(['current', 'legacy'])('verifies %s watchlist counts before rolling back 13F manager placeholders', async (mode) => {
+  const dataDir = await makeDataDir();
+  const bundle = structuredClone(BUNDLE);
+  for (const mapping of bundle.securityMappings ?? []) {
+    if (mapping.ticker === 'KVUE') {
+      mapping.issuerCik = null;
+      mapping.ticker = null;
+    }
+  }
+  await writeFile(join(dataDir, SAMPLE_INPUTS_DIR, F13_REL), JSON.stringify(bundle));
+  const prior = await buildRelease({ dataDir, sourceMode: 'sample_fixtures', releaseId: 'prior' });
+  await buildRelease({ dataDir, sourceMode: 'sample_fixtures', releaseId: 'current' });
+  const db = await openDatabase({ releasesDir: releasesDirFor(dataDir) });
+  cleanups.push(() => db.close());
+  const [row] = await db.withConnection((conn) => conn.query<{ count: number }>(
+    "SELECT COUNT(DISTINCT issuer_cik)::integer AS count FROM activist_radar.overview_items WHERE release_id = 'prior'",
+  ));
+  const legacyCount = row!.count;
+  expect(legacyCount).toBeGreaterThan(prior.stats.watchlistCount);
+  const rollback = () => rollbackSnapshot({ dataDir, expectedCurrent: 'current', targetReleaseId: 'prior' });
+  const setCount = (watchlistCount: number) => db.withConnection((conn) => conn.query(
+    "UPDATE activist_radar.releases SET manifest_json = $1::jsonb WHERE release_id = 'prior'",
+    [JSON.stringify({ ...prior, stats: { ...prior.stats, watchlistCount } })],
+  ));
+  if (mode === 'legacy') delete prior.watchlistCountMode;
+  await setCount(mode === 'legacy' ? prior.stats.watchlistCount : legacyCount);
+  expect(await rollback()).toMatchObject({ status: 'invalid', stage: 'verification' });
+  await setCount(mode === 'legacy' ? legacyCount : prior.stats.watchlistCount);
+  expect(await rollback()).toMatchObject({ status: 'rolled_back', releaseId: 'prior' });
+});
 
 describe('isForm13fInput', () => {
   it('matches raw 13F bundles only', () => {
@@ -419,6 +508,8 @@ describe('Phase 4 13F overlap release', () => {
     const { manager } = shared;
     const overview = (await manager.getOverview({ pillar: '13f' })).data;
     expect(overview.summary.pillars.f13).toBe(4);
+    expect(overviewIssuerCik(overview.items.find((i) => i.id === `13f:edge:${EDGE_ES}`)!)).toBe(ISSUER.KVUE);
+    expect(overviewIssuerCik(overview.items.find((i) => i.id === `13f:manager:${ICAHN}:2026Q3`)!)).toBeNull();
     expect(overview.items.map((i) => [i.id, i.status]).sort()).toEqual(
       [
         [`13f:edge:${EDGE_ES}`, 'verified'],

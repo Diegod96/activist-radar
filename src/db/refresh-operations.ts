@@ -243,12 +243,15 @@ async function verifyRelease(
     filing_count: number;
   }>(
     `SELECT
-      COUNT(DISTINCT issuer_cik)::INTEGER AS watchlist_count,
+      -- Match overviewIssuerCik for new manifests. Older releases counted manager placeholders.
+      (COUNT(DISTINCT issuer_cik) FILTER (WHERE NOT $2::boolean OR pillar <> '13f' OR NOT (
+        id LIKE '13f:manager:%' OR (id LIKE '13f:edge:%' AND issuer_cik = ANY(string_to_array(id, ':')))
+      )))::INTEGER AS watchlist_count,
       (COUNT(*) FILTER (WHERE status = 'withheld'))::INTEGER AS withheld_count,
       COUNT(*)::INTEGER AS filing_count
      FROM activist_radar.overview_items
      WHERE release_id = $1`,
-    [releaseId],
+    [releaseId, manifest.watchlistCountMode === 'issuers'],
   );
   if (
     !stats ||
