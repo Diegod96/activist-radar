@@ -1,4 +1,6 @@
 import { parseArgs } from 'node:util';
+import { isValidReleaseId } from '../db/builder.ts';
+import { RefreshDatabaseConfigError, resolveRefreshDatabaseUrl } from '../db/pg-client.ts';
 import { checkRefresh, operationsError, rollbackSnapshot, type OperationsResult } from '../db/refresh-operations.ts';
 
 const USAGE = 'Use check [--data-dir PATH] [--max-age-hours HOURS] or rollback [--data-dir PATH] --expected-current ID --to PRIOR_ID.';
@@ -9,7 +11,6 @@ async function run(args: string[]): Promise<OperationsResult> {
 
   const dataDirOption = { 'data-dir': { type: 'string' } } as const;
   const defaultDataDir = process.env.ACTIVIST_DATA_DIR || 'data';
-  const databaseUrl = process.env.DIRECT_URL || process.env.DATABASE_URL || undefined;
   try {
     if (command === 'check') {
       const { values } = parseArgs({
@@ -22,7 +23,7 @@ async function run(args: string[]): Promise<OperationsResult> {
       }
       return checkRefresh({
         dataDir: values['data-dir'] ?? defaultDataDir,
-        databaseUrl,
+        databaseUrl: process.env.DIRECT_URL?.trim() || process.env.DATABASE_URL?.trim() || undefined,
         maxAgeHours: maxAge === undefined ? undefined : Number(maxAge),
       });
     }
@@ -36,13 +37,19 @@ async function run(args: string[]): Promise<OperationsResult> {
     if (values['data-dir'] === '' || !expectedCurrent || !targetReleaseId) {
       return operationsError('invalid', 'arguments', USAGE);
     }
+    if (!isValidReleaseId(expectedCurrent) || !isValidReleaseId(targetReleaseId) || expectedCurrent === targetReleaseId) {
+      return operationsError('invalid', 'arguments', 'Supply distinct release IDs for --expected-current and --to.');
+    }
     return rollbackSnapshot({
       dataDir: values['data-dir'] ?? defaultDataDir,
-      databaseUrl,
+      databaseUrl: resolveRefreshDatabaseUrl(process.env),
       expectedCurrent,
       targetReleaseId,
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof RefreshDatabaseConfigError) {
+      return operationsError('invalid', 'configuration', error.message);
+    }
     return operationsError('invalid', 'arguments', USAGE);
   }
 }
