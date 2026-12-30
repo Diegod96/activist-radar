@@ -363,6 +363,15 @@ describe('a Form 4 cluster with amendments', () => {
     ...purchase, accession: '0009992003-26-000001', edgarUrl: 'urn:activist-radar:fixture:third', reportingOwners: [{ ...purchase.reportingOwners[0]!, cik: '0009992003', name: officerName }],
     transactions: [{ ...purchase.transactions[0]!, accession: '0009992003-26-000001', lineId: '0009992003-26-000001:ND:1', transDate, shares }], ...more,
   });
+  it('counts it also when the days of the purchases are not in the order of their filings', async () => {
+    const earlier = third(1800, '2026-12-12');
+    const copies = ['CFO', 'Finance Chief'].map((officerTitle) => ({ ...purchase, reportingOwners: [{ ...purchase.reportingOwners[0]!, officerTitle }] }));
+    const alone = await claims(purchase, earlier);
+    expect(alone).toMatchObject({ status: 'verified', overview: 'verified' });
+    expect(await claims(...copies, earlier)).toEqual(alone);
+    expect(await claims(purchase, earlier, { ...earlier, ticker: 'ZULU' })).toEqual(alone);
+  });
+
   it.each([
     ['its shares and its day', third(2800, '2026-12-22')],
     ['its issuer name and ticker', third(1800, '2026-12-21', { issuerName: 'Zulu Fixture Holdings', ticker: 'ZULU' })],
@@ -382,6 +391,8 @@ describe('a Form 4 cluster with amendments', () => {
     const bram = [purchase, { ...purchase, transactions: [{ ...purchase.transactions[0]!, shares: 1600 }] }];
     const copies = [
       ...[400, 1800, 2800].flatMap((shares) => ['2026-10-30', '2026-12-12', '2026-12-21', '2026-12-22'].map((day) => third(shares, day))),
+      // The same purchase as one above under another ticker. It has the first day and the last filing number.
+      third(1800, '2026-12-12', { ticker: 'ZULU' }),
       third(1800, '2026-12-21', { officerName: 'Cleo Fourth' }), third(1800, '2026-12-21', { issuerName: 'Zulu Fixture Holdings' }), third(1800, '2026-12-21', { issuerCik: '0009990077' }),
       third(400, '2026-12-21', { aff10b5One: '1' }), third(1800, '2026-12-21', { aff10b5One: '1' }), third(2800, '2026-12-21', { aff10b5One: '1' }),
     ];

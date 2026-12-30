@@ -82,7 +82,7 @@ const WITHHELD_REASON_EXPLANATION: Record<Form4WithheldReason, string> = {
   unattributed_joint_filing:
     'A Form 4 was filed jointly by more than one reporting owner, and the filing does not show which officer made the purchase. Those shares are not credited to any officer.',
   withheld_ambiguous_amendment:
-    'It is unclear what was purchased. Either the wording of a Form 4/A amendment or the order of the filings leaves open what it changes, or two copies of a filing disagree. What this affects is held back rather than counted wrongly.',
+    'It is unclear what was purchased, or by whom. Either the wording of a Form 4/A amendment or the order of the filings leaves open what it changes, or two copies of a filing disagree. What this affects is held back rather than counted wrongly.',
 };
 
 type TradeTone = 'counted' | 'withheld' | 'excluded';

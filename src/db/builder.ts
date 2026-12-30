@@ -1233,7 +1233,7 @@ const FORM4_WITHHELD_REASON_TEXT: Readonly<Record<Form4WithheldReason, string>> 
   unattributed_joint_filing:
     'A joint Form 4 filing reports a purchase that its ownership columns and footnotes do not tie to a single officer, so it is not counted.',
   withheld_ambiguous_amendment:
-    'It is unclear what was purchased. Either a Form 4/A amendment leaves open what it changes, because of its wording, the order of the filings, or an original that is missing or not the only one, or copies of a filing disagree. What this affects is not counted.',
+    'It is unclear what was purchased, or by whom. Either a Form 4/A amendment leaves open what it changes, because of its wording, the order of the filings, or an original that is missing or not the only one, or copies of a filing disagree. What this affects is not counted.',
 };
 
 /** The overview row a built 14d Form 4 cluster contributes to `/`. */

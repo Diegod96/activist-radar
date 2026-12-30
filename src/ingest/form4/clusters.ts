@@ -334,7 +334,9 @@ function verifiedClaims(detail: Form4ClusterDetail | null) {
   const { ticker, officerTitles: _titles, withheldTradeCount: _count, withheldReasons: _reasons, ...cluster } = detail.cluster;
   return new Map([[cluster.window, {
     ticker, cluster, officers: detail.officers.map(({ officerTitle: _title, ...officer }) => officer),
-    purchases: detail.trades.filter(({ tradeStatus }) => tradeStatus === 'attributed').map(({ tradeId, transDate, totalUsd }) => [tradeId, transDate, totalUsd]),
+    purchases: detail.trades.filter(({ tradeStatus }) => tradeStatus === 'attributed').map(({ tradeId, transDate, totalUsd }) => [tradeId, transDate, totalUsd] as const)
+      // The merged build lists them by day, one choice of copies by filing.
+      .sort(([a], [b]) => byString(a, b)),
   }]]);
 }
 
