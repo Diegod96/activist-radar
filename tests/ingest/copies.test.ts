@@ -58,7 +58,7 @@ const correction: Form4FilingInput = {
 };
 const purchases = (rest: Form4FilingInput[]) => (copies: unknown[]) => json(Object.values(buildForm4Clusters([ada, ...rest, ...copies as Form4FilingInput[]]).clustersByWindow).flat().filter(({ cluster }) => cluster.status === 'verified')
   .map(({ cluster: { ticker: _ticker, officerTitles: _titles, latestEdgarUrl: _url, withheldTradeCount: _count, withheldReasons: _reasons, ...cluster }, officers }) =>
-    [cluster, officers.map(({ officerName: _name, officerTitle: _title, latestEdgarUrl: _link, ...officer }) => officer)]));
+    [cluster, officers.map(({ officerTitle: _title, latestEdgarUrl: _link, ...officer }) => officer)]));
 
 const [older, newer] = bundles('raw/13f/') as [z.infer<typeof Form13fBundleInputSchema>, z.infer<typeof Form13fBundleInputSchema>];
 const quarters = (copies: unknown[]) => {

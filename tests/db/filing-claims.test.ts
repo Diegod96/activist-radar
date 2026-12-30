@@ -280,6 +280,53 @@ describe('a Form 4 cluster with amendments', () => {
     expect(trade).toMatchObject({ tradeStatus: 'attributed', natureOfOwnership: null, officerTitle: null });
   });
 
+  /** A purchase by a third officer. */
+  const third = (shares: number, transDate = '2026-12-21', { officerName = 'Cleo Third', ...more }: Partial<Form4FilingInput> & { officerName?: string } = {}): Form4FilingInput => ({
+    ...purchase, accession: '0009992003-26-000001', edgarUrl: 'urn:activist-radar:fixture:third', reportingOwners: [{ ...purchase.reportingOwners[0]!, cik: '0009992003', name: officerName }],
+    transactions: [{ ...purchase.transactions[0]!, accession: '0009992003-26-000001', lineId: '0009992003-26-000001:ND:1', transDate, shares }], ...more,
+  });
+  it.each([
+    ['its shares and its day', third(2800, '2026-12-22')],
+    ['its issuer name and ticker', third(1800, '2026-12-21', { issuerName: 'Zulu Fixture Holdings', ticker: 'ZULU' })],
+    ['its officer name', third(1800, '2026-12-21', { officerName: 'Cleo Fourth' })],
+  ])('verifies no cluster that one of two copies of a third purchase changes: %s', async (_, other) => {
+    const alone = [await claims(purchase, third(1800)), await claims(purchase, other)];
+    expect(alone).toMatchObject([1800, other.transactions[0]!.shares].map((shares) => ({ status: 'verified', totalUsd: 159_000 + shares * 46, overview: 'verified' })));
+    const result = await claims(purchase, third(1800), other);
+    expect(result).toMatchObject({ status: 'withheld', overview: 'withheld' });
+    expect(result.reason).toContain(`Copies of filing ${other.accession} disagree`);
+  });
+
+  it('is verified exactly when every choice of copies gives the same verified cluster', () => {
+    const ada = [...files].filter(([path]) => path.startsWith('raw/form4/') && path !== purchasePath).flatMap(([, bundle]) => bundle as Form4FilingInput[]);
+    const shown = (rows: Form4FilingInput[]) => Object.values(buildForm4Clusters([...ada, ...rows]).clustersByWindow).map((clusters) => new Map(clusters.filter(({ cluster }) => cluster.status === 'verified').map(({ cluster, officers }) =>
+      [cluster.issuerCik, JSON.stringify([cluster.issuerName, cluster.windowStartDate, cluster.windowEndDate, cluster.totalUsd, cluster.totalShares, cluster.totalPurchaseCount, officers.map(({ officerName, totalUsd, meetsBuyerThreshold }) => [officerName, totalUsd, meetsBuyerThreshold])])])));
+    const bram = [purchase, { ...purchase, transactions: [{ ...purchase.transactions[0]!, shares: 1600 }] }];
+    const copies = [
+      ...[400, 1800, 2800].flatMap((shares) => ['2026-10-30', '2026-12-12', '2026-12-21', '2026-12-22'].map((day) => third(shares, day))),
+      third(1800, '2026-12-21', { officerName: 'Cleo Fourth' }), third(1800, '2026-12-21', { issuerName: 'Zulu Fixture Holdings' }), third(1800, '2026-12-21', { issuerCik: '0009990077' }),
+      third(400, '2026-12-21', { aff10b5One: '1' }), third(1800, '2026-12-21', { aff10b5One: '1' }), third(2800, '2026-12-21', { aff10b5One: '1' }),
+    ];
+    const seen = { verified: 0, withheld: 0 };
+    const wrong: string[] = [];
+    for (const others of [[], bram.slice(0, 1), bram]) copies.forEach((a, i) => copies.slice(i).forEach((b) => {
+      const alone = (others.length === 0 ? [[]] : others.map((filing) => [filing])).flatMap((rest) => [shown([...rest, a]), shown([...rest, b])]);
+      const both = shown([...others, a, b]);
+      expect(shown([b, a, ...others.toReversed()])).toEqual(both);
+      both.forEach((clusters, window) => {
+        for (const issuer of new Set([...clusters.keys(), ...alone.flatMap((results) => [...results[window]!.keys()])])) {
+          const given = alone.map((results) => results[window]!.get(issuer));
+          const holds = new Set(given).size === 1 ? given[0] : undefined;
+          seen[holds ? 'verified' : 'withheld']++;
+          if (clusters.get(issuer) !== holds) wrong.push(JSON.stringify([others.length, window, clusters.get(issuer) ?? null, given]));
+        }
+      });
+    }));
+    expect(seen.verified).toBeGreaterThan(0);
+    expect(seen.withheld).toBeGreaterThan(0);
+    expect([wrong.length, wrong[0]]).toEqual([0, undefined]);
+  });
+
   it('shows the withheld purchase at both issuers when two copies name different ones', async () => {
     for (const given of withPurchases([purchase, { ...purchase, issuerCik: '0009990777', issuerName: 'Other Issuer' }])) {
       const { clustersByWindow, clusterDetails } = await derive(given);

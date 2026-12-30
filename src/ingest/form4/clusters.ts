@@ -22,7 +22,7 @@ import {
 } from '../../shared/contracts.ts';
 import { AFF10B5ONE_MANDATE_DATE } from '../../sec/edgar-index.ts';
 import { attributeTransactionBuyer, classifyPlanStatus, detectFootnoteOpenMarket } from './attribution.ts';
-import { compareReadings, copiesDisagree, groupBy } from '../copies.ts';
+import { compareReadings, copiesDisagree, groupBy, readingsByPlace } from '../copies.ts';
 import { compareFilingChronology, form4Readings, isPurchaseLine, mergeForm4Copies, reconcileForm4Amendments } from './reconciler.ts';
 
 export const DEFAULT_MIN_BUYER_USD = 25_000;
@@ -43,6 +43,8 @@ export interface Form4ClusterBuild {
   trades: Form4AttributedTrade[];
   reconciliations: Form4ReconciliationRecord[];
   clustersByWindow: Record<ClusterWindow, Form4ClusterDetail[]>;
+  /** Why a cluster is withheld that not every choice of copies gives, by its ID. */
+  doubts: ReadonlyMap<string, string>;
 }
 
 export function roundUsd(value: number): number {
@@ -307,7 +309,39 @@ function toDetail(
   });
 }
 
-/** Builds trades, reconciliation records and the per-window cluster list (one entry per issuer at most). */
+/** The latest verified cluster of an issuer in one window, or else the latest with a withheld trade. */
+function clusterOf(
+  issuerTrades: ReadonlyArray<Form4AttributedTrade>,
+  window: ClusterWindow,
+  reconciliations: ReadonlyArray<Form4ReconciliationRecord>,
+  opts: Required<BuildForm4ClustersOptions>,
+): Form4ClusterDetail | null {
+  const endDates = [
+    ...new Set(
+      issuerTrades
+        .filter((t) => t.tradeStatus === 'attributed' || WITHHELD_STATUSES.has(t.tradeStatus))
+        .map((t) => t.transDate),
+    ),
+  ].sort((a, b) => byString(b, a));
+  const evaluations = endDates.map((end) => evaluateWindow(issuerTrades, end, WINDOW_DAYS[window], opts));
+  const chosen = evaluations.find((e) => e.verified) ?? evaluations.find((e) => e.withheld.length > 0);
+  return chosen ? toDetail(chosen, window, issuerTrades, reconciliations) : null;
+}
+
+/** All that a verified cluster says, with its purchases. Titles are left out where copies differ, and withheld trades are not part of it. */
+function verifiedClaims(detail: Form4ClusterDetail | null) {
+  if (detail?.cluster.status !== 'verified') return new Map();
+  const { ticker, officerTitles: _titles, withheldTradeCount: _count, withheldReasons: _reasons, ...cluster } = detail.cluster;
+  return new Map([[cluster.window, {
+    ticker, cluster, officers: detail.officers.map(({ officerTitle: _title, ...officer }) => officer),
+    purchases: detail.trades.filter(({ tradeStatus }) => tradeStatus === 'attributed').map(({ tradeId, transDate, totalUsd }) => [tradeId, transDate, totalUsd]),
+  }]]);
+}
+
+/**
+ * Builds trades, reconciliation records and the per-window cluster list (one entry per issuer at most). A cluster is
+ * verified only if every choice of the copies of its issuer's filings gives the same one.
+ */
 export function buildForm4Clusters(
   filings: ReadonlyArray<Form4FilingInput>,
   options: BuildForm4ClustersOptions = {},
@@ -317,30 +351,34 @@ export function buildForm4Clusters(
     minClusterUsd: options.minClusterUsd ?? DEFAULT_MIN_CLUSTER_USD,
     minDistinctOfficers: options.minDistinctOfficers ?? DEFAULT_MIN_DISTINCT_OFFICERS,
   };
-  const { trades, reconciliations } = buildTrades(mergeForm4Copies(filings));
-
-  const byIssuer = new Map<string, Form4AttributedTrade[]>();
-  for (const trade of trades) byIssuer.set(trade.issuerCik, [...(byIssuer.get(trade.issuerCik) ?? []), trade]);
+  const merged = mergeForm4Copies(filings);
+  const { trades, reconciliations } = buildTrades(merged);
+  const byIssuer = groupBy(trades, ({ issuerCik }) => issuerCik);
+  const places = readingsByPlace(merged, ({ accession }) => accession, ({ issuerCik }) => issuerCik);
+  const doubts = new Map<string, string>();
 
   const clustersByWindow = { '7d': [], '14d': [], '30d': [] } as Record<ClusterWindow, Form4ClusterDetail[]>;
-  for (const window of CLUSTER_WINDOWS) {
-    for (const issuerCik of [...byIssuer.keys()].sort(byString)) {
-      const issuerTrades = byIssuer.get(issuerCik)!;
-      const endDates = [
-        ...new Set(
-          issuerTrades
-            .filter((t) => t.tradeStatus === 'attributed' || WITHHELD_STATUSES.has(t.tradeStatus))
-            .map((t) => t.transDate),
-        ),
-      ].sort((a, b) => byString(b, a));
-      const evaluations = endDates.map((end) => evaluateWindow(issuerTrades, end, WINDOW_DAYS[window], opts));
-      const chosen = evaluations.find((e) => e.verified) ?? evaluations.find((e) => e.withheld.length > 0);
-      if (chosen) clustersByWindow[window].push(toDetail(chosen, window, issuerTrades, reconciliations));
+  for (const issuerCik of [...byIssuer.keys()].sort(byString)) {
+    const place = places.get(issuerCik)!;
+    const choices = { ...place, readings: place.disputed.length === 0 ? [] : place.readings.map((reading) => [[...readTrades(reading).trades.values()]]) };
+    for (const window of CLUSTER_WINDOWS) {
+      const detail = clusterOf(byIssuer.get(issuerCik)!, window, reconciliations, opts);
+      if (!detail) continue;
+      clustersByWindow[window].push(detail);
+      if (detail.cluster.status !== 'verified' || place.disputed.length === 0) continue;
+      const agreed = compareReadings(choices, ([own]) => verifiedClaims(clusterOf(own!, window, [], opts)), ['ticker'])[0]?.agreed;
+      if (agreed) detail.cluster = { ...detail.cluster, ...agreed.cluster, ticker: agreed.ticker };
+      else {
+        detail.cluster = { ...detail.cluster, status: 'withheld', withheldReasons: [...new Set([...detail.cluster.withheldReasons, 'withheld_ambiguous_amendment' as const])].sort(byString) };
+        doubts.set(detail.cluster.clusterId, copiesDisagree(place.disputed));
+      }
     }
+  }
+  for (const window of CLUSTER_WINDOWS) {
     clustersByWindow[window].sort(
       (a, b) =>
         byString(b.cluster.windowEndDate, a.cluster.windowEndDate) || byString(a.cluster.clusterId, b.cluster.clusterId),
     );
   }
-  return { trades, reconciliations, clustersByWindow };
+  return { trades, reconciliations, clustersByWindow, doubts };
 }

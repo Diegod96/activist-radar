@@ -1220,13 +1220,13 @@ const FORM4_WITHHELD_REASON_TEXT: Readonly<Record<Form4WithheldReason, string>> 
 };
 
 /** The overview row a built 14d Form 4 cluster contributes to `/`. */
-function form4ClusterOverviewItem(detail: Form4ClusterDetail): OverviewItem {
+function form4ClusterOverviewItem(detail: Form4ClusterDetail, doubt: string | undefined): OverviewItem {
   const c = detail.cluster;
   const verified = c.status === 'verified';
   const officers = `${c.distinctOfficerCount} officer${c.distinctOfficerCount === 1 ? '' : 's'}`;
   const usd = `$${Math.round(c.totalUsd).toLocaleString('en-US')}`;
   const disagree = new Set(detail.trades.flatMap(({ statusReason }) => COPIES_DISAGREE.exec(statusReason) ?? []));
-  const reasons = [...c.withheldReasons.map((reason) => FORM4_WITHHELD_REASON_TEXT[reason]), ...disagree];
+  const reasons = [...c.withheldReasons.map((reason) => FORM4_WITHHELD_REASON_TEXT[reason]), ...(doubt ? [doubt] : disagree)];
   return OverviewItemSchema.parse({
     id: `cluster-${c.clusterId}`,
     issuerCik: c.issuerCik,
@@ -1323,7 +1323,7 @@ function form13fOverviewItems(cohort: Computed13fCohort): OverviewItem[] {
 
 /** Built campaigns, the default 14d Form 4 clusters, latest-quarter 13F overlap edges and withheld managers. */
 const deriveOverviewItems = (campaigns: ReadonlyArray<CampaignDetail>, form4: Form4ClusterBuild, form13f: Computed13fCohort): OverviewItem[] =>
-  [...campaigns.map(campaignOverviewItem), ...form4.clustersByWindow['14d'].map(form4ClusterOverviewItem), ...form13fOverviewItems(form13f)].sort(compareItems);
+  [...campaigns.map(campaignOverviewItem), ...form4.clustersByWindow['14d'].map((detail) => form4ClusterOverviewItem(detail, form4.doubts.get(detail.cluster.clusterId))), ...form13fOverviewItems(form13f)].sort(compareItems);
 
 // ---------------------------------------------------------------------------
 // Postgres / PGlite batched release writer
