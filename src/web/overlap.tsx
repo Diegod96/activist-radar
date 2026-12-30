@@ -1,5 +1,5 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { getRouteApi, Link, useNavigate } from '@tanstack/react-router';
+import { useQuery } from '@tanstack/react-query';
+import { getRouteApi, Link } from '@tanstack/react-router';
 import {
   createColumnHelper,
   useTable,
@@ -14,14 +14,17 @@ import {
   type Dispatch,
   type KeyboardEvent,
   type ReactElement,
+  type ReactNode,
+  type Ref,
+  type RefObject,
   type SetStateAction,
 } from 'react';
+import { flushSync } from 'react-dom';
 import type {
   ApiEnvelope,
   Form13fDeltaStatus,
   Form13fFilingAudit,
   Form13fManagerSummary,
-  Form13fOverlapEdgeSummary,
   Form13fPosition,
   Form13fSharedHolding,
   ManagerHoldingsDetail,
@@ -29,7 +32,7 @@ import type {
   OverlapListData,
   OverlapQueryOptions,
 } from '../shared/contracts.ts';
-import { fetchManagerHoldings, fetchOverlap, fetchOverlapEdgeDetail, type OverlapResult } from './api/client.ts';
+import { fetchManagerHoldings, fetchOverlap, fetchOverlapEdgeDetail, type OverlapResult, type OverlapRow, type OverlapRows } from './api/client.ts';
 import {
   AMENDMENT_TYPE_LABEL,
   DENOMINATOR_STATUS_LABEL,
@@ -41,7 +44,7 @@ import {
   formatFiledDate,
   formatDeltaStatusLabel,
   formatForm13fLabel,
-  formatPercent,
+  formatWeight,
   formatPortfolioStatusLabel,
   formatQuarterLabel,
   formatSecurityType,
@@ -52,27 +55,52 @@ import {
   shortReleaseId,
 } from './format.ts';
 import { DetailPanel, DrawerMessage } from './detail-panel.tsx';
-import { PinnedSnapshot, ResultsMeta, SearchField } from './filters.tsx';
-import { parseReturnTo, PivotIssuerButton, TickerPivotBar, useIssuerPivot } from './pivot-bar.tsx';
-import { keepSnapshotData, usePinnedRelease, type WorkspaceSearch } from './state.ts';
+import { PinnedSnapshot, ResultsMeta, SearchField, NoReleaseCard, ReplacedCard, NO_FILINGS } from './filters.tsx';
+import { Icon } from './icons.tsx';
+import { FilterChipBar } from './ui/filter-chip-bar.tsx';
+import { parseReturnTo, PivotIssuerButton, TickerPivotBar, useIssuerPivot, tickerPivotQuery } from './pivot-bar.tsx';
+import { useSearchDraft, useSetSearch } from './search.ts';
+import { RetryButton, ServerError, snapshotQuery, useSnapshotList, type ViewLoader } from './snapshot.tsx';
+import { usePinnedRelease, type WorkspaceSearch } from './state.ts';
 import { EdgarLink } from './ui/edgar-link.tsx';
+import { LoadingTable } from './ui/loading-table.tsx';
 import { CompactBreakdown, StatCard } from './ui/metrics.tsx';
-import { ARIA_SORT, features, SORT_INDICATOR } from './ui/sorted-table.ts';
+import { ARIA_SORT, features, SORT_INDICATOR, sortingFromSearch, sortingToSearch } from './ui/sorted-table.ts';
 
 const OverlapGraph = lazy(() => import('./overlap-graph.tsx').catch(() => ({
   default: () => (
     <div className="graph-loading" role="alert">
-      <p>Graph unavailable. Use the pair table and manager cohort below.</p>
+      <p>Graph unavailable. Use the pair table and the manager list below.</p>
       <button type="button" className="button" onClick={() => window.location.reload()}>Reload to retry</button>
     </div>
   ),
 })));
 
+const GRAPH_LOADING = <div className="graph-loading" role="status">Loading overlap graph…</div>;
+
+/** Holds its children back, and with them their code, until they are about to scroll into view. */
+function NearView({ fallback, children }: { fallback: ReactNode; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [near, setNear] = useState(typeof IntersectionObserver === 'undefined');
+  useEffect(() => {
+    if (near) return;
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) setNear(true);
+    }, { rootMargin: '200px' });
+    observer.observe(ref.current!);
+    return () => observer.disconnect();
+  }, [near]);
+  return near ? children : <div ref={ref}>{fallback}</div>;
+}
+
 const rootApi = getRouteApi('__root__');
-const SEARCH_DEBOUNCE_MS = 250;
 const WITHHELD = 'Withheld';
-const COLLAPSED_HOLDINGS = 2;
-const EMPTY_EDGES: Form13fOverlapEdgeSummary[] = [];
+/** Rows shown before the rest is asked for. */
+const FIRST_PAGE = 100;
+/** Pairs offered next to the graph. The table has all of them. */
+const SWITCHER_PAIRS = 20;
+const TOP_HOLDINGS = 4;
+const EMPTY_EDGES: OverlapRow[] = [];
 const EMPTY_MANAGERS: Form13fManagerSummary[] = [];
 const DEFAULT_SORTING: SortingState = [{ id: 'overlapPct', desc: true }];
 
@@ -93,36 +121,36 @@ function holdingLabel(holding: { ticker: string | null; issuerName: string }): s
 // Table definition (module scope so row models are not rebuilt every render)
 // ---------------------------------------------------------------------------
 
-const helper = createColumnHelper<typeof features, Form13fOverlapEdgeSummary>();
+const helper = createColumnHelper<typeof features, OverlapRow>();
 
 const NUMERIC_COLUMNS = new Set(['overlapPct']);
 
 const columns = helper.columns([
   helper.accessor((edge) => `${edge.managerAName} ↔ ${edge.managerBName}`, {
     id: 'pair',
-    header: 'Manager Pair',
+    header: 'Manager pair',
     sortFn: 'alphanumeric',
     cell: ({ row }) => <PairCell edge={row.original} />,
   }),
   helper.accessor('overlapPct', {
     header: 'Overlap',
     sortFn: 'basic',
-    cell: ({ row }) => <span className="tabular nowrap overlap-pct">{formatPercent(row.original.overlapPct)}</span>,
+    cell: ({ row }) => <span className="tabular nowrap overlap-pct">{formatWeight(row.original.overlapPct)}</span>,
   }),
   helper.accessor('sharedHoldingCount', {
-    header: 'Shared Holdings',
+    header: 'Shared holdings',
     sortFn: 'basic',
     cell: ({ row }) => <SharedHoldingsCell edge={row.original} />,
   }),
   helper.display({
     id: 'denominators',
-    header: 'Pinned Denominators',
+    header: 'Portfolio value used',
     cell: ({ row }) => <DenominatorsCell edge={row.original} />,
   }),
   helper.display({
     id: 'sources',
     header: 'Sources',
-    cell: ({ row }) => <SourcesCell edge={row.original} />,
+    cell: ({ row }) => <><SourcesCell edge={row.original} /><Icon name="right" size={16} /></>,
   }),
 ]);
 
@@ -130,104 +158,144 @@ const columns = helper.columns([
 // View
 // ---------------------------------------------------------------------------
 
+const overlapParams = (search: WorkspaceSearch, releaseId: string | undefined): OverlapQueryOptions => ({
+  releaseId,
+  quarter: search.quarter,
+  commonStockOnly: search.commonStockOnly || undefined,
+  q: search.q,
+  issuer: search.issuer,
+});
+
+const overlapQuery = (params: OverlapQueryOptions) =>
+  snapshotQuery<OverlapResult>(params.releaseId, ['overlap', params], (signal) => fetchOverlap(params, signal));
+
+const edgeQuery = (edgeId: string, releaseId: string, commonStockOnly: boolean) => snapshotQuery(
+  releaseId,
+  ['overlap-edge', edgeId, releaseId, commonStockOnly],
+  (signal) => fetchOverlapEdgeDetail(edgeId, { releaseId, commonStockOnly: commonStockOnly || undefined }, signal),
+);
+
+const managerQuery = (managerCik: string, releaseId: string, quarter: string | undefined, commonStockOnly: boolean) => snapshotQuery(
+  releaseId,
+  ['overlap-manager', managerCik, releaseId, quarter ?? null, commonStockOnly],
+  (signal) => fetchManagerHoldings(managerCik, { releaseId, quarter, commonStockOnly: commonStockOnly || undefined }, signal),
+);
+
+/** The pair with the highest overlap, which the graph and its breakdown start with. */
+const peakPair = (edges: OverlapRow[]) => edges.reduce<OverlapRow | undefined>(
+  (peak, edge) => !peak || edge.overlapPct > peak.overlapPct ? edge : peak, undefined,
+);
+
+/** The ID of a pair starts with its quarter. */
+const quarterOf = (edgeId: string | undefined) => /^\d{4}Q[1-4](?=:)/.exec(edgeId ?? '')?.[0];
+
+export const loadOverlap: ViewLoader = async (search, releaseId, read, latestQuarter) => {
+  const commonStockOnly = search.commonStockOnly === true;
+  let next = search;
+  let list = await read(overlapQuery(overlapParams(next, releaseId)));
+  const { availableQuarters } = list.envelope.data;
+  const linked = next.quarter ? undefined : quarterOf(next.edge);
+  if (next.quarter && !availableQuarters.includes(next.quarter)) next = { ...next, quarter: undefined };
+  // A link opens in the quarter of its pair, as in the view. A pair the reader saw in the latest quarter moves on with it.
+  else if (linked && linked !== latestQuarter && availableQuarters.indexOf(linked) > 0) next = { ...next, quarter: linked };
+  if (next !== search) list = await read(overlapQuery(overlapParams(next, releaseId)));
+  const readSelection = async (): Promise<WorkspaceSearch> => {
+    // The drawer must show the quarter the list resolved to, which can differ from the one on screen now.
+    if (next.edge) {
+      const edge = await read(edgeQuery(next.edge, releaseId, commonStockOnly));
+      if (edge.kind === 'ok' && edge.envelope.data.edge.quarterLabel === list.envelope.data.quarter) return next;
+      next = { ...next, edge: undefined };
+    }
+    if (next.manager) {
+      const manager = await read(managerQuery(next.manager, releaseId, list.envelope.data.quarter ?? undefined, commonStockOnly));
+      if (manager.kind === 'not_found') next = { ...next, manager: undefined };
+    }
+    const peak = !next.hideGraph && !next.edge && peakPair(list.envelope.data.edges);
+    if (peak) await read(edgeQuery(peak.edgeId, releaseId, commonStockOnly));
+    return next;
+  };
+  const quarter = next.quarter ?? availableQuarters[0];
+  const [selected] = await Promise.all([readSelection(), search.issuer && read(tickerPivotQuery(search.issuer, releaseId, quarter))]);
+  return selected;
+};
+
 export function OverlapView(): ReactElement {
   const search: WorkspaceSearch = rootApi.useSearch();
-  const navigate = useNavigate();
-  const queryClient = useQueryClient();
-  const { capturedReleaseId, setCapturedReleaseId } = usePinnedRelease();
-  const [sorting, setSorting] = useState<SortingState>(DEFAULT_SORTING);
-  const [previewId, setPreviewId] = useState<string>();
-  const [showGraph, setShowGraph] = useState(true);
+  const { latest, withheld, latestQuarter } = usePinnedRelease();
+  const { loading: isRefreshingLatest, load: refreshToLatest } = latest;
+  const sorting = sortingFromSearch(search, ['pair', 'overlapPct', 'sharedHoldingCount'], DEFAULT_SORTING);
+  const setSorting: Dispatch<SetStateAction<SortingState>> = (update) =>
+    setSearch(sortingToSearch(typeof update === 'function' ? update(sorting) : update, DEFAULT_SORTING));
+  // A linked pair stays the one on screen after its audit is closed, like a pair that was selected here.
+  const [previewId, setPreviewId] = useState(search.edge);
+  const tableRef = useRef<HTMLTableElement>(null);
+  const showGraph = !search.hideGraph;
 
-  const setSearch = (patch: Partial<WorkspaceSearch>) =>
-    void navigate({ to: '.', search: (prev: WorkspaceSearch) => ({ ...prev, ...patch }), replace: true, resetScroll: false });
+  const setSearch = useSetSearch();
 
-  // --- Search box: local draft, debounced into the URL ------------------------
-  const [draft, setDraft] = useState(search.q ?? '');
-  const pushedQ = useRef(search.q);
-  useEffect(() => {
-    if (search.q !== pushedQ.current) {
-      pushedQ.current = search.q;
-      setDraft(search.q ?? '');
-    }
-  }, [search.q]);
-  useEffect(() => {
-    const next = draft.trim() === '' ? undefined : draft;
-    if (next === search.q) return;
-    const timer = setTimeout(() => {
-      pushedQ.current = next;
-      setSearch({ q: next });
-    }, SEARCH_DEBOUNCE_MS);
-    return () => clearTimeout(timer);
-  }, [draft, search.q]);
+  const { draft, type, clear } = useSearchDraft(search.q, setSearch);
 
   // --- Overlap list against the pinned snapshot --------------------------------
   const commonStockOnly = search.commonStockOnly === true;
-  const urlReleaseId = search.releaseId;
-  const params: OverlapQueryOptions = {
-    releaseId: urlReleaseId ?? capturedReleaseId ?? undefined,
-    quarter: search.quarter,
-    commonStockOnly: commonStockOnly || undefined,
-    q: search.q,
-    issuer: search.issuer,
-  };
-  const overlap = useQuery<OverlapResult>({
-    queryKey: ['overlap', params],
-    queryFn: ({ signal }) => fetchOverlap(params, signal),
-    placeholderData: (previous) => keepSnapshotData(previous, params.releaseId),
-    refetchInterval: (query) => (query.state.data?.kind === 'no_release' ? 30_000 : false),
-  });
-  const result: OverlapResult | undefined = overlap.data;
+  // "Show all" applies to one load of a snapshot and set of filters, as on the overview.
+  const view = JSON.stringify([latest.reloads, overlapParams(search, latest.shown)]);
+  const [expandedView, setExpandedView] = useState<string | null>(null);
+  const overlap = useSnapshotList((releaseId) => overlapQuery(overlapParams(search, releaseId)));
+  const { result } = overlap;
 
-  const [lastOk, setLastOk] = useState<ApiEnvelope<OverlapListData> | null>(null);
+  const [lastOk, setLastOk] = useState<ApiEnvelope<OverlapRows> | null>(null);
   useEffect(() => {
     if (result?.kind !== 'ok' || overlap.isPlaceholderData) return;
     setLastOk(result.envelope);
-    if (!urlReleaseId && capturedReleaseId === null) {
-      // Pin the first snapshot we read so later filters and drill-downs stay consistent.
-      queryClient.setQueryData(['overlap', { ...params, releaseId: result.envelope.releaseId }], result);
-      setCapturedReleaseId(result.envelope.releaseId);
-    }
-  }, [result, overlap.isPlaceholderData, urlReleaseId, capturedReleaseId]);
+    latestQuarter.current = result.envelope.data.availableQuarters[0];
+  }, [result, overlap.isPlaceholderData]);
 
   const conflict = result?.kind === 'evicted' ? result.conflict : null;
-  const envelope = result?.kind === 'ok'
+  const kept = result?.kind === 'ok'
     ? result.envelope
-    : conflict && lastOk?.releaseId === params.releaseId && params.releaseId === conflict.requestedReleaseId ? lastOk : null;
-
-  const isRefreshingLatest = !urlReleaseId && capturedReleaseId === null && overlap.isFetching;
-
-  const refreshToLatest = () => {
-    if (isRefreshingLatest) return;
-    queryClient.removeQueries({
-      queryKey: ['overlap'],
-      predicate: (query) => (query.queryKey[1] as OverlapQueryOptions | undefined)?.releaseId === undefined,
-    });
-    setCapturedReleaseId(null);
-    if (urlReleaseId) setSearch({ releaseId: undefined });
-    void queryClient.invalidateQueries({ queryKey: ['release', 'current'] });
-  };
+    : conflict && lastOk?.releaseId === latest.shown && latest.shown === conflict.requestedReleaseId ? lastOk : null;
+  const quarters = kept?.data.availableQuarters ?? [];
+  // A link without a quarter in the address opens the quarter of its pair.
+  const pairQuarter = quarterOf(search.edge);
+  const linkedQuarter = !search.quarter && pairQuarter && quarters.length > 0 && pairQuarter !== quarters[0] ? pairQuarter : undefined;
+  useEffect(() => {
+    // From then on the address keeps it, also when the audit closes. The latest quarter stays out of the address, so that
+    // "Load latest data" can move on from it.
+    if (linkedQuarter) setSearch({ quarter: linkedQuarter }, { replace: true });
+  }, [linkedQuarter]);
+  const quarter = search.quarter ?? linkedQuarter ?? quarters[0];
+  // Rows kept from an earlier request may differ in search and issuer, which change no number. An audit of a pair always
+  // uses the filters of now, so rows of another quarter or security scope would contradict it.
+  const isAnswer = result?.kind === 'ok' && !overlap.isPlaceholderData;
+  const envelope = kept && !linkedQuarter && (isAnswer || (kept.data.commonStockOnly === commonStockOnly && kept.data.quarter === quarter)) ? kept : null;
+  const isLoading = overlap.isPending || overlap.isPlaceholderData || linkedQuarter !== undefined;
+  const missingQuarter = search.quarter && quarters.length > 0 && !quarters.includes(search.quarter) ? search.quarter : undefined;
 
   const hasFilters = Boolean(search.q || search.issuer || commonStockOnly);
   const resetFilters = () => {
-    setDraft('');
-    pushedQ.current = undefined;
+    clear();
     setSearch({ q: undefined, commonStockOnly: undefined, issuer: undefined, returnTo: undefined });
   };
 
+  const filters = [
+    { label: 'Search', value: search.q && `“${search.q}”`, remove: () => { clear(); setSearch({ q: undefined }); } },
+    { label: 'Issuer', value: search.issuer && `CIK ${search.issuer}`, remove: () => setSearch({ issuer: undefined, returnTo: undefined }) },
+    { label: 'Securities', value: commonStockOnly ? 'Common stock only' : undefined, remove: () => setSearch({ commonStockOnly: undefined }) },
+  ];
+
   // --- Render ------------------------------------------------------------------
-  if (result?.kind === 'no_release') return <NoReleaseCard />;
+  if (withheld || result?.kind === 'no_release') return <NoReleaseCard />;
 
   const data = envelope?.data;
   const rows = data?.edges ?? EMPTY_EDGES;
   const managers = data?.managers ?? EMPTY_MANAGERS;
   const origin = parseReturnTo(search.returnTo);
-  const selectedEdgeId = search.edge;
-  const selectedManagerCik = search.edge ? undefined : search.manager;
-  const activePair = rows.find((edge) => edge.edgeId === (selectedEdgeId ?? previewId))
-    ?? rows.reduce<Form13fOverlapEdgeSummary | undefined>(
-      (peak, edge) => !peak || edge.overlapPct > peak.overlapPct ? edge : peak, undefined,
-    );
+  // The audit is never of another quarter than the table behind it.
+  const selectedEdgeId = pairQuarter && quarter && pairQuarter !== quarter ? undefined : search.edge;
+  const selectedManagerCik = selectedEdgeId ? undefined : search.manager;
+  const openedPairId = selectedEdgeId ?? previewId;
+  const activePair = rows.find((edge) => edge.edgeId === openedPairId) ?? peakPair(rows);
+  const hasMore = rows.length > FIRST_PAGE && expandedView !== view;
   const selectEdge = (edgeId: string) => {
     setPreviewId(edgeId);
     setSearch({ edge: edgeId, manager: undefined });
@@ -238,14 +306,14 @@ export function OverlapView(): ReactElement {
     <div className="workspace overlap">
       <div className="workspace__primary">
         <section className="page-heading">
-          <h1>13F Manager Overlap</h1>
+          <h1>13F manager overlap</h1>
           <p>
             Compare shared holdings by quarter. Weights use reported share positions and exclude options.
           </p>
         </section>
 
         {!search.issuer && origin?.to === '/' && (
-          <Link className="pivot-bar__return" to="/" search={{ ...origin.search, releaseId: envelope?.releaseId ?? params.releaseId }}>
+          <Link className="pivot-bar__return" to="/" search={{ ...origin.search, releaseId: envelope?.releaseId ?? latest.shown }}>
             ← Return to Overview
           </Link>
         )}
@@ -253,59 +321,46 @@ export function OverlapView(): ReactElement {
           <TickerPivotBar
             issuerCik={search.issuer}
             activePillar="13f"
-            releaseId={envelope?.releaseId ?? params.releaseId}
+            releaseId={envelope?.releaseId ?? latest.shown}
+            quarter={quarter ?? (kept ? undefined : null)}
             returnTo={search.returnTo}
             onClear={() => setSearch({ issuer: undefined, returnTo: undefined })}
           />
         )}
 
-        {conflict && (
-          <div className="banner banner--warning" role="alert" data-testid="banner-release-expired">
-            <div>
-              <strong>This snapshot has been replaced.</strong>{' '}
-              Snapshot {shortReleaseId(conflict.requestedReleaseId)} is no longer
-              available
-              {conflict.currentReleaseId ? (
-                <>
-                  ; the latest is {shortReleaseId(conflict.currentReleaseId)}
-                </>
-              ) : null}
-              . Your quarter, filters and selection are kept.
-            </div>
-            <button type="button" className="button button--primary" disabled={isRefreshingLatest} onClick={refreshToLatest}>
-              {isRefreshingLatest ? 'Loading latest…' : 'Load latest snapshot'}
-            </button>
-          </div>
-        )}
+        {conflict && <ReplacedCard loading={isRefreshingLatest} onLoad={refreshToLatest} />}
 
         {envelope && (
           <details className="overlap-metrics">
             <summary>
-              {formatQuarterLabel(envelope.data.quarter)} · {plural(envelope.data.summary.verifiedManagers, 'verified manager', 'verified managers')}
-              {' · '}{formatCount(envelope.data.summary.withheldManagers)} withheld · More metrics
+              More metrics: {formatQuarterLabel(envelope.data.quarter)}, {formatCount(envelope.data.summary.verifiedManagers)} verified,{' '}
+              {formatCount(envelope.data.summary.withheldManagers)} withheld
             </summary>
             <OverlapKpis summary={envelope.data.summary} />
           </details>
         )}
+        {!envelope && isLoading && <details className="overlap-metrics" aria-hidden="true"><summary>&nbsp;</summary></details>}
 
         <div className="toolbar" role="search">
           <SearchField
             label="Search overlap"
             placeholder="Manager, CIK, ticker, or holding"
             value={draft}
-            onChange={setDraft}
+            onChange={type}
           />
-          {data && data.availableQuarters.length > 0 && (
+          {(overlap.isPending || quarters.length > 0) && (
             <label className="filter-field">
               <span className="field-label">Quarter</span>
               <select
                 className="filter-select"
-                value={data.quarter ?? ''}
+                disabled={!kept}
+                value={kept ? quarter ?? '' : ''}
                 onChange={(event) => setSearch({ quarter: event.target.value, edge: undefined, manager: undefined })}
               >
-                {data.availableQuarters.map((quarter) => (
-                  <option key={quarter} value={quarter}>
-                    {formatQuarterLabel(quarter)}
+                {missingQuarter && <option value={missingQuarter} disabled>{formatQuarterLabel(missingQuarter)} (not available)</option>}
+                {quarters.map((available) => (
+                  <option key={available} value={available}>
+                    {formatQuarterLabel(available)}
                   </option>
                 ))}
               </select>
@@ -320,20 +375,21 @@ export function OverlapView(): ReactElement {
             onClick={() => setSearch({ commonStockOnly: commonStockOnly ? undefined : true })}
           >
             <span className="switch-pill__track" aria-hidden="true" />
-            Common Stock Only
+            Common stock only
           </button>
-          {rows.length > 0 && (
+          {((!envelope && isLoading) || rows.length > 0) && (
             <button
               type="button"
               className="button"
+              disabled={!data}
               aria-expanded={showGraph}
               aria-controls="overlap-graph-section"
-              onClick={() => setShowGraph((value) => !value)}
+              onClick={() => setSearch({ hideGraph: showGraph ? true : undefined })}
             >
-              {showGraph ? 'Hide Overlap Graph' : 'Show Overlap Graph'}
+              {showGraph ? 'Hide graph' : 'Show graph'}
             </button>
           )}
-          <PinnedSnapshot onReturn={refreshToLatest} />
+          {!conflict && <PinnedSnapshot />}
         </div>
         {commonStockOnly && (
           <p className="toolbar-caption" data-testid="common-stock-caption">
@@ -341,14 +397,15 @@ export function OverlapView(): ReactElement {
           </p>
         )}
 
+        {hasFilters && (envelope?.data.edges.length ?? 0) > 0 && <FilterChipBar filters={filters} onClear={resetFilters} />}
+
         {envelope && data ? (
           <>
             <ResultsMeta
               builtAt={envelope.builtAt}
               updating={overlap.isFetching}
-              onReset={hasFilters && rows.length > 0 ? resetFilters : undefined}
             >
-              {plural(rows.length, 'manager pair', 'manager pairs')} shown · {formatQuarterLabel(data.quarter)}
+              {hasMore && `First ${formatCount(FIRST_PAGE)} of `}{plural(rows.length, 'manager pair', 'manager pairs')} shown, {formatQuarterLabel(data.quarter)}
             </ResultsMeta>
             {rows.length > 0 ? (
               <>
@@ -359,30 +416,49 @@ export function OverlapView(): ReactElement {
                         <h2 id="overlap-graph-title">Overlap graph</h2>
                         <p className="subtle">Select a line or manager to open its audit.</p>
                       </div>
-                      <Suspense fallback={<div className="graph-loading" role="status">Loading overlap graph…</div>}>
-                        <OverlapGraph
-                          edges={rows}
-                          managers={managers}
-                          selectedEdgeId={selectedManagerCik ? undefined : activePair.edgeId}
-                          selectedManagerCik={selectedManagerCik}
-                          onSelectEdge={selectEdge}
-                          onSelectManager={selectManager}
-                        />
-                      </Suspense>
+                      <NearView fallback={GRAPH_LOADING}>
+                        <Suspense fallback={GRAPH_LOADING}>
+                          <OverlapGraph
+                            edges={rows}
+                            managers={managers}
+                            selectedEdgeId={selectedManagerCik ? undefined : activePair.edgeId}
+                            selectedManagerCik={selectedManagerCik}
+                            onSelectEdge={selectEdge}
+                            onSelectManager={selectManager}
+                          />
+                        </Suspense>
+                      </NearView>
                     </section>
                     <OverlapPairBreakdown edges={rows} pair={activePair} onChange={setPreviewId} onOpen={selectEdge} />
                   </div>
                 )}
                 <OverlapTable
+                  tableRef={tableRef}
                   edges={rows}
+                  limit={hasMore ? FIRST_PAGE : undefined}
+                  openedId={openedPairId}
                   sorting={sorting}
                   onSortingChange={setSorting}
                   selectedId={selectedEdgeId}
                   onSelect={selectEdge}
                 />
+                {hasMore && (
+                  <button type="button" className="button show-all" onClick={() => {
+                    // The button goes away, so move focus to the first new row.
+                    flushSync(() => setExpandedView(view));
+                    tableRef.current?.tBodies[0]?.rows[FIRST_PAGE]?.focus({ preventScroll: true });
+                  }}>
+                    Show all {formatCount(rows.length)} manager pairs
+                  </button>
+                )}
               </>
+            ) : missingQuarter ? (
+              <div className="empty-card" data-testid="empty-quarter">
+                <h2>{formatQuarterLabel(missingQuarter)} is not available in this snapshot</h2>
+                <p>Choose another quarter above to see its manager overlap.</p>
+              </div>
             ) : hasFilters ? (
-              <NoMatches search={search} onReset={resetFilters} />
+              <FilterChipBar filters={filters} onClear={resetFilters} emptyTitle="No manager pairs match these filters" />
             ) : (
               <div className="empty-card" data-testid="empty-no-overlap">
                 <h2>
@@ -404,26 +480,13 @@ export function OverlapView(): ReactElement {
         ) : overlap.isError ? (
           <div className="empty-card" role="alert">
             <h2>Overlap could not be loaded</h2>
-            <p>{overlap.error.message}</p>
-            <button type="button" className="button" onClick={() => void overlap.refetch()}>
-              Try again
-            </button>
+            <ServerError retry={() => void overlap.refetch()} />
           </div>
-        ) : conflict ? (
-          <div className="empty-card" data-testid="empty-release-expired">
-            <h2>Snapshot no longer available</h2>
-            <p>
-              Snapshot {shortReleaseId(conflict.requestedReleaseId)} is no longer retained.
-              Load the latest snapshot to view current overlap with your filters kept.
-            </p>
-            <button type="button" className="button button--primary" disabled={isRefreshingLatest} onClick={refreshToLatest}>
-              {isRefreshingLatest ? 'Loading latest…' : 'Load latest snapshot'}
-            </button>
-          </div>
-        ) : overlap.isPending ? (
-          <div className="empty-card empty-card--loading" role="status" aria-busy="true">
-            Loading overlap…
-          </div>
+        ) : conflict ? null : isLoading ? (
+          <>
+            <div className="results-meta" aria-hidden="true">&nbsp;</div>
+            <LoadingTable label="Loading overlap…" columns={['Manager pair', 'Overlap', 'Shared holdings', 'Portfolio value used', 'Sources']} />
+          </>
         ) : null}
       </div>
 
@@ -471,46 +534,86 @@ function PortfolioStatusBadge({ manager }: { manager: Form13fManagerSummary }) {
   );
 }
 
-function pairLabel(edge: Form13fOverlapEdgeSummary) {
+function pairLabel(edge: OverlapRow) {
   return `${shortManagerName(edge.managerAName)} ↔ ${shortManagerName(edge.managerBName)}`;
 }
 
 function OverlapPairBreakdown({ edges, pair, onChange, onOpen }: {
-  edges: Form13fOverlapEdgeSummary[];
-  pair: Form13fOverlapEdgeSummary;
+  edges: OverlapRow[];
+  pair: OverlapRow;
   onChange: (edgeId: string) => void;
   onOpen: (edgeId: string) => void;
 }) {
   const [expandedPair, setExpandedPair] = useState<string>();
   const expanded = expandedPair === pair.edgeId;
-  const holdings = expanded ? pair.sharedHoldings : pair.sharedHoldings.slice(0, 4);
+  const { holdings: all, failed, retry } = usePairHoldings(pair, true);
+  const count = pair.sharedHoldingCount;
+  const holdings = all && !expanded ? all.slice(0, TOP_HOLDINGS) : all ?? pair.topHoldings;
+  const known = all ?? pair.topHoldings;
+  /** What the holdings that are not in yet add up to, so the bar is whole from the start. */
+  const rest = all ? 0 : pair.overlapPct - known.reduce((sum, holding) => sum + holding.minWeightPct, 0);
+  const waiting = all || failed ? 0 : Math.min(count, TOP_HOLDINGS) - holdings.length;
+  const switcher = edges.slice(0, SWITCHER_PAIRS);
+  if (!switcher.includes(pair)) switcher.push(pair);
   return (
     <CompactBreakdown
       title={pairLabel(pair)}
-      total={formatPercent(pair.overlapPct)}
-      caption={`Sum of the smaller weight in each shared holding · ${holdings.length} of ${pair.sharedHoldings.length} shown`}
-      action={<button type="button" className="button button--primary" onClick={() => onOpen(pair.edgeId)}>Open audit →</button>}
-      barValues={pair.sharedHoldings.map((holding) => ({ id: holding.securityId, value: holding.minWeightPct }))}
-      rows={holdings.map((holding) => ({
-        id: holding.securityId,
-        label: holding.ticker ? <span className="mono">{holding.ticker}</span> : holding.issuerName,
-        value: holding.minWeightPct,
-        display: formatPercent(holding.minWeightPct),
-      }))}
+      total={formatWeight(pair.overlapPct)}
+      caption={`Sum of the smaller weight in each shared holding, ${holdings.length} of ${count} shown`}
+      action={<button type="button" className="button button--primary" onClick={() => onOpen(pair.edgeId)}>Open audit</button>}
+      barValues={[...known.map((holding, index) => ({ id: String(index), value: holding.minWeightPct })), { id: 'rest', value: rest }]}
+      rows={[
+        ...holdings.map((holding, index) => ({
+          id: String(index),
+          label: holding.ticker ? <span className="mono">{holding.ticker}</span> : holding.issuerName,
+          value: holding.minWeightPct,
+          display: formatWeight(holding.minWeightPct),
+        })),
+        ...Array.from({ length: waiting }, (_, index) => ({ id: `waiting-${index}`, label: 'Loading…', value: 0, display: '' })),
+      ]}
     >
-      {pair.sharedHoldings.length > 4 && (
+      {failed && <HoldingsFailed retry={retry} />}
+      {all && count > TOP_HOLDINGS && (
         <button type="button" className="link-button" aria-expanded={expanded}
           onClick={() => setExpandedPair(expanded ? undefined : pair.edgeId)}>
-          {expanded ? 'Show top four holdings' : `Show all ${pair.sharedHoldings.length} holdings`}
+          {expanded ? 'Show top four holdings' : `Show all ${count} holdings`}
         </button>
       )}
       <div className="pair-switcher" role="group" aria-label="Compare manager pairs">
-        {edges.map((edge) => (
+        {switcher.map((edge) => (
           <button key={edge.edgeId} type="button" aria-pressed={edge.edgeId === pair.edgeId}
             onClick={() => onChange(edge.edgeId)}>{pairLabel(edge)}</button>
         ))}
+        {edges.length > SWITCHER_PAIRS && <span className="subtle">The {SWITCHER_PAIRS} highest overlaps. Select any other pair in the table.</span>}
       </div>
     </CompactBreakdown>
+  );
+}
+
+/** Every shared holding of a pair, from the pair's own request, once `wanted`. The list has only the top ones. */
+function usePairHoldings(pair: OverlapRow, wanted: boolean) {
+  const search: WorkspaceSearch = rootApi.useSearch();
+  const { shown } = usePinnedRelease().latest;
+  const complete = pair.sharedHoldingCount <= pair.topHoldings.length;
+  const detail = useQuery({
+    ...edgeQuery(pair.edgeId, shown ?? '', search.commonStockOnly === true),
+    enabled: wanted && !complete && shown !== undefined,
+  });
+  const holdings: OverlapRow['topHoldings'] | undefined = complete ? pair.topHoldings
+    : detail.data?.kind === 'ok' ? detail.data.envelope.data.edge.sharedHoldings : undefined;
+  return {
+    holdings,
+    failed: wanted && !holdings && !detail.isFetching && (detail.isError || detail.data !== undefined),
+    retry: () => void detail.refetch(),
+  };
+}
+
+function HoldingsFailed({ retry, next }: { retry: () => void; next?: RefObject<HTMLElement | null> }) {
+  return (
+    <span className="subtle" role="alert">
+      The other holdings could not be loaded.{' '}
+      <RetryButton className="link-button" retry={retry} next={next} />
+    </span>
   );
 }
 
@@ -519,7 +622,7 @@ function OverlapKpis({ summary }: { summary: OverlapListData['summary'] }) {
     { label: 'Verified managers', status: 'verified', value: formatCount(summary.verifiedManagers) },
     { label: 'Withheld managers', status: 'withheld', value: formatCount(summary.withheldManagers) },
     { label: 'Overlap pairs', value: formatCount(summary.overlapPairs) },
-    { label: 'Peak pair overlap', value: summary.maxOverlapPct === null ? '—' : formatPercent(summary.maxOverlapPct) },
+    { label: 'Peak pair overlap', value: summary.maxOverlapPct === null ? '—' : formatWeight(summary.maxOverlapPct) },
     { label: 'Shared securities', value: formatCount(summary.uniqueSharedSecurities) },
   ] as const;
   return (
@@ -531,13 +634,14 @@ function OverlapKpis({ summary }: { summary: OverlapListData['summary'] }) {
   );
 }
 
-function HoldingChip({ holding }: { holding: Form13fSharedHolding }) {
+function HoldingChip({ holding }: { holding: OverlapRow['topHoldings'][number] }) {
   const pivot = useIssuerPivot('/overlap', keepOverlapScope);
   const label = holdingLabel(holding);
+  const contribution = formatWeight(holding.minWeightPct);
   const content = (
     <>
       <span className={holding.ticker ? 'holding-chip__ticker mono' : 'holding-chip__ticker'}>{label}</span>
-      <span className="holding-chip__detail tabular">{formatPercent(holding.minWeightPct)}</span>
+      <span className="holding-chip__detail tabular">{contribution}</span>
     </>
   );
   if (!holding.issuerCik) {
@@ -552,8 +656,8 @@ function HoldingChip({ holding }: { holding: Form13fSharedHolding }) {
     <button
       type="button"
       className="holding-chip"
-      title={`${holding.issuerName} — pivot across 13F, Form 4 and 13D`}
-      aria-label={`Pivot ${label} across 13F, Form 4 and 13D`}
+      title={`See all filings for ${holding.issuerName}`}
+      aria-label={`See all filings for ${label}, counts ${contribution} toward overlap`}
       data-testid="shared-holding-chip"
       data-issuer-cik={issuerCik}
       onClick={(event) => {
@@ -570,36 +674,40 @@ function HoldingChip({ holding }: { holding: Form13fSharedHolding }) {
 // Overlap table cells
 // ---------------------------------------------------------------------------
 
-function PairCell({ edge }: { edge: Form13fOverlapEdgeSummary }) {
+function PairCell({ edge }: { edge: OverlapRow }) {
   return (
     <div className="pair">
-      <span className="issuer">{edge.managerAName}</span>
+      <span className="issuer result-name">{edge.managerAName}</span>
       <span className="pair__arrow" aria-label="and">
         ↔
       </span>
-      <span className="issuer">{edge.managerBName}</span>
+      <span className="issuer result-name">{edge.managerBName}</span>
     </div>
   );
 }
 
-function SharedHoldingsCell({ edge }: { edge: Form13fOverlapEdgeSummary }) {
+function SharedHoldingsCell({ edge }: { edge: OverlapRow }) {
   const [expanded, setExpanded] = useState(false);
+  const toggle = useRef<HTMLButtonElement>(null);
   const total = edge.sharedHoldingCount;
-  const collapsible = total > COLLAPSED_HOLDINGS;
-  const visible = expanded || !collapsible ? edge.sharedHoldings : edge.sharedHoldings.slice(0, COLLAPSED_HOLDINGS);
+  const collapsible = total > edge.topHoldings.length;
+  const { holdings, failed, retry } = usePairHoldings(edge, expanded);
+  const visible = (expanded && holdings) || edge.topHoldings;
   return (
     <div className="shared-holdings" data-testid="shared-holdings">
       <div className="holding-chips">
-        {visible.map((holding) => (
-          <HoldingChip key={holding.securityId} holding={holding} />
+        {visible.map((holding, index) => (
+          <HoldingChip key={index} holding={holding} />
         ))}
       </div>
       {collapsible && (
         <div className="shared-holdings__more">
           <span className="subtle tabular" data-testid="shared-holdings-count">
-            {expanded ? `${formatCount(total)} of ${formatCount(total)}` : `${COLLAPSED_HOLDINGS} of ${formatCount(total)}`}
+            {formatCount(visible.length)} of {formatCount(total)}
           </span>
+          {expanded && !holdings && (failed ? <HoldingsFailed retry={retry} next={toggle} /> : <span className="subtle" role="status">Loading…</span>)}
           <button
+            ref={toggle}
             type="button"
             className="link-button"
             aria-expanded={expanded}
@@ -617,26 +725,26 @@ function SharedHoldingsCell({ edge }: { edge: Form13fOverlapEdgeSummary }) {
   );
 }
 
-function DenominatorsCell({ edge }: { edge: Form13fOverlapEdgeSummary }) {
+function DenominatorsCell({ edge }: { edge: OverlapRow }) {
   return (
     <dl className="denominators">
       <div>
         <dt>{shortManagerName(edge.managerAName)}</dt>
         <dd className="tabular nowrap">
-          {formatUsd(edge.managerADenominatorUsd)} <span className="subtle">· N={edge.managerAPositionCountN}</span>
+          {formatUsd(edge.managerADenominatorUsd)}<span className="subtle">, {plural(edge.managerAPositionCountN, 'position', 'positions')}</span>
         </dd>
       </div>
       <div>
         <dt>{shortManagerName(edge.managerBName)}</dt>
         <dd className="tabular nowrap">
-          {formatUsd(edge.managerBDenominatorUsd)} <span className="subtle">· N={edge.managerBPositionCountN}</span>
+          {formatUsd(edge.managerBDenominatorUsd)}<span className="subtle">, {plural(edge.managerBPositionCountN, 'position', 'positions')}</span>
         </dd>
       </div>
     </dl>
   );
 }
 
-function SourcesCell({ edge }: { edge: Form13fOverlapEdgeSummary }) {
+function SourcesCell({ edge }: { edge: OverlapRow }) {
   const { sourceMode } = usePinnedRelease();
   if (sourceMode === 'sample_fixtures') return <span className="source-note">Sample evidence</span>;
   return (
@@ -652,13 +760,21 @@ function SourcesCell({ edge }: { edge: Form13fOverlapEdgeSummary }) {
 // ---------------------------------------------------------------------------
 
 function OverlapTable({
+  tableRef,
   edges,
+  limit,
+  openedId,
   sorting,
   onSortingChange,
   selectedId,
   onSelect,
 }: {
-  edges: Form13fOverlapEdgeSummary[];
+  tableRef: Ref<HTMLTableElement>;
+  edges: OverlapRow[];
+  /** Shows only the first rows in the current order. */
+  limit: number | undefined;
+  /** A pair whose audit is or was open. It has a row even past the limit, so focus can return to it. */
+  openedId: string | undefined;
   sorting: SortingState;
   onSortingChange: Dispatch<SetStateAction<SortingState>>;
   selectedId: string | undefined;
@@ -683,9 +799,13 @@ function OverlapTable({
     }
   };
 
+  const rows = table.getRowModel().rows;
+  const first = limit === undefined ? rows : rows.slice(0, limit);
+  const opened = rows.slice(first.length).find((row) => row.id === openedId);
+
   return (
     <div className="table-frame">
-      <table className="evidence-table overlap-table" data-testid="overlap-table">
+      <table ref={tableRef} className="evidence-table overlap-table" data-testid="overlap-table">
         <thead>
           {table.getHeaderGroups().map((group) => (
             <tr key={group.id}>
@@ -723,7 +843,7 @@ function OverlapTable({
           ))}
         </thead>
         <tbody>
-          {table.getRowModel().rows.map((row) => {
+          {(opened ? [...first, opened] : first).map((row) => {
             const edge = row.original;
             const selected = edge.edgeId === selectedId;
             return (
@@ -753,6 +873,7 @@ function OverlapTable({
           })}
         </tbody>
       </table>
+      {opened && <p className="table-frame__note subtle">The last row is the pair you opened, from further down the list.</p>}
     </div>
   );
 }
@@ -774,117 +895,69 @@ function ManagerRoster({
   return (
     <section className="manager-roster" aria-labelledby="manager-roster-title" data-testid="manager-roster">
       <div className="section-head">
-        <h2 id="manager-roster-title">Manager cohort</h2>
+        <h2 id="manager-roster-title">Managers this quarter</h2>
         <p className="subtle">
-          {plural(verified, 'verified manager', 'verified managers')} ·{' '}
+          {plural(verified, 'verified manager', 'verified managers')},{' '}
           {plural(managers.length - verified, 'withheld manager', 'withheld managers')}. Select a manager to see every
           holding and filing.
         </p>
       </div>
-      <ul className="manager-cards">
-        {managers.map((manager) => {
-          const verifiedManager = manager.status === 'verified';
-          const selected = manager.managerCik === selectedCik;
-          return (
-            <li
-              key={manager.managerCik}
-              className={`manager-card${selected ? ' is-selected' : ''}${verifiedManager ? '' : ' manager-card--withheld'}`}
-              data-testid="manager-card"
-              data-manager-cik={manager.managerCik}
-              data-status={manager.status}
-            >
-              <div className="manager-card__head">
-                <div>
-                  <button type="button" className="manager-card__name" aria-pressed={selected}
-                    aria-haspopup="dialog" onClick={(event) => {
-                      event.currentTarget.focus({ preventScroll: true });
-                      onSelect(manager.managerCik);
-                    }}>
-                    {manager.managerName}
-                  </button>
-                  <div className="subtle mono">CIK {manager.managerCik}</div>
-                </div>
-                <PortfolioStatusBadge manager={manager} />
-              </div>
-              {!verifiedManager && manager.withheldReason && (
-                <p className="manager-card__reason" data-testid="manager-withheld-reason">
-                  {manager.withheldReason}
-                </p>
-              )}
-              <dl className="manager-card__stats">
-                <div>
-                  <dt>Pinned denominator</dt>
-                  <dd className="tabular">
+      <div className="table-frame">
+        <table className="evidence-table manager-table" aria-label="Managers this quarter">
+          <thead>
+            <tr>
+              {['Manager', 'Status', 'Portfolio value used', 'Positions', 'Unidentified weight', 'Quarter', 'Source']
+                .map((column) => <th key={column} scope="col">{column}</th>)}
+            </tr>
+          </thead>
+          <tbody>
+            {managers.map((manager) => {
+              const verifiedManager = manager.status === 'verified';
+              const selected = manager.managerCik === selectedCik;
+              return (
+                <tr
+                  key={manager.managerCik}
+                  className={selected ? 'is-selected' : undefined}
+                  data-testid="manager-card"
+                  data-manager-cik={manager.managerCik}
+                  data-status={manager.status}
+                  onClick={(event) => {
+                    event.currentTarget.querySelector('button')?.focus({ preventScroll: true });
+                    onSelect(manager.managerCik);
+                  }}
+                >
+                  <td>
+                    <button type="button" className="manager-card__name" aria-pressed={selected} aria-haspopup="dialog">
+                      {manager.managerName}
+                    </button>
+                    <div className="subtle mono">CIK {manager.managerCik}</div>
+                    {!verifiedManager && manager.withheldReason && (
+                      <p className="manager-card__reason" data-testid="manager-withheld-reason">{manager.withheldReason}</p>
+                    )}
+                  </td>
+                  <td data-label="Status"><PortfolioStatusBadge manager={manager} /></td>
+                  <td data-label="Portfolio value used" className="tabular">
                     {verifiedManager && manager.reportedNonOptionShareValue !== null
                       ? formatUsd(manager.reportedNonOptionShareValue)
                       : WITHHELD}
-                  </dd>
-                </div>
-                <div>
-                  <dt>Positions (N)</dt>
-                  <dd className="tabular">
+                  </td>
+                  <td data-label="Positions" className="tabular">
                     {verifiedManager && manager.positionCountN !== null ? formatCount(manager.positionCountN) : WITHHELD}
-                  </dd>
-                </div>
-                <div>
-                  <dt>Unidentified weight</dt>
-                  <dd className="tabular">
-                    {manager.unmappedWeightPct !== null ? formatPercent(manager.unmappedWeightPct) : WITHHELD}
-                  </dd>
-                </div>
-              </dl>
-              <div className="manager-card__foot">
-                <span className="subtle">{formatQuarterLabel(manager.quarterLabel)}</span>
-                <EdgarLink url={manager.latestSourceUrl} label="SEC EDGAR ↗" />
-              </div>
-            </li>
-          );
-        })}
-      </ul>
+                  </td>
+                  <td data-label="Unidentified weight" className="tabular">
+                    {manager.unmappedWeightPct !== null ? formatWeight(manager.unmappedWeightPct) : WITHHELD}
+                  </td>
+                  <td data-label="Quarter" className="tabular nowrap">{formatQuarterLabel(manager.quarterLabel)}</td>
+                  <td data-label="Source" className="nowrap">
+                    <EdgarLink url={manager.latestSourceUrl} label="SEC EDGAR ↗" />
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
     </section>
-  );
-}
-
-function NoMatches({ search, onReset }: { search: WorkspaceSearch; onReset: () => void }) {
-  const active: string[] = [];
-  if (search.q) active.push(`Search “${search.q}”`);
-  if (search.issuer) active.push(`Issuer CIK ${search.issuer}`);
-  if (search.commonStockOnly) active.push('Common Stock Only');
-  return (
-    <div className="empty-card" data-testid="empty-no-matches">
-      <h2>No manager pairs match these filters</h2>
-      <ul className="chips" aria-label="Active filters">
-        {active.map((label) => (
-          <li key={label} className="chip">
-            {label}
-          </li>
-        ))}
-      </ul>
-      <button type="button" className="button button--primary" onClick={onReset}>
-        Reset filters
-      </button>
-    </div>
-  );
-}
-
-function NoReleaseCard() {
-  return (
-    <div className="onboarding" data-testid="empty-no-release">
-      <h1>No filing snapshot has been published yet</h1>
-      <p>
-        Manager overlap is read from a published snapshot of SEC Form 13F holdings reports. Once one is built, ranked
-        pairs, the managers behind them and every contributing filing will appear here automatically.
-      </p>
-      <ol>
-        <li>
-          Collect filings with <code>pnpm ingest</code>.
-        </li>
-        <li>
-          Publish a snapshot with <code>pnpm build</code>.
-        </li>
-      </ol>
-      <p className="subtle">This page checks for a new snapshot every 30 seconds.</p>
-    </div>
   );
 }
 
@@ -900,6 +973,7 @@ type DetailState<T> =
 
 function DrawerShell<T>({
   label,
+  subject,
   testId,
   noun,
   closeLabel,
@@ -910,6 +984,7 @@ function DrawerShell<T>({
   render,
 }: {
   label: string;
+  subject: string | undefined;
   testId: string;
   noun: string;
   closeLabel: string;
@@ -931,26 +1006,23 @@ function DrawerShell<T>({
     );
   } else if (result?.kind === 'evicted') {
     body = (
-      <DrawerMessage title="Snapshot no longer available">
-        <p>The snapshot this {noun} was read from has been replaced. Load the latest snapshot to continue.</p>
+      <DrawerMessage title="This version of the data is no longer available">
+        <p>Your search and filters are kept.</p>
         <button type="button" className="button button--primary" disabled={isRefreshingLatest} onClick={onLoadLatest}>
-          {isRefreshingLatest ? 'Loading latest…' : 'Load latest snapshot'}
+          {isRefreshingLatest ? 'Loading latest…' : 'Load latest data'}
         </button>
       </DrawerMessage>
     );
   } else if (result?.kind === 'no_release') {
     body = (
-      <DrawerMessage title="No snapshot published">
-        <p>{result.message}</p>
+      <DrawerMessage title={NO_FILINGS}>
+        <p>This page checks again every 30 seconds.</p>
       </DrawerMessage>
     );
   } else if (query.isError) {
     body = (
       <DrawerMessage title={`This ${noun} could not be loaded`}>
-        <p>{query.error?.message}</p>
-        <button type="button" className="button" onClick={() => void query.refetch()}>
-          Try again
-        </button>
+        <ServerError retry={() => void query.refetch()} />
       </DrawerMessage>
     );
   } else {
@@ -963,13 +1035,14 @@ function DrawerShell<T>({
   return (
     <DetailPanel
       label={label}
+      subject={subject}
       closeLabel={closeLabel}
       testId={testId}
       contentClassName="cluster-drawer overlap-drawer"
       onClose={onClose}
       wide
     >
-      <PinnedSnapshot onReturn={onLoadLatest} />
+      <PinnedSnapshot />
       {body}
     </DetailPanel>
   );
@@ -990,13 +1063,11 @@ function EdgeAuditDrawer({
   onLoadLatest: () => void;
   onClose: () => void;
 }) {
-  const detail = useQuery({
-    queryKey: ['overlap-edge', edgeId, releaseId, commonStockOnly],
-    queryFn: ({ signal }) => fetchOverlapEdgeDetail(edgeId, { releaseId, commonStockOnly: commonStockOnly || undefined }, signal),
-  });
+  const detail = useQuery(edgeQuery(edgeId, releaseId, commonStockOnly));
   return (
     <DrawerShell<OverlapEdgeDetail>
-      label="Overlap audit"
+      label={detail.data?.kind === 'ok' ? `13F overlap, ${formatQuarterLabel(detail.data.envelope.data.edge.quarterLabel)}` : '13F overlap'}
+      subject={detail.data?.kind === 'ok' ? `${detail.data.envelope.data.edge.managerAName} and ${detail.data.envelope.data.edge.managerBName}` : undefined}
       testId="edge-audit-drawer"
       noun="manager pair"
       closeLabel="Close overlap audit"
@@ -1026,14 +1097,11 @@ function ManagerHoldingsDrawer({
   onLoadLatest: () => void;
   onClose: () => void;
 }) {
-  const detail = useQuery({
-    queryKey: ['overlap-manager', managerCik, releaseId, quarter ?? null, commonStockOnly],
-    queryFn: ({ signal }) =>
-      fetchManagerHoldings(managerCik, { releaseId, quarter, commonStockOnly: commonStockOnly || undefined }, signal),
-  });
+  const detail = useQuery(managerQuery(managerCik, releaseId, quarter, commonStockOnly));
   return (
     <DrawerShell<ManagerHoldingsDetail>
-      label="Manager holdings"
+      label={detail.data?.kind === 'ok' ? `13F holdings, ${formatQuarterLabel(detail.data.envelope.data.manager.quarterLabel)}` : '13F holdings'}
+      subject={detail.data?.kind === 'ok' ? detail.data.envelope.data.manager.managerName : undefined}
       testId="manager-holdings-drawer"
       noun="manager"
       closeLabel="Close manager holdings"
@@ -1046,20 +1114,24 @@ function ManagerHoldingsDrawer({
   );
 }
 
+const CONVICTION_NOTE = 'Conviction runs from 0 to 100. It rises with a holding’s weight, and more when that weight is above an equal share of the portfolio.';
+
 function comparisonLabel(prior: string | null, current: string): string {
-  return prior ? `${formatQuarterLabel(prior)} → ${formatQuarterLabel(current)}` : 'No prior quarter';
+  return prior ? `${formatQuarterLabel(prior)} → ${formatQuarterLabel(current)}` : 'No verified prior quarter';
 }
 
 function EdgeDetailBody({ detail, commonStockOnly }: { detail: OverlapEdgeDetail; commonStockOnly: boolean }) {
   const { edge, managerA, managerB } = detail;
-  const comparison = comparisonLabel(detail.comparisonPriorQuarter, edge.quarterLabel);
+  // The holdings below show each manager's own changes, also when only one of the two has a quarter to compare with.
+  const compared = [managerA, managerB].filter((manager) => manager.priorStatus === 'verified');
+  const comparison = comparisonLabel(compared[0]?.priorQuarterLabel ?? null, edge.quarterLabel)
+    + (compared.length === 1 ? `, ${shortManagerName(compared[0]!.managerName)} only` : '');
   const aShort = shortManagerName(edge.managerAName);
   const bShort = shortManagerName(edge.managerBName);
   return (
     <>
       <header className="cluster-drawer__header">
         <div>
-          <div className="drawer__eyebrow">13F manager overlap · {formatQuarterLabel(edge.quarterLabel)}</div>
           <h2>
             {edge.managerAName} ↔ {edge.managerBName}
           </h2>
@@ -1070,7 +1142,7 @@ function EdgeDetailBody({ detail, commonStockOnly }: { detail: OverlapEdgeDetail
         <div>
           <dt>Pair overlap</dt>
           <dd className="tabular" data-testid="edge-overlap-pct">
-            {formatPercent(edge.overlapPct)}
+            {formatWeight(edge.overlapPct)}
           </dd>
         </div>
         <div>
@@ -1095,7 +1167,7 @@ function EdgeDetailBody({ detail, commonStockOnly }: { detail: OverlapEdgeDetail
         <h3 id="edge-holdings-title">Shared holdings ({formatCount(edge.sharedHoldings.length)})</h3>
         <p>
           Each holding counts toward the overlap by the smaller of the two weights. Share Δ is the change in shares held;
-          Weight Δ is the change in portfolio weight ({comparison}).
+          Weight Δ is the change in portfolio weight ({comparison}). {CONVICTION_NOTE}
         </p>
         <div className="table-frame" role="region" aria-label="Shared holdings" tabIndex={0}>
           <table className="evidence-table audit-trades-table overlap-holdings-table" aria-label="Shared holdings">
@@ -1134,7 +1206,7 @@ function EdgeDetailBody({ detail, commonStockOnly }: { detail: OverlapEdgeDetail
                     />
                   </td>
                   <td data-label="Counts toward overlap" className="num tabular" data-testid="edge-holding-min">
-                    {formatPercent(holding.minWeightPct)}
+                    {formatWeight(holding.minWeightPct)}
                   </td>
                 </tr>
               ))}
@@ -1158,12 +1230,12 @@ function ManagerFactCard({ manager, denominator, n }: { manager: Form13fManagerS
       </div>
       <dl>
         <div>
-          <dt>Pinned denominator</dt>
+          <dt>Portfolio value used</dt>
           <dd className="tabular">{formatUsd(denominator)}</dd>
         </div>
         <div>
-          <dt>Positions (N)</dt>
-          <dd className="tabular">N={n}</dd>
+          <dt>Positions</dt>
+          <dd className="tabular">{formatCount(n)}</dd>
         </div>
       </dl>
       <EdgarLink url={manager.latestSourceUrl} label="View 13F on SEC EDGAR ↗" />
@@ -1187,12 +1259,12 @@ function HoldingIdentity({
             label={holdingLabel(holding)}
             keep={keepOverlapScope}
           >
-            Pivot 13F / Form 4 / 13D
+            See all filings
           </PivotIssuerButton>
         )}
       </div>
       <div className="subtle">
-        {holding.ticker ? `${holding.issuerName} · ` : ''}
+        {holding.ticker ? `${holding.issuerName}, ` : ''}
         {formatSecurityType(holding.securityType)}
       </div>
     </div>
@@ -1269,7 +1341,7 @@ function HoldingSide({
   return (
     <div className="holding-side">
       <div className="nowrap">
-        <span className="tabular">{formatPercent(weightPct)}</span>
+        <span className="tabular">{formatWeight(weightPct)}</span>
         <span className="subtle"> weight</span>
         <span className="holding-side__conviction">
           <span className="subtle"> conviction </span>
@@ -1284,22 +1356,21 @@ function HoldingSide({
 function ManagerHoldingsBody({ detail }: { detail: ManagerHoldingsDetail }) {
   const { manager, positions } = detail;
   const verified = manager.status === 'verified';
-  const comparison = comparisonLabel(
-    verified && manager.priorStatus === 'verified' ? manager.priorQuarterLabel : null,
-    manager.quarterLabel,
-  );
+  const comparison = verified
+    ? comparisonLabel(manager.priorStatus === 'verified' ? manager.priorQuarterLabel : null, manager.quarterLabel)
+    : WITHHELD;
   const facts = [
     {
-      label: 'Pinned denominator',
+      label: 'Portfolio value used',
       value: verified && manager.reportedNonOptionShareValue !== null ? formatUsd(manager.reportedNonOptionShareValue) : WITHHELD,
     },
     {
-      label: 'Positions (N)',
-      value: verified && manager.positionCountN !== null ? `N=${manager.positionCountN}` : WITHHELD,
+      label: 'Positions',
+      value: verified && manager.positionCountN !== null ? formatCount(manager.positionCountN) : WITHHELD,
     },
     {
       label: 'Unidentified weight',
-      value: manager.unmappedWeightPct !== null ? formatPercent(manager.unmappedWeightPct) : WITHHELD,
+      value: manager.unmappedWeightPct !== null ? formatWeight(manager.unmappedWeightPct) : WITHHELD,
     },
     { label: 'Changes compared', value: comparison },
   ];
@@ -1307,7 +1378,6 @@ function ManagerHoldingsBody({ detail }: { detail: ManagerHoldingsDetail }) {
     <>
       <header className="cluster-drawer__header">
         <div>
-          <div className="drawer__eyebrow">13F holdings · {formatQuarterLabel(manager.quarterLabel)}</div>
           <h2>{manager.managerName}</h2>
           <div className="subtle mono">CIK {manager.managerCik}</div>
         </div>
@@ -1343,7 +1413,7 @@ function ManagerHoldingsBody({ detail }: { detail: ManagerHoldingsDetail }) {
 
       <section className="cluster-drawer__section" aria-labelledby="manager-positions-title">
         <h3 id="manager-positions-title">Holdings ({formatCount(positions.length)})</h3>
-        <p>Share Δ is split-adjusted; Weight Δ is the change in portfolio weight ({comparison}).</p>
+        <p>Share Δ is split-adjusted; Weight Δ is the change in portfolio weight ({comparison}). {CONVICTION_NOTE}</p>
         {positions.length > 0 ? (
           <div className="table-frame" role="region" aria-label="Manager holdings" tabIndex={0}>
             <table className="evidence-table audit-trades-table overlap-holdings-table" aria-label="Manager holdings">
@@ -1387,7 +1457,7 @@ function PositionRow({ position }: { position: Form13fPosition }) {
         <HoldingIdentity holding={position} />
       </td>
       <td data-label="Weight" className="num tabular">
-        {position.weightPct === null ? <span className="withheld-value">{WITHHELD}</span> : formatPercent(position.weightPct)}
+        {position.weightPct === null ? <span className="withheld-value">{WITHHELD}</span> : formatWeight(position.weightPct)}
       </td>
       <td data-label="Conviction" className="num tabular">
         {position.convictionScoreRaw === null ? (
@@ -1435,7 +1505,7 @@ function FilingAuditTable({ title, filings }: { title: string; filings: Form13fF
                     <div>{formatForm13fLabel(filing.formType, filing.amendmentNo)}</div>
                     <div className="subtle mono">{filing.accessionNumber}</div>
                     <div className="subtle">
-                      {filing.amendmentType ? `${AMENDMENT_TYPE_LABEL[filing.amendmentType]} · ` : ''}
+                      {filing.amendmentType ? `${AMENDMENT_TYPE_LABEL[filing.amendmentType]}, ` : ''}
                       {filing.contributing ? 'Used for this quarter' : 'Superseded'}
                     </div>
                   </td>

@@ -18,7 +18,6 @@ import {
   OverlapQueryOptionsSchema,
   OverviewQueryOptionsSchema,
   ReleaseEvictedError,
-  snapshotMetadata,
   TickerPivotQueryOptionsSchema,
   type ApiEnvelope,
   type CampaignDetail,
@@ -36,11 +35,11 @@ import {
   type OverviewData,
   type ReleaseConflictResponse,
   type SnapshotReaderInterface,
-  type SnapshotHandleInfo,
   type SnapshotMetadata,
   type TickerNotFoundResponse,
   type TickerPivotData,
 } from '../shared/contracts.ts';
+import { GuestReleaseSchema, type GuestRelease } from '../shared/publication.ts';
 
 interface InvalidQueryResponse {
   error: 'invalid_query';
@@ -48,16 +47,18 @@ interface InvalidQueryResponse {
   issues: { path: string; message: string }[];
 }
 
-/** Also what the UI polls for the current release: `releases/current` carries the whole manifest. */
+/** Also what the UI polls for the current release: it answers 200 even when no release may be read. */
 export interface HealthResponse {
   ok: true;
   releaseId: string | null;
   builtAt: string | null;
   sourceMode: SnapshotMetadata['sourceMode'] | null;
   filingCoverage: SnapshotMetadata['filingCoverage'];
+  /** Always sent. Optional because the UI does not read it. */
+  servedSequence?: number | null;
+  /** What the lookup by ID says about the snapshot named in the request: null if it may not be read. Left out for the current one. */
+  shown?: GuestRelease | null;
 }
-
-type CurrentReleaseResponse = SnapshotHandleInfo & SnapshotMetadata;
 
 const NO_RELEASE_MESSAGE = 'No filing snapshot has been published yet. Run `pnpm build` to publish one.';
 
@@ -68,9 +69,8 @@ function noRelease(message = NO_RELEASE_MESSAGE): NoReleaseResponse {
 function releaseEvicted(err: ReleaseEvictedError): ReleaseConflictResponse {
   return {
     error: 'release_evicted',
-    requestedReleaseId: err.requestedReleaseId,
     currentReleaseId: err.currentReleaseId,
-    message: err.message,
+    message: 'This snapshot is no longer available.',
   };
 }
 
@@ -85,34 +85,45 @@ function invalidQuery(issues: z.core.$ZodIssue[]): InvalidQueryResponse {
 const ManagerCikParamSchema = z.object({ managerCik: CikSchema });
 const IssuerCikParamSchema = z.object({ issuerCik: CikSchema });
 
-export function createApp(snapshotReader: SnapshotReaderInterface) {
-  return new Hono()
-    .onError((err, c) => {
-      console.error('[api] unhandled error', err);
+/** `history` is the offline drill in history.ts. Without it, its path is unknown like any other. */
+export function createApp(snapshotReader: SnapshotReaderInterface, history?: Hono) {
+  const app = new Hono()
+    .onError((_err, c) => {
+      // Not the error: the database driver attaches the statement and its parameters to it.
+      console.error('[api] unhandled error');
       return c.json({ error: 'internal_error', message: 'Unexpected server error.' }, 500);
     })
-    .get('/api/health', async (c) => {
+    // Access can be withdrawn at any time, so no answer may be reused, errors included.
+    .use('/api/*', async (c, next) => {
+      await next();
+      c.header('Cache-Control', 'no-store');
+    })
+    .use('/api/*', async (c, next) => (c.req.url.includes('%00') ? c.json(invalidQuery([]), 400) : next()))
+    .get('/api/health', validator('query', ({ shown }) => ({ shown: typeof shown === 'string' ? shown : undefined })), async (c) => {
+      const { shown } = c.req.valid('query');
       const info = await snapshotReader.getCurrentInfo();
-      const metadata = info && snapshotMetadata(info.manifest);
       const body: HealthResponse = {
         ok: true,
         releaseId: info?.releaseId ?? null,
         builtAt: info?.builtAt ?? null,
-        sourceMode: metadata?.sourceMode ?? null,
-        filingCoverage: metadata?.filingCoverage ?? null,
+        sourceMode: info?.sourceMode ?? null,
+        filingCoverage: info?.filingCoverage ?? null,
+        servedSequence: info?.servedSequence ?? null,
       };
+      // After the current one, so that it is never the older of the two.
+      if (shown && shown !== info?.releaseId) body.shown = GuestReleaseSchema.nullable().parse(await snapshotReader.getReleaseInfo(shown));
       return c.json(body, 200);
     })
     .get('/api/releases/current', async (c) => {
       const info = await snapshotReader.getCurrentInfo();
       if (!info) return c.json(noRelease(), 503);
-      const body: CurrentReleaseResponse = { ...info, ...snapshotMetadata(info.manifest) };
+      const body: GuestRelease = GuestReleaseSchema.parse(info);
       return c.json(body, 200);
     })
     .get('/api/releases/by-id/:releaseId', async (c) => {
       const info = await snapshotReader.getReleaseInfo(c.req.param('releaseId'));
       if (!info) return c.json({ error: 'release_not_found', message: 'This snapshot is no longer available.' }, 404);
-      const body: CurrentReleaseResponse = { ...info, ...snapshotMetadata(info.manifest) };
+      const body: GuestRelease = GuestReleaseSchema.parse(info);
       return c.json(body, 200);
     })
     .get(
@@ -350,6 +361,8 @@ export function createApp(snapshotReader: SnapshotReaderInterface) {
         }
       },
     );
+  if (history) app.route('/', history);
+  return app;
 }
 
 export type AppType = ReturnType<typeof createApp>;

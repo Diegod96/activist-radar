@@ -6,8 +6,11 @@
  * object R2 does not hold. A failed publish leaves only unreferenced objects behind.
  *
  * Bucket layout, under the configured prefix:
- *   inputs/sha256/<hex>              release inputs, keyed by their own bytes
+ *   inputs/sha256/<hex>              release inputs, manifests and checkpoints, keyed by their own bytes
  *   retry-cache/extractions/<hex>.json  validated LLM sidecars that no release has published yet
+ *   candidate.json                   the release a protected refresh prepared last: see publication-store.ts
+ *   journal/<generation>.json        signed publication journal, never overwritten: see publication-store.ts
+ *   journal-receipt.json             last acknowledged journal entry, possibly in another bucket
  */
 import { createHmac, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
@@ -17,7 +20,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
 import { isSyntheticDemoExtraction } from '../ai/sample-provenance.ts';
 import { CampaignExtractionSidecarSchema, type ManifestInput, type ReleaseManifest } from '../shared/contracts.ts';
-import { sha256Buffer, sha256File, sha256String } from '../shared/hash.ts';
+import { canonicalJson, sha256Buffer, sha256File, sha256String } from '../shared/hash.ts';
+import { CorruptReleaseError, type StoredRelease } from '../shared/publication.ts';
 
 const DEFAULT_PREFIX = 'activist-radar';
 const DEFAULT_CONCURRENCY = 4;
@@ -80,7 +84,9 @@ export function r2ConfigFromEnv(env: NodeJS.ProcessEnv = process.env): R2SyncCon
 function endpointOrigin(raw: string): string {
   const url = URL.canParse(raw) ? new URL(raw) : null;
   // The Cloudflare dashboard shows the endpoint with the bucket appended, which would double the bucket.
-  if (url?.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
+  // Plain http never leaves this machine, as with a local stand-in for the bucket.
+  const loopback = url?.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  if (!url || (url.protocol !== 'https:' && !loopback) || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
     throw new Error('R2_ENDPOINT must be an https origin with no bucket path, credentials or query.');
   }
   return url.origin;
@@ -153,7 +159,7 @@ export function signS3Request(options: SignS3RequestOptions): Record<string, str
 // Object store
 // ---------------------------------------------------------------------------
 
-class R2RequestError extends Error {
+export class R2RequestError extends Error {
   override readonly name = 'R2RequestError';
   /** Null when no HTTP response arrived. */
   readonly status: number | null;
@@ -175,13 +181,50 @@ interface R2ObjectStoreOptions {
   timeoutMs?: number;
 }
 
-interface R2Response {
+interface R2Response<T> {
   status: number;
   headers: Headers;
-  body: Buffer;
+  body: T;
+}
+
+interface R2RequestOptions {
+  query?: Record<string, string>;
+  body?: Buffer;
+  headers?: Record<string, string>;
+  allow404?: boolean;
+  signal?: AbortSignal;
 }
 
 const EMPTY_BODY = Buffer.alloc(0);
+/** S3 errors are well under 1 KB. */
+const MAX_ERROR_BYTES = 8 * 1024;
+
+async function readAll(chunks: AsyncIterable<Uint8Array>): Promise<Buffer> {
+  const parts: Uint8Array[] = [];
+  for await (const chunk of chunks) parts.push(chunk);
+  return Buffer.concat(parts);
+}
+
+/** Only the S3 error code is safe to surface: signature errors echo the access key ID. The status stands even if the body fails. */
+async function readErrorCode(body: Response['body']): Promise<string | undefined> {
+  if (body === null) return undefined;
+  const reader = body.getReader();
+  let text = '';
+  let code: string | undefined;
+  try {
+    while (code === undefined && text.length < MAX_ERROR_BYTES) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      text += Buffer.from(value.subarray(0, MAX_ERROR_BYTES - text.length)).toString('latin1');
+      code = /<Code>([A-Za-z0-9]+)<\/Code>/.exec(text)?.[1];
+    }
+  } catch {
+    // The code is only a detail of the message.
+  } finally {
+    reader.releaseLock();
+  }
+  return code;
+}
 
 /** Methods take full bucket keys. Build prefixed ones with `key()`. */
 export class R2ObjectStore {
@@ -208,7 +251,7 @@ export class R2ObjectStore {
 
   /** `sha256` is the hash `putObject` recorded, absent on objects written by other tools. */
   async headObject(key: string): Promise<{ exists: boolean; contentLength?: number; etag?: string; sha256?: string }> {
-    const { status, headers } = await this.#request('HEAD', key, { allow404: true });
+    const { status, headers } = await this.#request('HEAD', key, readAll, { allow404: true });
     if (status === 404) return { exists: false };
     const length = headers.get('content-length');
     const etag = headers.get('etag');
@@ -221,14 +264,31 @@ export class R2ObjectStore {
     };
   }
 
-  async getObject(key: string): Promise<Buffer> {
-    return (await this.#request('GET', key)).body;
+  getObject(key: string, signal?: AbortSignal): Promise<Buffer> {
+    return this.streamObject(key, readAll, signal);
   }
 
-  async putObject(key: string, body: Buffer, contentType = 'application/octet-stream'): Promise<void> {
-    await this.#request('PUT', key, {
+  /**
+   * Passes the object's bytes to `consume` as they arrive. A dropped connection calls it again from the first byte.
+   * An error of its own is rethrown without a retry.
+   */
+  async streamObject<T>(key: string, consume: (chunks: AsyncIterable<Uint8Array>) => Promise<T>, signal?: AbortSignal): Promise<T> {
+    return (await this.#request('GET', key, consume, { signal })).body;
+  }
+
+  /**
+   * With `replaces`, the store writes only if the key still holds that ETag, or nothing at all for null, and decides that in the
+   * same step as the write. Otherwise this throws `R2RequestError` with status 412. A retry after a lost answer can get that for
+   * its own write, so read the object back before calling it lost.
+   */
+  async putObject(key: string, body: Buffer, contentType = 'application/octet-stream', replaces?: string | null): Promise<void> {
+    await this.#request('PUT', key, readAll, {
       body,
-      headers: { 'content-type': contentType, 'x-amz-meta-sha256': sha256Buffer(body) },
+      headers: {
+        'content-type': contentType,
+        'x-amz-meta-sha256': sha256Buffer(body),
+        ...(replaces === null ? { 'if-none-match': '*' } : replaces !== undefined ? { 'if-match': replaces } : {}),
+      },
     });
   }
 
@@ -237,7 +297,7 @@ export class R2ObjectStore {
     const seenTokens = new Set<string>();
     let token: string | undefined;
     do {
-      const { body } = await this.#request('GET', '', {
+      const { body } = await this.#request('GET', '', readAll, {
         query: { 'list-type': '2', prefix, ...(token ? { 'continuation-token': token } : {}) },
       });
       const page = parseListPage(body.toString('utf8'));
@@ -249,51 +309,85 @@ export class R2ObjectStore {
     return keys;
   }
 
-  async #request(
+  async #request<T>(
     method: 'GET' | 'HEAD' | 'PUT',
     key: string,
-    options: { query?: Record<string, string>; body?: Buffer; headers?: Record<string, string>; allow404?: boolean } = {},
-  ): Promise<R2Response> {
+    consume: (chunks: AsyncIterable<Uint8Array>) => Promise<T>,
+    options: R2RequestOptions = {},
+  ): Promise<R2Response<T>> {
     // URL parsing would collapse dot segments and so send the request to a different key.
     if (key.split('/').some((part) => part === '.' || part === '..')) throw new Error('R2 keys must not contain dot segments.');
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await this.#attempt(method, key, consume, options);
+      } catch (error) {
+        options.signal?.throwIfAborted();
+        if (!(error instanceof R2RequestError) || attempt >= this.#maxAttempts) throw error;
+        if (error.status !== null && error.status !== 429 && error.status < 500) throw error;
+      }
+      await delay(this.#retryBaseMs * 2 ** (attempt - 1), undefined, { signal: options.signal });
+    }
+  }
+
+  /** Throws `R2RequestError` for every failure of the request itself, and passes on what `consume` throws. */
+  async #attempt<T>(
+    method: 'GET' | 'HEAD' | 'PUT',
+    key: string,
+    consume: (chunks: AsyncIterable<Uint8Array>) => Promise<T>,
+    options: R2RequestOptions,
+  ): Promise<R2Response<T>> {
     const { endpoint, bucket, accessKeyId, secretAccessKey } = this.#config;
     const path = [bucket, ...(key ? key.split('/') : [])].map(encodeRfc3986).join('/');
     const query = options.query ? `?${encodeQuery(options.query)}` : '';
     const url = new URL(`${endpoint}/${path}${query}`);
     const payloadSha256 = sha256Buffer(options.body ?? EMPTY_BODY);
     const label = `R2 ${method} ${key || `list ${options.query?.prefix ?? ''}`}`;
+    const timeout = AbortSignal.timeout(this.#timeoutMs);
+    const interrupted = (error: unknown) => {
+      const { name, cause } = error as Error & { cause?: { code?: string } };
+      return new R2RequestError(`${label} failed before a complete response arrived (${cause?.code ?? name}).`, null);
+    };
 
-    for (let attempt = 1; ; attempt++) {
-      let failure: R2RequestError;
-      try {
-        const response = await this.#fetch(url, {
-          method,
-          headers: {
-            ...signS3Request({ method, url, payloadSha256, accessKeyId, secretAccessKey, now: this.#now(), headers: options.headers }),
-            // Compressed responses omit the stored Content-Length.
-            'accept-encoding': 'identity',
-          },
-          ...(options.body ? { body: options.body as Uint8Array<ArrayBuffer> } : {}),
-          redirect: 'manual',
-          signal: AbortSignal.timeout(this.#timeoutMs),
-        });
-        // Reading the body inside the try also retries connections dropped mid-download.
-        const body = Buffer.from(await response.arrayBuffer());
-        if (response.ok || (response.status === 404 && options.allow404)) {
-          return { status: response.status, headers: response.headers, body };
-        }
-        // Only the S3 error code is safe to surface: signature errors echo the access key ID.
-        const code = /<Code>([A-Za-z0-9]+)<\/Code>/.exec(body.toString('utf8'))?.[1];
-        failure = new R2RequestError(`${label} failed with HTTP ${response.status}${code ? ` (${code})` : ''}.`, response.status);
-        if (response.status !== 429 && response.status < 500) throw failure;
-      } catch (error) {
-        if (error instanceof R2RequestError) throw error;
-        const { name, cause } = error as Error & { cause?: { code?: string } };
-        failure = new R2RequestError(`${label} failed before a complete response arrived (${cause?.code ?? name}).`, null);
+    let unread: Response['body'] = null;
+    try {
+      const response = await this.#fetch(url, {
+        method,
+        headers: {
+          ...signS3Request({ method, url, payloadSha256, accessKeyId, secretAccessKey, now: this.#now(), headers: options.headers }),
+          // Compressed responses omit the stored Content-Length.
+          'accept-encoding': 'identity',
+        },
+        ...(options.body ? { body: options.body as Uint8Array<ArrayBuffer> } : {}),
+        redirect: 'manual',
+        signal: options.signal ? AbortSignal.any([timeout, options.signal]) : timeout,
+      }).catch((error: unknown) => { throw interrupted(error); });
+      unread = response.body;
+      const { status, headers } = response;
+      // Any other success, such as 206, does not carry the whole object.
+      if (method === 'GET' ? status === 200 : response.ok || (status === 404 && options.allow404)) {
+        return { status, headers, body: await consume(readChunks(response.body, interrupted)) };
       }
-      if (attempt >= this.#maxAttempts) throw failure;
-      await delay(this.#retryBaseMs * 2 ** (attempt - 1));
+      if (response.ok) throw new R2RequestError(`${label} returned unexpected HTTP ${status}.`, status);
+      const code = await readErrorCode(response.body);
+      throw new R2RequestError(`${label} failed with HTTP ${status}${code ? ` (${code})` : ''}.`, status);
+    } finally {
+      // Frees the connection when the body was not read to its end. Not awaited, so a stalled body cannot delay or replace the result.
+      void unread?.cancel().catch(() => undefined);
+      // Node holds the sources of `AbortSignal.any` weakly, so an unreferenced timeout can be collected and never fire.
+      keepAlive(timeout);
     }
+  }
+}
+
+function keepAlive(_: AbortSignal): void {}
+
+/** Leaves cancelling to the request, which does not wait for it. */
+async function* readChunks(body: Response['body'], interrupted: (error: unknown) => Error): AsyncGenerator<Uint8Array> {
+  if (body === null) return;
+  try {
+    yield* body.values({ preventCancel: true });
+  } catch (error) {
+    throw interrupted(error);
   }
 }
 
@@ -366,14 +460,14 @@ export async function hydrateManifestInputs(
   assertInputPaths(manifest.inputs.map(({ path }) => path));
   const downloaded: string[] = [];
   const skipped: string[] = [];
-  await forEachBounded(manifest.inputs, options.concurrency, async (input) => {
+  await forEachBounded(manifest.inputs, options.concurrency, async (input, signal) => {
     if (await matchesInput(dataDir, input)) {
       skipped.push(input.path);
       return;
     }
-    const body = await store.getObject(inputObjectKey(store, input.sha256));
+    const body = await store.getObject(inputObjectKey(store, input.sha256), signal);
     if (body.length !== input.bytes || sha256Buffer(body) !== input.sha256) {
-      throw new Error(`R2 object for ${input.path} does not match the manifest size and SHA-256.`);
+      throw new CorruptReleaseError(`R2 object ${input.sha256} for ${input.path} does not match the manifest size and SHA-256.`);
     }
     await writeAtomic(dataDir, input.path, body);
     downloaded.push(input.path);
@@ -399,17 +493,30 @@ export async function uploadImmutableInputs(
     // Read once, so the bytes hashed for the key are the bytes uploaded even if the file changes meanwhile.
     const body = await readRegularFile(dataDir, path);
     if (body === null) throw new Error(`Input ${path} is missing.`);
-    const sha256 = sha256Buffer(body);
-    const key = inputObjectKey(store, sha256);
-    const head = await store.headObject(key);
-    if (head.exists && head.contentLength === body.length && head.sha256 === sha256) {
-      skipped.push(path);
-      return;
-    }
-    await store.putObject(key, body, contentTypeFor(path));
-    uploaded.push(path);
+    (await putByContent(store, body, contentTypeFor(path)) ? uploaded : skipped).push(path);
   });
   return { uploaded: uploaded.sort(), skipped: skipped.sort() };
+}
+
+/**
+ * Uploads the manifest and checkpoint of a prepared release under their digests, as canonical JSON. Await this before the
+ * release is reserved: `createFreshReleaseVerifier` reads both back, so without them nothing is reserved, admitted or
+ * confirmed. The control journal names both digests, so the journal and the bucket alone are then enough to find them.
+ */
+export async function uploadReleaseDocuments(store: R2ObjectStore, { manifest, checkpoint }: StoredRelease): Promise<void> {
+  for (const document of [manifest, checkpoint ?? null]) {
+    if (document !== null) await putByContent(store, Buffer.from(canonicalJson(document)), 'application/json');
+  }
+}
+
+/** Returns false when the object was already there. */
+async function putByContent(store: R2ObjectStore, body: Buffer, contentType: string): Promise<boolean> {
+  const sha256 = sha256Buffer(body);
+  const key = inputObjectKey(store, sha256);
+  const head = await store.headObject(key);
+  if (head.exists && head.contentLength === body.length && head.sha256 === sha256) return false;
+  await store.putObject(key, body, contentType);
+  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -431,7 +538,7 @@ export async function hydrateExtractionRetryCache(
   const downloaded: string[] = [];
   const skipped: string[] = [];
   const rejected: string[] = [];
-  await forEachBounded(await store.listObjects(prefix), options.concurrency, async (key) => {
+  await forEachBounded(await store.listObjects(prefix), options.concurrency, async (key, signal) => {
     const name = key.slice(prefix.length);
     if (!key.startsWith(prefix) || !SIDECAR_NAME.test(name)) {
       rejected.push(key);
@@ -443,7 +550,7 @@ export async function hydrateExtractionRetryCache(
       skipped.push(path);
       return;
     }
-    const body = await store.getObject(key);
+    const body = await store.getObject(key, signal);
     if (!isSidecarFor(name, body)) {
       rejected.push(key);
       return;
@@ -509,12 +616,18 @@ function isSafeRelativePath(path: string): boolean {
   return !/[\\\0]/.test(path) && path.split('/').every((part) => part !== '' && !part.startsWith('.'));
 }
 
-function assertInputPaths(paths: readonly string[]): void {
+export function assertInputPaths(paths: readonly string[]): void {
   const seen = new Set<string>();
   for (const path of paths) {
     if (!INPUT_ROOT.test(path) || !isSafeRelativePath(path)) throw new Error(`Unsafe input path: ${JSON.stringify(path)}`);
     if (seen.has(path)) throw new Error(`Duplicate input path: ${JSON.stringify(path)}`);
     seen.add(path);
+  }
+  for (const path of paths) {
+    for (let end = path.indexOf('/'); end !== -1; end = path.indexOf('/', end + 1)) {
+      const parent = path.slice(0, end);
+      if (seen.has(parent)) throw new Error(`Unsafe input path: ${JSON.stringify(parent)} is also a directory`);
+    }
   }
 }
 
@@ -571,6 +684,7 @@ async function writeAtomic(root: string, path: string, body: Buffer): Promise<vo
   const parent = dirname(target);
   await mkdir(parent, { recursive: true });
   const tmpPath = join(parent, `.r2-${randomUUID()}.tmp`);
+  let renamed = false;
   try {
     const file = await open(tmpPath, 'wx');
     try {
@@ -580,8 +694,9 @@ async function writeAtomic(root: string, path: string, body: Buffer): Promise<vo
       await file.close();
     }
     await rename(tmpPath, target);
+    renamed = true;
   } finally {
-    await rm(tmpPath, { force: true }).catch(() => undefined);
+    if (!renamed) await rm(tmpPath, { force: true }).catch(() => undefined);
   }
   await syncDirectory(parent).catch(() => undefined);
 }
@@ -600,21 +715,27 @@ function contentTypeFor(path: string): string {
   return path.endsWith('.json') ? 'application/json' : 'application/octet-stream';
 }
 
-/** Stops starting work after the first failure, and lets running transfers settle before rejecting. */
-async function forEachBounded<T>(
+export function assertConcurrency(concurrency: number): void {
+  if (!Number.isSafeInteger(concurrency) || concurrency < 1) throw new Error('Concurrency must be a positive integer.');
+}
+
+/** The first failure stops new work and aborts `signal`. Rejects with it once running work has settled. */
+export async function forEachBounded<T>(
   items: readonly T[],
   concurrency: number = DEFAULT_CONCURRENCY,
-  run: (item: T) => Promise<void>,
+  run: (item: T, signal: AbortSignal) => Promise<void>,
 ): Promise<void> {
-  if (!Number.isSafeInteger(concurrency) || concurrency < 1) throw new Error('Concurrency must be a positive integer.');
+  assertConcurrency(concurrency);
   const errors: unknown[] = [];
+  const stop = new AbortController();
   let next = 0;
   const worker = async () => {
     while (next < items.length && errors.length === 0) {
       try {
-        await run(items[next++]!);
+        await run(items[next++]!, stop.signal);
       } catch (error) {
         errors.push(error);
+        stop.abort();
       }
     }
   };

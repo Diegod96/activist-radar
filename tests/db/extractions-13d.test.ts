@@ -18,6 +18,7 @@ import {
   readCurrentPointer,
   releasesDirFor,
 } from '../../src/db/builder.ts';
+import { openDatabase } from '../../src/db/pg-client.ts';
 import { SAMPLE_INPUTS_DIR } from '../../src/db/snapshot-provenance.ts';
 import { SnapshotManager } from '../../src/db/snapshot-manager.ts';
 import {
@@ -66,7 +67,6 @@ function singleFilingCampaign(campaignKey: string, accession: string, filingDate
     issuerName: `Issuer ${issuerCik}`,
     leadReportingGroupKey: lead,
     leadActivistName: 'Pershing Square Capital Management, L.P.',
-    has13gSwitch: false,
     filings: [
       {
         accession,
@@ -191,6 +191,20 @@ async function startManager(dataDir: string): Promise<SnapshotManager> {
 }
 
 const pinned = parsePinnedAiProfile(PROFILE);
+/** Names the private build input, so the reader never returns it. */
+const PRIVATE = { cacheKey: null, aiProfile: null, provider: null, modelId: null };
+
+/** Which sidecar and model each stored extraction came from. */
+async function storedProvenance(dataDir: string): Promise<Record<string, unknown>> {
+  const db = await openDatabase({ releasesDir: releasesDirFor(dataDir) });
+  try {
+    const rows = await db.withConnection((conn) => conn.query(
+      'SELECT campaign_key, cache_key, ai_profile, provider, model_id FROM activist_radar.campaign_extractions_13d'));
+    return Object.fromEntries(rows.map(({ campaign_key, ...row }) => [campaign_key, row]));
+  } finally {
+    await db.close();
+  }
+}
 
 describe('Phase 2 Schedule 13D extraction join', () => {
   it('joins only the active profile sidecars by reconstructCampaignAndCacheKey and serves them', async () => {
@@ -206,6 +220,10 @@ describe('Phase 2 Schedule 13D extraction join', () => {
       [BUNDLE_REL, 'raw'],
     ]);
     for (const path of foreign) expect(manifest.inputs.map((i) => i.path)).not.toContain(path);
+
+    expect(await storedProvenance(dataDir)).toEqual(Object.fromEntries(ALL_INPUTS.map((input) => [input.campaignKey, {
+      cache_key: cacheKeyFor(input), ai_profile: PROFILE, provider: pinned.provider, model_id: pinned.modelId,
+    }])));
 
     const manager = await startManager(dataDir);
     const list = await manager.getCampaigns();
@@ -226,10 +244,7 @@ describe('Phase 2 Schedule 13D extraction join', () => {
     const starboard = await detail(STARBOARD);
     expect(starboard.extraction).toEqual({
       status: 'citations_valid',
-      cacheKey: cacheKeyFor(STARBOARD_INPUT),
-      aiProfile: PROFILE,
-      provider: 'anthropic',
-      modelId: 'claude-sonnet-5-5-20260929',
+      ...PRIVATE,
       extractedAt: '2026-12-05T10:00:00.000Z',
       catalysts: STARBOARD_CATALYSTS,
       withheldReason: null,
@@ -242,7 +257,7 @@ describe('Phase 2 Schedule 13D extraction join', () => {
     expect(starboard.campaign).toEqual({ ...reconstructed.campaign, extractionStatus: 'citations_valid', catalystCount: 2 });
 
     const elliott = await detail(ELLIOTT);
-    expect(elliott.extraction).toMatchObject({ status: 'withheld_extraction_failed', catalysts: [], cacheKey: cacheKeyFor(ELLIOTT_INPUT) });
+    expect(elliott.extraction).toMatchObject({ status: 'withheld_extraction_failed', catalysts: [], ...PRIVATE });
     expect(elliott.extraction.withheldReason).toMatch(/could not be verified against the filing/);
     expect(elliott.extraction.withheldReason).not.toMatch(/catalyst 0|unknown paragraph|Error|stack/);
 
@@ -254,17 +269,14 @@ describe('Phase 2 Schedule 13D extraction join', () => {
 
     expect((await detail(SABA)).extraction).toEqual({
       status: 'pending_extraction',
-      cacheKey: cacheKeyFor(SABA_INPUT),
-      aiProfile: PROFILE,
-      provider: pinned.provider,
-      modelId: pinned.modelId,
+      ...PRIVATE,
       extractedAt: null,
       catalysts: [],
       withheldReason: null,
     });
     const empty = await detail(EMPTY);
     expect(empty.currentActiveEvidence).toEqual([]);
-    expect(empty.extraction).toMatchObject({ status: 'skipped_empty_scope', cacheKey: cacheKeyFor(EMPTY_INPUT), catalysts: [] });
+    expect(empty.extraction).toMatchObject({ status: 'skipped_empty_scope', ...PRIVATE, catalysts: [] });
 
     const keys = async (options: Parameters<SnapshotManager['getCampaigns']>[0]) =>
       (await manager.getCampaigns(options)).data.campaigns.map((c) => c.campaignKey);

@@ -5,7 +5,7 @@
  */
 import { QueryClient } from '@tanstack/react-query';
 import { createMemoryHistory } from '@tanstack/react-router';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, configure, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DemoSnapshotPayloadSchema, type DemoSnapshotPayload } from '../../src/shared/demo-contract.ts';
 import { setApiFetch } from '../../src/web/api/client.ts';
@@ -204,6 +204,9 @@ describe('demo banner & guided tour', () => {
     fireEvent.keyDown(status, { key: 'Escape' });
     expect(status.closest('details')!.open).toBe(false);
     expect(document.activeElement).toBe(status.closest('summary'));
+    // One fixed snapshot: nothing newer to offer or look for.
+    expect(screen.queryByTestId('snapshot-prompt')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Check for a new snapshot', hidden: true })).toBeNull();
   });
 
   it('opens the 13F overlap edge audit drawer', async () => {
@@ -257,8 +260,8 @@ describe('demo banner & guided tour', () => {
     await router.navigate({ to: '/', search });
     await waitFor(() => expect(screen.getAllByTestId('evidence-row')).toHaveLength(1));
     fireEvent.click(screen.getByTestId('evidence-row'));
-    const dialog = await screen.findByRole('dialog', { name: 'Filing detail' });
-    fireEvent.click(within(dialog).getByRole('link', { name: 'Explore KVUE across filings' }));
+    const dialog = await screen.findByRole('dialog', { name: / result$|^13F manager/ });
+    fireEvent.click(within(dialog).getByRole('link', { name: 'See KVUE in all filings' }));
 
     const pivot = await screen.findByTestId('ticker-pivot-bar');
     expect(router.state.location.pathname).toBe('/clusters');
@@ -267,7 +270,7 @@ describe('demo banner & guided tour', () => {
     await waitFor(() => expect(router.state.location.pathname).toBe('/campaigns'));
     fireEvent.click(await screen.findByRole('link', { name: /Return to Overview/ }));
 
-    const restored = await screen.findByRole('dialog', { name: 'Filing detail' });
+    const restored = await screen.findByRole('dialog', { name: / result$|^13F manager/ });
     expect(restored.textContent).toContain(filing.headline);
     expect(router.state.location.search).toMatchObject({ ...search, selected: filing.id, releaseId: payload.releaseId });
     const row = screen.getByTestId('evidence-row');
@@ -275,7 +278,7 @@ describe('demo banner & guided tour', () => {
     fireEvent.click(within(restored).getByRole('button', { name: 'Close filing detail' }));
     await waitFor(() => expect(document.activeElement).toBe(row));
     expect(focus.mock.calls.at(-1)?.[0]?.preventScroll).not.toBe(true);
-    fireEvent.click(await screen.findByRole('button', { name: 'Reset filters' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Clear filters' }));
     await waitFor(() => expect(screen.getAllByTestId('evidence-row')).toHaveLength(payload.overview.items.length));
     expect(router.state.location.search).toEqual({ releaseId: payload.releaseId });
   });
@@ -287,7 +290,7 @@ describe('demo banner & guided tour', () => {
     const results = within(summary).getByRole('link', { name: /13F results/ });
     expect(results.querySelector('strong')?.textContent).toBe('4');
     await waitFor(() => expect(summary.querySelectorAll('time')).toHaveLength(3));
-    fireEvent.click(within(summary).getByRole('link', { name: /13D Campaigns/ }));
+    fireEvent.click(within(summary).getByRole('link', { name: /13D campaigns/ }));
     await waitFor(() => expect(router.state.location.pathname).toBe('/campaigns'));
     expect(router.state.location.search).toEqual({ releaseId: payload.releaseId });
     expect(await screen.findAllByTestId('campaign-row')).toHaveLength(payload.campaigns.campaigns.length);
@@ -301,5 +304,84 @@ describe('demo banner & guided tour', () => {
     renderApp(null);
     await screen.findByTestId('snapshot-pill');
     expect(screen.queryByTestId('demo-banner')).toBeNull();
+  });
+});
+
+/** The real routes with every list and drawer, so no view can be left out. */
+describe.each([false, true])('a server that stops serving (StrictMode: %s)', (reactStrictMode) => {
+  beforeEach(() => configure({ reactStrictMode }));
+  afterEach(() => configure({ reactStrictMode: false }));
+
+  const VIEWS: [string, () => string][] = [
+    ['overview', () => `/?selected=${encodeURIComponent(payload.overview.items[0]!.id)}`],
+    ['campaigns', () => `/campaigns?campaign=${encodeURIComponent(payload.tour.campaign!.campaignKey)}`],
+    ['issuer pivot', () => `/campaigns?issuer=%22${payload.campaigns.campaigns[0]!.issuerCik}%22&campaign=${encodeURIComponent(payload.campaigns.campaigns[0]!.campaignKey)}`],
+    ['clusters', () => `/clusters?window=${payload.tour.cluster!.window}&cluster=${encodeURIComponent(payload.tour.cluster!.clusterId)}`],
+    ['overlap pair', () => `/overlap?quarter=${payload.tour.overlap!.quarter}&edge=${encodeURIComponent(payload.tour.overlap!.edgeId)}`],
+    ['overlap manager', () => {
+      const [manager, quarter] = Object.keys(payload.managerHoldings)[0]!.split('|');
+      return `/overlap?quarter=${quarter}&manager=%22${manager}%22`;
+    }],
+  ];
+  const RESULTS = 'tbody tr, dialog, [data-testid="ticker-pivot-bar"]';
+  const results = () => ({ rows: document.querySelectorAll('tbody tr').length > 0, drawer: document.querySelector('dialog') !== null });
+  const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+
+  function openView(path: string, intercept: (pathname: string) => Response | undefined | Promise<Response | undefined>) {
+    const demoFetch = createDemoFetch(payload);
+    const server = { intercept };
+    setApiFetch(async (input, init) => {
+      const { pathname } = new URL(input instanceof Request ? input.url : String(input), 'http://localhost');
+      return await server.intercept(pathname) ?? demoFetch(input, init);
+    });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { ...createAppQueryClient().getDefaultOptions().queries, retry: false } } });
+    // Every node that was ever added counts, also one that was gone again before anything could look.
+    const mounted: Node[] = [];
+    const record = (records: MutationRecord[]) => mounted.push(...records.flatMap(({ addedNodes }) => [...addedNodes])
+      .filter((node) => node instanceof Element && (node.matches(RESULTS) || node.querySelector(RESULTS))));
+    const observer = new MutationObserver(record);
+    observer.observe(document.body, { subtree: true, childList: true });
+    render(<App router={createAppRouter({ history: createMemoryHistory({ initialEntries: [path] }) })} queryClient={queryClient} />);
+    return {
+      server,
+      mounted: () => { record(observer.takeRecords()); return mounted; },
+      cached: () => queryClient.getQueryCache().getAll().filter(({ queryKey }) => queryKey[0] !== 'release'),
+    };
+  }
+  const focusWindow = () => act(async () => { window.dispatchEvent(new Event('focus')); });
+
+  it.each(VIEWS)('never mounts a late answer when the first status is a 503 (%s)', async (_name, path) => {
+    const release: (() => void)[] = [];
+    const tab = openView(path(), (pathname) => (pathname === '/api/health'
+      ? answer({ error: 'service_unavailable' }, 503)
+      : new Promise<undefined>((resolve) => { release.push(() => resolve(undefined)); })));
+    await screen.findAllByText('No filings are available right now');
+    await waitFor(() => expect(release.length).toBeGreaterThan(0));
+    // The page without any answer in it doesn't count.
+    tab.mounted().length = 0;
+    // Requests that an answer sets off are held in turn, so keep going until there are none.
+    while (release.length > 0) await act(async () => { release.splice(0).forEach((resolve) => resolve()); await new Promise((resolve) => { setTimeout(resolve, 20); }); });
+    expect(tab.mounted()).toEqual([]);
+    expect(tab.cached()).toEqual([]);
+
+    tab.server.intercept = () => undefined;
+    await focusWindow();
+    await waitFor(() => expect(results()).toEqual({ rows: true, drawer: true }));
+  });
+
+  it.each(VIEWS.flatMap(([name, path]) => [[name, 'rollback', path], [name, 'denial', path]] as const))('removes %s from the screen and the cache at the next check after a %s', async (_name, reason, path) => {
+    const current = (id: string, servedSequence: number) => answer({ ok: true, releaseId: id, builtAt: payload.builtAt, sourceMode: 'edgar_release', filingCoverage: null, servedSequence });
+    const tab = openView(path(), (pathname) => (pathname === '/api/health' ? current(payload.releaseId, 1) : undefined));
+    await waitFor(() => expect(results()).toEqual({ rows: true, drawer: true }));
+    await screen.findByText('SEC EDGAR snapshot');
+    tab.server.intercept = (pathname) => {
+      if (reason === 'denial') return answer({ error: 'no_release_published', message: '' }, 503);
+      if (pathname === '/api/health') return current('rel-earlier', 2);
+      return pathname.startsWith('/api/releases/') ? answer({ error: 'release_not_found' }, 404) : undefined;
+    };
+    await focusWindow();
+    expect((await screen.findByTestId('snapshot-closed')).getAttribute('role')).toBe('alert');
+    expect(results()).toEqual({ rows: false, drawer: false });
+    await waitFor(() => expect(tab.cached()).toEqual([]));
   });
 });

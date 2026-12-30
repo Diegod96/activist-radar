@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { App, createAppQueryClient, createAppRouter } from './app.tsx';
 import { createDemoHistory } from './demo/history.ts';
 import { RadarMark } from './icons.tsx';
+import { reloadSavedPage } from './snapshot.tsx';
 import './styles.css';
 
 const container = document.getElementById('root');
@@ -54,5 +55,6 @@ if (import.meta.env.VITE_DEMO_MODE === 'true') {
   };
   void boot();
 } else {
+  reloadSavedPage();
   render(<App router={createAppRouter()} queryClient={createAppQueryClient()} />);
 }

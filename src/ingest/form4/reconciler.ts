@@ -10,7 +10,10 @@
  * Phase A resolves every `correct` line against the frozen pre-amendment snapshot `S_pre`
  * (never against the amendment's own lines) and rejects non-injective matches. Phase B applies
  * `S_post = (S_pre \ matched) ∪ corrections ∪ additions` atomically, so the result does not
- * depend on the order of the amendment's transaction lines.
+ * depend on the order of the amendment's transaction lines. When the order of an original and its
+ * amendments is not proven, or there is not exactly one original, no line of theirs is applied or counted.
+ *
+ * It takes one copy of each filing. Where copies disagree, the caller compares the results of every choice (`form4Readings`).
  */
 import type {
   Form4FilingInput,
@@ -18,6 +21,7 @@ import type {
   Form4ReconciliationRecord,
   Form4TransactionInput,
 } from '../../shared/contracts.ts';
+import { groupBy, mergeTimedCopies, readingsByPlace, type Readings } from '../copies.ts';
 import { lineFootnotes } from './attribution.ts';
 
 interface LineReconciliation {
@@ -41,12 +45,49 @@ export function ownerSetKey(filing: Form4FilingInput): string {
   return [...new Set(filing.reportingOwners.map((owner) => owner.cik))].sort().join(',');
 }
 
-/** `(edgarAcceptanceTime ASC, accession ASC)`, comparing instants across offsets. */
-export function compareFilingChronology(a: Form4FilingInput, b: Form4FilingInput): number {
-  const ta = Date.parse(a.edgarAcceptanceTime);
-  const tb = Date.parse(b.edgarAcceptanceTime);
+type Submitted = Pick<Form4FilingInput, 'accession' | 'formType' | 'filingDate' | 'timestampPrecision' | 'edgarAcceptanceTime'>;
+/** When the SEC accepted it, or null when only its date is known. The end of the day that stands in for a missing time says nothing. */
+const acceptedAt = ({ timestampPrecision, edgarAcceptanceTime }: Submitted) => (timestampPrecision === 'filing_date' ? null : Date.parse(edgarAcceptanceTime));
+
+/**
+ * By filing date. Within one day by exact times, with an original that has none before them and an amendment that has
+ * none after them, since an amendment can only follow its original.
+ */
+export function compareFilingChronology(a: Submitted, b: Submitted): number {
+  const placed = (filing: Submitted) => acceptedAt(filing) ?? (filing.formType === '4' ? -Infinity : Infinity);
+  const [ta, tb] = [placed(a), placed(b)];
+  if (a.filingDate !== b.filingDate) return a.filingDate < b.filingDate ? -1 : 1;
   if (ta !== tb) return ta < tb ? -1 : 1;
+  if (a.formType !== b.formType) return a.formType === '4' ? -1 : 1;
   return a.accession < b.accession ? -1 : a.accession > b.accession ? 1 : 0;
+}
+
+/** One filing per accession, or each different copy when they disagree. A bulk copy only fills in what a daily XML one leaves out. */
+export function mergeForm4Copies(filings: ReadonlyArray<Form4FilingInput>): Form4FilingInput[] {
+  return [...groupBy(filings, ({ accession }) => accession)].sort(([a], [b]) => (a < b ? -1 : 1)).flatMap(([, copies]) => {
+    const { daily_xml: daily = [], bulk_tsv: bulk = [] } = Object.fromEntries(groupBy(copies, ({ sourceKind }) => sourceKind));
+    return daily.length > 0 ? mergeTimedCopies(daily, bulk) : mergeTimedCopies(bulk);
+  });
+}
+
+/** Each issuer and set of owners, with each choice of the copies of its filings. No amendment reaches from one to another. */
+export const form4Readings = (filings: ReadonlyArray<Form4FilingInput>): Array<Readings<Form4FilingInput>> =>
+  [...readingsByPlace(filings, ({ accession }) => accession, (filing) => `${filing.issuerCik}|${ownerSetKey(filing)}`).values()];
+
+/** An original and its amendments, which name it only by its filing date. */
+const originalKey = (filing: Form4FilingInput): string =>
+  `${filing.issuerCik}|${ownerSetKey(filing)}|${filing.formType === '4/A' ? filing.dateOfOrigSub : filing.filingDate}`;
+
+/**
+ * Whether the filings of one original, in the order above, could belong in another. The original comes first. Between two
+ * amendments only different dates or exact times tell. No exact time may contradict either.
+ */
+function misordered(ordered: ReadonlyArray<Submitted>): boolean {
+  return ordered.some((next, i) => ordered.slice(0, i).some((last) => {
+    const [a, b] = [acceptedAt(last), acceptedAt(next)];
+    if (next.formType === '4' || (a !== null && b !== null && b < a)) return true;
+    return last.formType === '4/A' && last.filingDate === next.filingDate && (a === null || b === null || a === b);
+  }));
 }
 
 // ---------------------------------------------------------------------------
@@ -158,8 +199,10 @@ interface ActiveLine {
   tx: Form4TransactionInput;
   /** Original submission date this line belongs to (`filingDate` of a 4, `dateOfOrigSub` of a 4/A). */
   origDate: string | null;
-  originalAccession: string | null;
 }
+
+const UNPROVEN_ORDER = 'The order of this filing and its amendments is not proven, so none of their lines is counted.';
+const UNRESOLVED_ORIGINAL = 'This amendment needs exactly one original filing with its owners and filing date, so none of their lines is counted.';
 
 /** Reconciles purchase lines by default. Other callers can supply the line codes they consume. */
 export function reconcileForm4Amendments(
@@ -167,20 +210,34 @@ export function reconcileForm4Amendments(
   includesLine: (line: Form4TransactionInput) => boolean = isPurchaseLine,
 ): ReconcileResult {
   const ordered = [...filings].sort(compareFilingChronology);
-  const chains = new Map<string, { active: Map<string, ActiveLine>; originals: Form4FilingInput[] }>();
+  const chains = new Map<string, { active: Map<string, ActiveLine> }>();
   const lines = new Map<string, LineReconciliation>();
-  const records: Form4ReconciliationRecord[] = [];
+  const recordsById = new Map<string, Form4ReconciliationRecord>();
+  // ponytail: an amendment counts here even when it changes no included line; look at its lines if this withholds too much
+  const groups = groupBy(ordered, originalKey);
+  /** Why no line of a group is counted. */
+  const unproven = new Map<string, string>();
+  for (const [key, group] of groups) {
+    const amendments = group.filter(({ formType }) => formType === '4/A').length;
+    if (amendments === 0) continue;
+    if (group.length - amendments !== 1) unproven.set(key, UNRESOLVED_ORIGINAL);
+    else if (misordered(group)) unproven.set(key, UNPROVEN_ORDER);
+  }
 
   for (const filing of ordered) {
     const key = `${filing.issuerCik}|${ownerSetKey(filing)}`;
-    const chain = chains.get(key) ?? { active: new Map<string, ActiveLine>(), originals: [] };
+    const chain = chains.get(key) ?? { active: new Map<string, ActiveLine>() };
     chains.set(key, chain);
     const includedLines = filing.transactions.filter(includesLine);
+    const doubt = unproven.get(originalKey(filing));
 
     if (filing.formType === '4') {
-      chain.originals.push(filing);
+      if (doubt) {
+        for (const tx of includedLines) lines.set(tx.lineId, { action: 'withheld_ambiguous_amendment', targetLineId: null, note: doubt, supersededByAccession: null });
+        continue;
+      }
       for (const tx of includedLines) {
-        chain.active.set(tx.lineId, { tx, origDate: filing.filingDate, originalAccession: filing.accession });
+        chain.active.set(tx.lineId, { tx, origDate: filing.filingDate });
         lines.set(tx.lineId, { action: 'initial', targetLineId: null, note: null, supersededByAccession: null });
       }
       continue;
@@ -190,9 +247,10 @@ export function reconcileForm4Amendments(
     const origDate = filing.dateOfOrigSub;
     const sPre =
       origDate === null ? [] : [...chain.active.values()].filter((line) => line.origDate === origDate).map((line) => line.tx);
-    const originals = chain.originals.filter((o) => o.filingDate === origDate);
-    const uniqueOriginal = originals.length === 1 ? originals[0]!.accession : null;
+    // Every original of the group, because one whose order is not proven can sort after its amendment.
+    const originals = groups.get(originalKey(filing))!.filter(({ formType }) => formType === '4');
     const base = {
+      originalAccession: originals.length === 1 ? originals[0]!.accession : null,
       amendmentAccession: filing.accession,
       issuerCik: filing.issuerCik,
       dateOfOrigSub: origDate,
@@ -206,7 +264,9 @@ export function reconcileForm4Amendments(
     for (const tx of includedLines) {
       const evidence = lineEvidenceText(filing, tx);
       const cue = classifyAmendmentWording(evidence);
-      if (cue === 'add') {
+      if (doubt) {
+        outcomes.push({ tx, action: 'withheld_ambiguous_amendment', target: null, evidence, reason: doubt });
+      } else if (cue === 'add') {
         outcomes.push({ tx, action: 'add', target: null, evidence, reason: 'Explicit omission/addition wording: line added to the original report.' });
       } else if (cue === 'correct') {
         const candidates = correctionCandidates(tx, evidence!, sPre, origDate);
@@ -244,29 +304,23 @@ export function reconcileForm4Amendments(
       }
     }
 
-    // Capture each target's root before removing it. An addition can itself have unknown provenance.
-    const resolved = outcomes.map((o) => ({
-      ...o,
-      originalAccession: o.target === null ? uniqueOriginal : chain.active.get(o.target)!.originalAccession,
-    }));
-
     // ---- Phase B: atomic S_post ------------------------------------------
-    for (const o of resolved) {
+    for (const o of outcomes) {
       if (o.action === 'correct') {
         chain.active.delete(o.target!);
         const prior = lines.get(o.target!);
         if (prior) lines.set(o.target!, { ...prior, supersededByAccession: filing.accession });
       }
     }
-    for (const o of resolved) {
+    for (const o of outcomes) {
       if (o.action === 'correct' || o.action === 'add') {
-        chain.active.set(o.tx.lineId, { tx: o.tx, origDate, originalAccession: o.originalAccession });
+        chain.active.set(o.tx.lineId, { tx: o.tx, origDate });
       }
       lines.set(o.tx.lineId, { action: o.action, targetLineId: o.target, note: o.reason, supersededByAccession: null });
-      records.push({
+      const id = `${o.tx.lineId}:${o.action}`;
+      recordsById.set(id, {
         ...base,
-        originalAccession: o.originalAccession,
-        id: `${o.tx.lineId}:${o.action}`,
+        id,
         amendmentLineId: o.tx.lineId,
         targetLineId: o.target,
         action: o.action,
@@ -276,6 +330,6 @@ export function reconcileForm4Amendments(
     }
   }
 
-  records.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const records = [...recordsById.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   return { lines, records };
 }

@@ -1,10 +1,11 @@
 import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { isForm13fInput, MANIFEST_FILE, mergeForm13fBundles, readCurrentPointer } from '../../src/db/builder.ts';
 import { ReleaseManifestSchema } from '../../src/shared/contracts.ts';
 import { acquireBuildLock } from '../../src/db/lock.ts';
 import { buildSubmissionsUrl } from '../../src/sec/edgar-index.ts';
+import { runRefresh } from '../../src/cli/refresh.ts';
 import {
   INDEX_Q2, INDEX_Q3, INDEX_Q4, ARCHIVE, SEED, ACCESSION_13D, ACCESSION_13F, FORM4_A, FORM4_B, form4Url,
   form4Row, index, initial13fRow, initial13dRow, archive, fixture,
@@ -42,6 +43,18 @@ describe('incremental refresh', () => {
       throughDate: '2026-11-16', seen: { '2026-11-13': { '13d': [ACCESSION_13D], form4: [FORM4_A, FORM4_B] } },
     });
   }, 60_000);
+
+  it('spaces its requests by the real clock when it was given a clock but no transport', async () => {
+    const f = await fixture();
+    const starts: number[] = [];
+    // Nothing leaves this process: the fixture answers in place of the network.
+    vi.stubGlobal('fetch', (...request: Parameters<typeof fetch>) => { starts.push(performance.now()); return f.runtime.sec.fetchImpl(...request); });
+    let elapsed = 0;
+    const result = await runRefresh(f.args, { ...f.runtime, sec: { maxRetries: 0, now: () => (elapsed += 200) } });
+    expect(result.status).toBe('success');
+    expect(starts.length).toBeGreaterThan(5);
+    expect(starts.slice(1).filter((start, i) => start - starts[i]! < 125)).toEqual([]);
+  });
 
   it('rejects a filing cap before downloading anything and leaves a failed filing window available for retry', async () => {
     const f = await fixture();

@@ -47,4 +47,6 @@ jobs:
       - name: Check snapshot freshness
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          # The value the site uses. Empty until protection is on.
+          ACTIVIST_RESTORE_ID: ${{ vars.ACTIVIST_RESTORE_ID || secrets.ACTIVIST_RESTORE_ID }}
         run: pnpm exec tsx src/cli/refresh-operations.ts check --max-age-hours 26 --data-dir /tmp/activist-radar-data

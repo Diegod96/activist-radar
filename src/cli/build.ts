@@ -5,18 +5,22 @@
  * 3 `--from-manifest` verification failed (missing or mutated input).
  */
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { buildRelease, ManifestVerificationError, releasesDirFor } from '../db/builder.ts';
 import { BuildLockHeldError } from '../db/lock.ts';
+import { PublicationError } from '../db/publication.ts';
+import { assertUnreservedWorkAllowed } from './refresh-files.ts';
 
 const EXIT_BUILD_FAILED = 1;
 const EXIT_LOCK_HELD = 2;
 const EXIT_MANIFEST_MISMATCH = 3;
 
-async function main(): Promise<number> {
+export async function runBuild(args: string[]): Promise<number> {
   let values;
   try {
     ({ values } = parseArgs({
+      args,
       options: {
         'data-dir': { type: 'string' },
         'from-manifest': { type: 'string' },
@@ -41,9 +45,11 @@ async function main(): Promise<number> {
     if (source !== undefined && values['from-manifest']) {
       throw new Error('--from-manifest preserves the source in the manifest and cannot be combined with --source');
     }
+    const databaseUrl = process.env.DIRECT_URL || process.env.DATABASE_URL || undefined;
     const manifest = await buildRelease({
       dataDir,
-      databaseUrl: process.env.DIRECT_URL || process.env.DATABASE_URL || undefined,
+      databaseUrl,
+      onLockAcquired: async () => { await assertUnreservedWorkAllowed(releasesDirFor(dataDir), databaseUrl); },
       fromManifestPath: values['from-manifest'],
       activeAiProfile: values['ai-profile'] ?? (process.env.ACTIVIST_AI_PROFILE || null),
       releaseId: values['release-id'],
@@ -76,9 +82,13 @@ async function main(): Promise<number> {
       console.error(`[build] ${error.message}`);
       return EXIT_MANIFEST_MISMATCH;
     }
+    if (error instanceof PublicationError) {
+      console.error(`[build] blocked: ${error.message}`);
+      return EXIT_BUILD_FAILED;
+    }
     console.error(`[build] failed: ${(error as Error).stack ?? String(error)}`);
     return EXIT_BUILD_FAILED;
   }
 }
 
-process.exitCode = await main();
+if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) process.exitCode = await runBuild(process.argv.slice(2));

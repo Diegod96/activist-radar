@@ -1,3 +1,4 @@
+import { Hono } from 'hono';
 import { describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../src/server/app.ts';
 import { readFile } from 'node:fs/promises';
@@ -6,6 +7,7 @@ import { managerQuarterKey, run13fPipeline } from '../../src/ingest/13f/index.ts
 import {
   NoReleasePublishedError,
   ReleaseEvictedError,
+  toOverlapPairs,
   type ApiEnvelope,
   type CampaignDetail,
   type CampaignsListData,
@@ -16,25 +18,22 @@ import {
   type OverlapEdgeDetail,
   type OverlapListData,
   type OverviewData,
-  type ReleaseManifest,
-  type SnapshotHandleInfo,
   type SnapshotReaderInterface,
   type TickerPivotData,
 } from '../../src/shared/contracts.ts';
+import type { GuestRelease } from '../../src/shared/publication.ts';
 
-const MANIFEST: ReleaseManifest = {
+const INFO: GuestRelease = {
   releaseId: 'rel-2026-12-06-a',
   builtAt: '2026-12-06T14:05:00.000Z',
-  schemaVersion: '0',
-  activeAiProfile: null,
-  inputs: [],
-  stats: { watchlistCount: 0, withheldCount: 1, filingCount: 2 },
+  sourceMode: 'unknown',
+  filingCoverage: null,
+  servedSequence: 3,
 };
-const INFO: SnapshotHandleInfo = { releaseId: MANIFEST.releaseId, builtAt: MANIFEST.builtAt, manifest: MANIFEST };
 
 const ENVELOPE: ApiEnvelope<OverviewData> = {
-  releaseId: MANIFEST.releaseId,
-  builtAt: MANIFEST.builtAt,
+  releaseId: INFO.releaseId,
+  builtAt: INFO.builtAt,
   data: {
     summary: { totalItems: 1, verifiedCount: 1, withheldCount: 0, pillars: { d13: 1, form4: 0, f13: 0 } },
     items: [
@@ -60,8 +59,8 @@ function mockReader(overrides: Partial<SnapshotReaderInterface> = {}) {
     getReleaseInfo: vi.fn<SnapshotReaderInterface['getReleaseInfo']>((id) => id === INFO.releaseId ? INFO : null),
     getOverview: vi.fn<SnapshotReaderInterface['getOverview']>(async () => ENVELOPE),
     getCampaigns: vi.fn<SnapshotReaderInterface['getCampaigns']>(async () => ({
-      releaseId: MANIFEST.releaseId,
-      builtAt: MANIFEST.builtAt,
+      releaseId: INFO.releaseId,
+      builtAt: INFO.builtAt,
       data: {
         summary: {
           totalCampaigns: 0,
@@ -76,8 +75,8 @@ function mockReader(overrides: Partial<SnapshotReaderInterface> = {}) {
     })),
     getCampaignDetail: vi.fn<SnapshotReaderInterface['getCampaignDetail']>(async () => null),
     getClusters: vi.fn<SnapshotReaderInterface['getClusters']>(async () => ({
-      releaseId: MANIFEST.releaseId,
-      builtAt: MANIFEST.builtAt,
+      releaseId: INFO.releaseId,
+      builtAt: INFO.builtAt,
       data: {
         window: '14d',
         summary: {
@@ -109,21 +108,106 @@ describe('GET /api/health', () => {
   it('reports the current release', async () => {
     const res = await createApp(mockReader()).request('/api/health');
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true, releaseId: INFO.releaseId, builtAt: INFO.builtAt, sourceMode: 'unknown', filingCoverage: null });
+    expect(await res.json()).toEqual({ ok: true, ...INFO });
   });
 
   it('stays healthy with nulls when nothing is published', async () => {
     const res = await createApp(mockReader({ getCurrentInfo: () => null })).request('/api/health');
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true, releaseId: null, builtAt: null, sourceMode: null, filingCoverage: null });
+    expect(await res.json()).toEqual({ ok: true, releaseId: null, builtAt: null, sourceMode: null, filingCoverage: null, servedSequence: null });
+  });
+
+  describe('also asked about the snapshot on screen', () => {
+    const OLD = { ...INFO, releaseId: 'rel-old' };
+    const ask = async (shown: string, overrides: Partial<SnapshotReaderInterface> = {}) => {
+      const reader = mockReader({ getReleaseInfo: vi.fn(async (id: string) => (id === 'rel-old' ? OLD : null)), ...overrides });
+      const app = createApp(reader);
+      const res = await app.request(`/api/health?shown=${shown}`);
+      return { reader, status: res.status, body: await res.json(), byId: await app.request(`/api/releases/by-id/${shown}`) };
+    };
+
+    it('says what the lookup by ID says, read after the current one', async () => {
+      const order: string[] = [];
+      const { status, body, byId } = await ask('rel-old', {
+        getCurrentInfo: async () => (order.push('current'), INFO),
+        getReleaseInfo: async () => (order.push('shown'), OLD),
+      });
+      expect(status).toBe(200);
+      expect(body).toEqual({ ok: true, ...INFO, shown: await byId.json() });
+      expect(order.slice(0, 2)).toEqual(['current', 'shown']);
+    });
+
+    it.each(['never-existed', '..%2F..%2Fetc', '%27%20OR%201', 'x'.repeat(500)])('says only that %s is not readable', async (shown) => {
+      const { status, body, byId } = await ask(shown);
+      expect([status, byId.status]).toEqual([200, 404]);
+      expect(body).toEqual({ ok: true, ...INFO, shown: null });
+    });
+
+    it('says nothing more about the current one, or without an ID', async () => {
+      for (const shown of [INFO.releaseId, '']) {
+        const { reader, body } = await ask(shown);
+        expect(body).toEqual({ ok: true, ...INFO });
+        // The one call is the lookup by ID of this test itself.
+        expect(vi.mocked(reader.getReleaseInfo).mock.calls.length).toBeLessThanOrEqual(1);
+      }
+    });
+
+    it('says that it is not readable when nothing is published', async () => {
+      const { status, body } = await ask('rel-old', { getCurrentInfo: () => null, getReleaseInfo: () => null });
+      expect(status).toBe(200);
+      expect(body).toMatchObject({ releaseId: null, shown: null });
+    });
+
+    it('fails as a whole when the second read fails, or would send a private field', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      expect((await ask('rel-old', { getReleaseInfo: throwing(new Error('broken')) })).status).toBe(500);
+      expect((await ask('rel-old', { getReleaseInfo: async () => ({ ...OLD, activeAiProfile: 'private' }) as typeof OLD })).status).toBe(500);
+    });
   });
 });
 
+it('forbids storing any answer, errors and unknown paths included, also when an entrypoint mounts the app', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const statuses = new Set<number>();
+  const reader = mockReader({
+    getCampaigns: throwing(new NoReleasePublishedError()), getClusters: throwing(new ReleaseEvictedError('rel-old', 'rel-new')), getOverlap: throwing(new Error('broken')),
+  });
+  const root = new Hono();
+  root.route('/', createApp(reader));
+  root.all('/api/*', (c) => c.json({ error: 'not_found' }, 404));
+  for (const app of [createApp(reader), root]) {
+    for (const path of ['health', 'releases/current', 'releases/by-id/nope', 'overview', 'overview?status=nope', 'campaigns', 'clusters', 'overlap', 'releases/history']) {
+      const res = await app.request(`/api/${path}`);
+      statuses.add(res.status);
+      expect([path, res.headers.get('cache-control')]).toEqual([path, 'no-store']);
+    }
+  }
+  expect([...statuses].sort()).toEqual([200, 400, 404, 409, 500, 503]);
+});
+
+it.each([
+  '/api/overview?q=%00', '/api/campaigns?q=a%00b', '/api/campaigns/%00', '/api/clusters?q=%00', '/api/clusters/%00', '/api/overlap?q=%00',
+  '/api/overview?releaseId=%00', '/api/releases/by-id/%00',
+])('refuses a zero byte, which no database text can hold: %s', async (path) => {
+  const res = await createApp(mockReader()).request(path);
+  expect(res.status).toBe(400);
+  expect(await res.json()).toMatchObject({ error: 'invalid_query', issues: [] });
+  expect(res.headers.get('Cache-Control')).toBe('no-store');
+});
+
 describe('GET /api/releases/current', () => {
-  it('returns the current release and its manifest', async () => {
+  it('returns only the guest fields of the current release', async () => {
     const res = await createApp(mockReader()).request('/api/releases/current');
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ...INFO, sourceMode: 'unknown', filingCoverage: null });
+    expect(await res.json()).toEqual(INFO);
+  });
+
+  it.each(['/api/releases/current', `/api/releases/by-id/${INFO.releaseId}`])('fails instead of sending a private field a reader adds, on %s', async (path) => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const leaky = () => ({ ...INFO, manifest: { inputs: ['private'] } });
+    const res = await createApp(mockReader({ getCurrentInfo: leaky, getReleaseInfo: leaky })).request(path);
+    expect(res.status).toBe(500);
+    expect(await res.json()).toEqual({ error: 'internal_error', message: 'Unexpected server error.' });
   });
 
   it('returns 503 no_release_published when nothing is published', async () => {
@@ -181,7 +265,7 @@ describe('GET /api/overview', () => {
     expect(await res.json()).toEqual({ error: 'no_release_published', message: new NoReleasePublishedError().message });
   });
 
-  it('maps ReleaseEvictedError to 409 release_evicted with both release ids', async () => {
+  it('maps ReleaseEvictedError to 409 release_evicted, naming only the current release', async () => {
     const reader = mockReader({
       getOverview: async () => {
         throw new ReleaseEvictedError('rel-old', 'rel-new');
@@ -191,9 +275,8 @@ describe('GET /api/overview', () => {
     expect(res.status).toBe(409);
     expect(await res.json()).toEqual({
       error: 'release_evicted',
-      requestedReleaseId: 'rel-old',
       currentReleaseId: 'rel-new',
-      message: 'Release rel-old is no longer available.',
+      message: 'This snapshot is no longer available.',
     });
   });
 
@@ -217,8 +300,8 @@ const CAMPAIGN_FIXTURE: ReconstructCampaignInput[] = JSON.parse(
 const STARBOARD_DETAIL: CampaignDetail = reconstructCampaign(CAMPAIGN_FIXTURE[0]!);
 const STARBOARD_KEY = STARBOARD_DETAIL.campaign.campaignKey; // '0001944048:0001517137'
 const CAMPAIGNS_ENVELOPE: ApiEnvelope<CampaignsListData> = {
-  releaseId: MANIFEST.releaseId,
-  builtAt: MANIFEST.builtAt,
+  releaseId: INFO.releaseId,
+  builtAt: INFO.builtAt,
   data: {
     summary: {
       totalCampaigns: 1,
@@ -232,8 +315,8 @@ const CAMPAIGNS_ENVELOPE: ApiEnvelope<CampaignsListData> = {
   },
 };
 const DETAIL_ENVELOPE: ApiEnvelope<CampaignDetail> = {
-  releaseId: MANIFEST.releaseId,
-  builtAt: MANIFEST.builtAt,
+  releaseId: INFO.releaseId,
+  builtAt: INFO.builtAt,
   data: STARBOARD_DETAIL,
 };
 
@@ -297,9 +380,8 @@ describe('GET /api/campaigns', () => {
     expect(res.status).toBe(409);
     expect(await res.json()).toEqual({
       error: 'release_evicted',
-      requestedReleaseId: 'rel-old',
       currentReleaseId: 'rel-new',
-      message: 'Release rel-old is no longer available.',
+      message: 'This snapshot is no longer available.',
     });
   });
 });
@@ -316,10 +398,10 @@ describe('GET /api/campaigns/:campaignKey', () => {
   it('returns the joined extraction with its catalysts and citations', async () => {
     const extraction: CampaignDetail['extraction'] = {
       status: 'citations_valid',
-      cacheKey: 'a'.repeat(64),
-      aiProfile: 'anthropic:claude-sonnet-5-5-20260929',
-      provider: 'anthropic',
-      modelId: 'claude-sonnet-5-5-20260929',
+      cacheKey: null,
+      aiProfile: null,
+      provider: null,
+      modelId: null,
       extractedAt: '2026-12-05T10:00:00.000Z',
       catalysts: [
         {
@@ -384,7 +466,7 @@ describe('GET /api/campaigns/:campaignKey', () => {
     const reader = mockReader({ getCampaignDetail: throwing(new ReleaseEvictedError('rel-old', 'rel-new')) });
     const res = await createApp(reader).request(`/api/campaigns/${encodeURIComponent(STARBOARD_KEY)}?releaseId=rel-old`);
     expect(res.status).toBe(409);
-    expect(await res.json()).toMatchObject({ error: 'release_evicted', requestedReleaseId: 'rel-old', currentReleaseId: 'rel-new' });
+    expect(await res.json()).toMatchObject({ error: 'release_evicted', currentReleaseId: 'rel-new' });
   });
 });
 
@@ -414,8 +496,8 @@ const CLUSTER: Form4ClusterSummary = {
   latestEdgarUrl: CLUSTER_EDGAR,
 };
 const CLUSTERS_ENVELOPE: ApiEnvelope<ClustersListData> = {
-  releaseId: MANIFEST.releaseId,
-  builtAt: MANIFEST.builtAt,
+  releaseId: INFO.releaseId,
+  builtAt: INFO.builtAt,
   data: {
     window: '14d',
     summary: {
@@ -431,8 +513,8 @@ const CLUSTERS_ENVELOPE: ApiEnvelope<ClustersListData> = {
   },
 };
 const CLUSTER_DETAIL_ENVELOPE: ApiEnvelope<Form4ClusterDetail> = {
-  releaseId: MANIFEST.releaseId,
-  builtAt: MANIFEST.builtAt,
+  releaseId: INFO.releaseId,
+  builtAt: INFO.builtAt,
   data: {
     cluster: CLUSTER,
     officers: [
@@ -506,9 +588,8 @@ describe('GET /api/clusters', () => {
     expect(res.status).toBe(409);
     expect(await res.json()).toEqual({
       error: 'release_evicted',
-      requestedReleaseId: 'rel-old',
       currentReleaseId: 'rel-new',
-      message: 'Release rel-old is no longer available.',
+      message: 'This snapshot is no longer available.',
     });
   });
 });
@@ -553,7 +634,7 @@ describe('GET /api/clusters/:clusterId', () => {
     const reader = mockReader({ getClusterDetail: throwing(new ReleaseEvictedError('rel-old', 'rel-new')) });
     const res = await createApp(reader).request(`/api/clusters/${encodeURIComponent(CLUSTER.clusterId)}?releaseId=rel-old`);
     expect(res.status).toBe(409);
-    expect(await res.json()).toMatchObject({ error: 'release_evicted', requestedReleaseId: 'rel-old', currentReleaseId: 'rel-new' });
+    expect(await res.json()).toMatchObject({ error: 'release_evicted', currentReleaseId: 'rel-new' });
   });
 });
 
@@ -590,14 +671,14 @@ const STARBOARD = '0001517137';
 const EDGE = F13_COHORT.edgesAll.find((e) => e.edgeId === `2026Q3:${STARBOARD}:${ELLIOTT}`)!;
 const managerOf = (cik: string) => F13_COHORT.managers.find((m) => m.managerCik === cik && m.quarterLabel === '2026Q3')!;
 const filingsOf = (cik: string) => F13_COHORT.filingsByManagerQuarter.get(managerQuarterKey(cik, '2026Q3'))!;
-const envelope = <T>(data: T): ApiEnvelope<T> => ({ releaseId: MANIFEST.releaseId, builtAt: MANIFEST.builtAt, data });
+const envelope = <T>(data: T): ApiEnvelope<T> => ({ releaseId: INFO.releaseId, builtAt: INFO.builtAt, data });
 
 const OVERLAP_ENVELOPE = envelope<OverlapListData>({
   quarter: '2026Q3',
   availableQuarters: ['2026Q3', '2026Q2'],
   commonStockOnly: false,
   summary: { verifiedManagers: 3, withheldManagers: 1, overlapPairs: 1, maxOverlapPct: EDGE.overlapPct, uniqueSharedSecurities: 5 },
-  edges: [EDGE],
+  ...toOverlapPairs([EDGE]),
   managers: F13_COHORT.managers.filter((m) => m.quarterLabel === '2026Q3'),
 });
 const EDGE_DETAIL_ENVELOPE = envelope<OverlapEdgeDetail>({
@@ -661,7 +742,7 @@ describe('GET /api/overlap', () => {
       '/api/overlap?releaseId=rel-old',
     );
     expect(evicted.status).toBe(409);
-    expect(await evicted.json()).toMatchObject({ error: 'release_evicted', requestedReleaseId: 'rel-old', currentReleaseId: 'rel-new' });
+    expect(await evicted.json()).toMatchObject({ error: 'release_evicted', currentReleaseId: 'rel-new' });
   });
 });
 

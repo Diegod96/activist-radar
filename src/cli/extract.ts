@@ -27,10 +27,10 @@ import type { ExtractionModelInvoker } from '../ai/providers.ts';
 import { buildExtractionMessages, estimatePromptInputTokens } from '../ai/schemas.ts';
 import {
   RawCampaignBundleSchema,
-  compareFilingHealth,
   comparePaths,
   isCampaign13dInput,
   listFiles,
+  mergeCampaigns,
 } from '../db/builder.ts';
 import type { ReconstructCampaignInput } from '../ingest/13d/state-machine.ts';
 import type { CampaignExtractionStatus } from '../shared/contracts.ts';
@@ -105,10 +105,8 @@ interface ExtractRunSummary {
 }
 
 // ---------------------------------------------------------------------------
-// Raw bundle discovery (follows src/db/builder.ts scanInputs + mergeCampaignInputs)
+// Raw bundle discovery (follows src/db/builder.ts scanInputs)
 // ---------------------------------------------------------------------------
-
-type RawFiling = ReconstructCampaignInput['filings'][number];
 
 /**
  * Loads every raw 13D campaign bundle (`raw/13d/*.json`, `raw/**\/campaigns-13d*.json`) and
@@ -118,7 +116,7 @@ export async function loadRawCampaignInputs(dataDir: string): Promise<Reconstruc
   const paths = (await listFiles(join(dataDir, 'raw'), 'raw'))
     .filter((path) => isCampaign13dInput({ path, kind: 'raw' }))
     .sort(comparePaths);
-  const byKey = new Map<string, { campaign: ReconstructCampaignInput; filings: Map<string, RawFiling> }>();
+  const rows: ReconstructCampaignInput[] = [];
   for (const path of paths) {
     const text = await readFile(join(dataDir, ...path.split('/')), 'utf8');
     let json: unknown;
@@ -129,21 +127,9 @@ export async function loadRawCampaignInputs(dataDir: string): Promise<Reconstruc
     }
     const parsed = RawCampaignBundleSchema.safeParse(json);
     if (!parsed.success) throw new Error(`Raw campaign bundle ${path} failed validation: ${parsed.error.message}`);
-    for (const campaign of parsed.data) {
-      const entry = byKey.get(campaign.campaignKey);
-      const filings = entry?.filings ?? new Map<string, RawFiling>();
-      for (const filing of campaign.filings) {
-        const prev = filings.get(filing.accession);
-        if (!prev || compareFilingHealth(prev, filing) >= 0) filings.set(filing.accession, filing);
-      }
-      const has13gSwitch = (entry?.campaign.has13gSwitch ?? false) || (campaign.has13gSwitch ?? false);
-      const ticker = campaign.ticker ?? entry?.campaign.ticker ?? null;
-      byKey.set(campaign.campaignKey, { campaign: { ...campaign, ticker, has13gSwitch }, filings });
-    }
+    rows.push(...parsed.data);
   }
-  return [...byKey.values()]
-    .map(({ campaign, filings }) => ({ ...campaign, filings: [...filings.values()] }))
-    .sort((a, b) => comparePaths(a.campaignKey, b.campaignKey));
+  return mergeCampaigns(rows).sort((a, b) => comparePaths(a.campaignKey, b.campaignKey));
 }
 
 // ---------------------------------------------------------------------------

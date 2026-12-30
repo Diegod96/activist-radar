@@ -15,6 +15,7 @@
     "src/cli/**/*.ts",
     "src/server/**/*.ts",
     "src/storage/**/*.ts",
+    "src/notices/**/*.ts",
     "tests/**/*.ts",
     "vite.config.ts",
     "vitest.config.ts"

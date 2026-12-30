@@ -30,7 +30,6 @@ import {
   OverviewItemSchema,
   ReportingPersonSchema,
   ReleaseEvictedError,
-  ReleaseManifestSchema,
   TickerPivot13fHolderSchema,
   TickerPivotDataSchema,
   type AmendmentTransition,
@@ -66,50 +65,44 @@ import {
   type OverviewData,
   type OverviewItem,
   type OverviewQueryOptions,
-  type ReleaseManifest,
   type ReportingPerson,
-  type SnapshotHandleInfo,
   type SnapshotReaderInterface,
   type TickerPivot13fHolder,
   type TickerPivotData,
   type TickerPivotQueryOptions,
 } from '../shared/contracts.ts';
+import { GuestReleaseSchema, RestoreIdSchema, type GuestRelease } from '../shared/publication.ts';
 import { openDatabase, type DatabaseHandle } from './pg-client.ts';
 
 interface SnapshotManagerOptions {
   releasesDir?: string;
   databaseUrl?: string;
+  /**
+   * Set: protected reads, only through `guest_releases`. Omitted: a local or sample database that never admitted a
+   * baseline. Empty or malformed: refused. Chosen once here, and neither path falls back to the other. See the reader
+   * boundary in publication.ts.
+   */
+  restoreId?: string;
   /** Kept for compatibility with existing callers; Postgres reads are always live. */
   pollIntervalMs?: number;
 }
 
 type Row = Record<string, unknown>;
 
-/** The release a read ran against. Data reads skip its manifest, which lists every build input. */
-interface SelectedRelease {
-  releaseId: string;
-  builtAt: string;
-}
-
-function parseManifest(raw: unknown): ReleaseManifest {
-  const value = typeof raw === 'string' ? JSON.parse(raw) : raw;
-  return ReleaseManifestSchema.parse(value);
-}
-
-/** Resolves the pointer and the selected release: `$1` when it is still retained, or the current one when null. */
-const SELECTED_RELEASE_CTES = `
+/**
+ * Resolves the releases a guest may read and the selected one: `$1` when it is among them, or the current one when null.
+ * `source` is the only place a release ID may come from. Without a current release nothing is selected.
+ */
+const selectedReleaseCtes = (source: string) => `
+  permitted AS (SELECT * FROM ${source}),
   pointer AS (
-    SELECT p.current_release_id, prev.release_id AS previous_release_id
-    FROM activist_radar.release_pointer p
-    LEFT JOIN activist_radar.releases prev
-      ON prev.release_id = p.previous_release_id AND prev.release_id <> p.current_release_id
-    WHERE p.id = TRUE
+    SELECT c.release_id AS current_release_id, prev.release_id AS previous_release_id
+    FROM permitted c LEFT JOIN permitted prev ON prev.slot = 'previous' AND prev.release_id <> c.release_id
+    WHERE c.slot = 'current'
   ),
   selected AS (
-    SELECT r.release_id, r.built_at
-    FROM pointer p
-    JOIN activist_radar.releases r ON r.release_id = coalesce($1::TEXT, p.current_release_id)
-    WHERE r.release_id IN (p.current_release_id, p.previous_release_id)
+    SELECT r.* FROM pointer p JOIN permitted r ON r.release_id = coalesce($1::TEXT, p.current_release_id)
+    LIMIT 1
   )`;
 
 /** The selected release's ID, for use inside a `ReadPlan`. */
@@ -135,7 +128,7 @@ type ResultSets<K extends string> = Record<K, Row[]>;
  * numbered straight over its ordered subquery, so don't join anything at that level. No set is read when
  * the requested release is gone.
  */
-function buildReadSql<K extends string>({ ctes, sets, streamed }: ReadPlan<K>): string {
+function buildReadSql<K extends string>(source: string, { ctes, sets, streamed }: ReadPlan<K>): string {
   const columns = Object.entries<string>(sets)
     .filter(([name]) => name !== streamed)
     .map(([name, sql]) => `CASE WHEN s.release_id IS NOT NULL THEN (SELECT json_agg(result_row) FROM (${sql}) result_row) END AS "set_${name}"`);
@@ -145,10 +138,13 @@ function buildReadSql<K extends string>({ ctes, sets, streamed }: ReadPlan<K>): 
       'p.previous_release_id AS header_previous_id',
       's.release_id AS header_release_id',
       's.built_at AS header_built_at',
+      's.source_mode AS header_source_mode',
+      's.filing_coverage AS header_filing_coverage',
+      's.served_sequence AS header_served_sequence',
       ...columns,
     ].join(',\n')}
     FROM pointer p LEFT JOIN selected s ON TRUE`;
-  const withSql = `WITH ${SELECTED_RELEASE_CTES}${ctes ? `, ${ctes}` : ''}`;
+  const withSql = `WITH ${selectedReleaseCtes(source)}${ctes ? `, ${ctes}` : ''}`;
   if (!streamed) return `${withSql} ${header}`;
   return `${withSql}
     SELECT * FROM (${header}) header
@@ -181,7 +177,9 @@ export class SnapshotManager implements SnapshotReaderInterface {
   private closed = false;
 
   constructor(options: SnapshotManagerOptions) {
-    this.options = options;
+    RestoreIdSchema.optional().parse(options.restoreId);
+    // A copy, so nobody can switch the path after it was validated.
+    this.options = { ...options };
   }
 
   async start(): Promise<void> {
@@ -195,11 +193,11 @@ export class SnapshotManager implements SnapshotReaderInterface {
     await this.readRow(null, () => ({ sets: {} }));
   }
 
-  async getCurrentInfo(): Promise<SnapshotHandleInfo | null> {
+  async getCurrentInfo(): Promise<GuestRelease | null> {
     return this.closed ? null : this.readInfo(null);
   }
 
-  async getReleaseInfo(releaseId: string): Promise<SnapshotHandleInfo | null> {
+  async getReleaseInfo(releaseId: string): Promise<GuestRelease | null> {
     return this.closed ? null : this.readInfo(releaseId);
   }
 
@@ -302,15 +300,20 @@ export class SnapshotManager implements SnapshotReaderInterface {
     return this.openPromise;
   }
 
-  /** Runs one statement; null when nothing is published, `release: null` when the requested release is gone. */
+  /** Runs one statement; null when no release may be read, `release: null` when the requested one may not. */
   private async readRow<K extends string>(
     requestedReleaseId: string | null,
     buildPlan: (param: AddParam) => ReadPlan<K>,
-  ): Promise<{ currentReleaseId: string; release: SelectedRelease | null; sets: ResultSets<K> } | null> {
+  ): Promise<{ currentReleaseId: string; release: GuestRelease | null; sets: ResultSets<K> } | null> {
     const params: unknown[] = [requestedReleaseId];
-    const plan = buildPlan((value) => `$${params.push(value)}`);
+    const param: AddParam = (value) => `$${params.push(value)}`;
+    const { restoreId } = this.options;
+    const source = restoreId === undefined
+      ? 'activist_radar.unprotected_legacy_releases'
+      : `activist_radar.guest_releases(${param(restoreId)})`;
+    const plan = buildPlan(param);
     const db = await this.ensureDb();
-    const [header, ...streamedRows] = await db.withConnection((conn) => conn.query(buildReadSql(plan), params));
+    const [header, ...streamedRows] = await db.withConnection((conn) => conn.query(buildReadSql(source, plan), params));
     if (!header) {
       this.cachedRetainedIds = [];
       return null;
@@ -323,7 +326,13 @@ export class SnapshotManager implements SnapshotReaderInterface {
       release:
         header.header_release_id === null
           ? null
-          : { releaseId: String(header.header_release_id), builtAt: String(header.header_built_at) },
+          : GuestReleaseSchema.parse({
+              releaseId: header.header_release_id,
+              builtAt: header.header_built_at,
+              sourceMode: header.header_source_mode,
+              filingCoverage: header.header_filing_coverage,
+              servedSequence: header.header_served_sequence,
+            }),
       sets: Object.fromEntries(
         Object.keys(plan.sets).map((name) => [
           name,
@@ -333,12 +342,8 @@ export class SnapshotManager implements SnapshotReaderInterface {
     };
   }
 
-  private async readInfo(releaseId: string | null): Promise<SnapshotHandleInfo | null> {
-    const result = await this.readRow(releaseId, () => ({
-      sets: { manifest: `SELECT manifest_json FROM activist_radar.releases WHERE release_id = ${RELEASE}` },
-    }));
-    const row = result?.sets.manifest[0];
-    return result?.release && row ? { ...result.release, manifest: parseManifest(row.manifest_json) } : null;
+  private async readInfo(releaseId: string | null): Promise<GuestRelease | null> {
+    return (await this.readRow(releaseId, () => ({ sets: {} })))?.release ?? null;
   }
 
   private async read<K extends string, T>(
@@ -349,7 +354,8 @@ export class SnapshotManager implements SnapshotReaderInterface {
     const result = await this.readRow(requestedReleaseId || null, buildPlan);
     if (!result) throw new NoReleasePublishedError();
     if (!result.release) throw new ReleaseEvictedError(requestedReleaseId!, result.currentReleaseId);
-    return { ...result.release, data: toData(result.sets) };
+    const { releaseId, builtAt } = result.release;
+    return { releaseId, builtAt, data: toData(result.sets) };
   }
 }
 
@@ -527,7 +533,7 @@ function campaignDetailPlan(param: AddParam, campaignKey: string): ReadPlan<Camp
       exhibits: `SELECT * FROM activist_radar.campaign_exhibits_13d ${match} ORDER BY accession ASC, exhibit_index ASC`,
       paragraphs: `SELECT * FROM activist_radar.campaign_paragraphs_13d ${match} ORDER BY history_order ASC`,
       transitions: `SELECT * FROM activist_radar.campaign_transitions_13d ${match} ORDER BY transition_order ASC`,
-      extraction: `SELECT * FROM activist_radar.campaign_extractions_13d ${match}`,
+      extraction: `SELECT status, extracted_at, catalysts_json, withheld_reason FROM activist_radar.campaign_extractions_13d ${match}`,
     },
   };
 }
@@ -557,13 +563,14 @@ function toCampaignDetail(sets: ResultSets<CampaignDetailSet>): CampaignDetail |
   });
 }
 
+/** The profile and cache key name a private build input, so guests get null. The database keeps them for audits. */
 function rowToExtraction(row: Row): CampaignExtraction {
   return CampaignExtractionSchema.parse({
     status: row.status,
-    cacheKey: row.cache_key,
-    aiProfile: row.ai_profile,
-    provider: row.provider,
-    modelId: row.model_id,
+    cacheKey: null,
+    aiProfile: null,
+    provider: null,
+    modelId: null,
     extractedAt: row.extracted_at,
     catalysts: jsonArray(row.catalysts_json),
     withheldReason: row.withheld_reason,
@@ -609,6 +616,7 @@ function rowToReportingPerson(row: Row): ReportingPerson {
   });
 }
 
+/** The build stores the text of a failed parser or cloud client. It can name a path or a service, so guests get null. */
 function rowToExhibit(row: Row): FilingExhibit {
   return FilingExhibitSchema.parse({
     accession: row.accession,
@@ -624,7 +632,7 @@ function rowToExhibit(row: Row): FilingExhibit {
     unresolvedScannedPages: jsonArray(row.unresolved_scanned_pages_json),
     complexFallbackPages: jsonArray(row.complex_fallback_pages_json),
     blockCount: Number(row.block_count),
-    errorMessage: row.error_message,
+    errorMessage: null,
   });
 }
 
@@ -989,8 +997,14 @@ function rowToOverlapEdge(row: Row): Form13fOverlapEdgeSummary {
 
 const MANAGER_ORDER_SQL = `ORDER BY CASE WHEN status = 'verified' THEN 0 ELSE 1 END ASC, manager_name ASC, manager_cik ASC`;
 
-type OverlapSet = 'quarters' | 'chosen' | 'edges' | 'managers' | 'queryHolders' | 'issuerHolders';
+type OverlapSet = 'quarters' | 'chosen' | 'edges' | 'pairManagers' | 'shared' | 'managers' | 'queryHolders' | 'issuerHolders';
 
+/** One manager of each pair in `pairs`, with what its other pairs repeat. */
+const pairManagerSql = (side: 'a' | 'b') => `
+  SELECT manager_${side}_cik AS manager_cik, manager_${side}_name AS manager_name, manager_${side}_denominator_usd AS denominator_usd,
+    manager_${side}_position_count_n AS position_count_n, manager_${side}_source_url AS source_url FROM pairs`;
+
+/** The shared holdings are most of a release. They are filtered, counted and cut to what the list shows here, and never sent. */
 function overlapPlan(param: AddParam, options: OverlapQueryOptions | undefined): ReadPlan<OverlapSet> {
   const commonStockOnly = Boolean(options?.commonStockOnly);
   const quarter = '(SELECT quarter_label FROM chosen)';
@@ -1001,54 +1015,51 @@ function overlapPlan(param: AddParam, options: OverlapQueryOptions | undefined):
       : `SELECT DISTINCT manager_cik FROM activist_radar.form13f_positions
          WHERE release_id = ${RELEASE} AND quarter_label = ${quarter} AND delta_status <> 'exited'${commonStockOnly ? ` AND security_type = 'common_stock'` : ''}
            AND ${predicate}`;
+  const pairs = [`release_id = ${RELEASE}`, `quarter_label = ${quarter}`, `common_stock_only = ${param(commonStockOnly)}`];
   const q = options?.q?.trim().toLowerCase();
   const qParam = q && param(q);
+  const matchesQuery = (columns: string[]) => `(${columns.map((column) => `strpos(lower(coalesce(${column}, '')), ${qParam}) > 0`).join(' OR ')})`;
+  if (qParam) {
+    pairs.push(`(${matchesQuery(['manager_a_name', 'manager_a_cik', 'manager_b_name', 'manager_b_cik'])} OR EXISTS (
+      SELECT 1 FROM jsonb_array_elements(shared_holdings_json) h WHERE ${matchesQuery([`h ->> 'ticker'`, `h ->> 'issuerName'`, `h ->> 'issuerCik'`])}))`);
+  }
+  const issuerParam = options?.issuer && param(options.issuer);
+  if (issuerParam) pairs.push(`shared_holdings_json @> jsonb_build_array(jsonb_build_object('issuerCik', ${issuerParam}::TEXT))`);
   return {
     ctes: `chosen AS (
       SELECT coalesce(${param(options?.quarter ?? null)}::TEXT, (
         SELECT max(quarter_label) FROM activist_radar.form13f_managers WHERE release_id = ${RELEASE}
       )) AS quarter_label
-    )`,
+    ), pairs AS (SELECT * FROM activist_radar.form13f_overlap_edges WHERE ${pairs.join(' AND ')})`,
     streamed: 'edges',
     sets: {
       quarters: `SELECT DISTINCT quarter_label FROM activist_radar.form13f_managers WHERE release_id = ${RELEASE} ORDER BY quarter_label DESC`,
       chosen: 'SELECT quarter_label FROM chosen',
-      edges: `SELECT * FROM activist_radar.form13f_overlap_edges
-        WHERE release_id = ${RELEASE} AND quarter_label = ${quarter} AND common_stock_only = ${param(commonStockOnly)} ORDER BY edge_order ASC`,
+      edges: `SELECT edge_id, manager_a_cik, manager_b_cik, overlap_pct, shared_holding_count, (
+          SELECT json_agg(json_build_object('issuerCik', h -> 'issuerCik', 'ticker', h -> 'ticker', 'issuerName', h -> 'issuerName', 'minWeightPct', h -> 'minWeightPct') ORDER BY i)
+          FROM (VALUES (0, shared_holdings_json -> 0), (1, shared_holdings_json -> 1)) AS top(i, h) WHERE h IS NOT NULL
+        ) AS top_holdings_json FROM pairs ORDER BY edge_order ASC`,
+      pairManagers: `${pairManagerSql('a')} UNION ${pairManagerSql('b')}`,
+      // Not count(DISTINCT ...), which sorts every holding on disk.
+      shared: `SELECT count(*)::INTEGER AS securities FROM (SELECT DISTINCT h ->> 'securityId' FROM pairs, jsonb_array_elements(shared_holdings_json) h) s`,
       managers: `SELECT * FROM activist_radar.form13f_managers WHERE release_id = ${RELEASE} AND quarter_label = ${quarter} ${MANAGER_ORDER_SQL}`,
-      queryHolders: holders(
-        qParam
-          ? `(strpos(lower(coalesce(ticker, '')), ${qParam}) > 0 OR strpos(lower(issuer_name), ${qParam}) > 0 OR strpos(lower(coalesce(issuer_cik, '')), ${qParam}) > 0)`
-          : null,
-      ),
-      issuerHolders: holders(options?.issuer ? `issuer_cik = ${param(options.issuer)}` : null),
+      queryHolders: holders(qParam ? matchesQuery(['ticker', 'issuer_name', 'issuer_cik']) : null),
+      issuerHolders: holders(issuerParam ? `issuer_cik = ${issuerParam}` : null),
     },
   };
 }
 
 function toOverlap(sets: ResultSets<OverlapSet>, options: OverlapQueryOptions | undefined): OverlapListData {
   const managerCiks = (rows: Row[]) => new Set(rows.map((r) => String(r.manager_cik)));
-  let edges = sets.edges.map(rowToOverlapEdge);
   let managers = sets.managers.map(rowToManagerSummary);
 
   const q = options?.q?.trim().toLowerCase();
   if (q) {
-    const has = (value: string | null) => value !== null && value.toLowerCase().includes(q);
     const holders = managerCiks(sets.queryHolders);
-    edges = edges.filter(
-      (e) =>
-        has(e.managerAName) ||
-        has(e.managerACik) ||
-        has(e.managerBName) ||
-        has(e.managerBCik) ||
-        e.sharedHoldings.some((h) => has(h.ticker) || has(h.issuerName) || has(h.issuerCik)),
-    );
-    managers = managers.filter((m) => has(m.managerName) || has(m.managerCik) || holders.has(m.managerCik));
+    managers = managers.filter((m) => m.managerName.toLowerCase().includes(q) || m.managerCik.includes(q) || holders.has(m.managerCik));
   }
-  const issuer = options?.issuer;
-  if (issuer) {
+  if (options?.issuer) {
     const holders = managerCiks(sets.issuerHolders);
-    edges = edges.filter((e) => e.sharedHoldings.some((h) => h.issuerCik === issuer));
     managers = managers.filter((m) => holders.has(m.managerCik));
   }
 
@@ -1060,11 +1071,18 @@ function toOverlap(sets: ResultSets<OverlapSet>, options: OverlapQueryOptions | 
     summary: {
       verifiedManagers,
       withheldManagers: managers.length - verifiedManagers,
-      overlapPairs: edges.length,
-      maxOverlapPct: edges.length > 0 ? Math.max(...edges.map((e) => e.overlapPct)) : null,
-      uniqueSharedSecurities: new Set(edges.flatMap((e) => e.sharedHoldings.map((h) => h.securityId))).size,
+      overlapPairs: sets.edges.length,
+      maxOverlapPct: sets.edges.length > 0 ? Math.max(...sets.edges.map((e) => Number(e.overlap_pct))) : null,
+      uniqueSharedSecurities: Number(sets.shared[0]?.securities ?? 0),
     },
-    edges,
+    edges: sets.edges.map((e) => ({
+      edgeId: e.edge_id, managerACik: e.manager_a_cik, managerBCik: e.manager_b_cik, overlapPct: Number(e.overlap_pct),
+      sharedHoldingCount: Number(e.shared_holding_count), topHoldings: jsonArray(e.top_holdings_json),
+    })),
+    pairManagers: sets.pairManagers.map((m) => ({
+      managerCik: m.manager_cik, managerName: m.manager_name, denominatorUsd: Number(m.denominator_usd),
+      positionCountN: Number(m.position_count_n), sourceUrl: m.source_url,
+    })).sort((a, b) => (String(a.managerCik) < String(b.managerCik) ? -1 : 1)),
     managers,
   });
 }

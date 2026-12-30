@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildSampleDemoRelease } from '../../src/cli/export-demo.ts';
 import { releaseApi, verifyCampaign, verifyCluster, verifyOverlap, verifyPivot } from '../../src/cli/verify-sec-api.ts';
 import { limitSecResponse, requireFilingSample, requireLiveInputs, validationScope } from '../../src/cli/verify-sec.ts';
-import { releasesDirFor } from '../../src/db/builder.ts';
+import { MANIFEST_FILE, releasesDirFor } from '../../src/db/builder.ts';
 import { SnapshotManager } from '../../src/db/snapshot-manager.ts';
 import { createApp } from '../../src/server/app.ts';
 import {
@@ -18,11 +18,13 @@ import {
   Form4ClusterDetailSchema,
   OverlapEdgeDetailSchema,
   OverlapListDataSchema,
+  ReleaseManifestSchema,
   TickerPivotDataSchema,
   type CampaignDetail,
   type Form13fSharedHolding,
-  type ReleaseManifest,
+  type OverlapPair,
 } from '../../src/shared/contracts.ts';
+import type { GuestRelease } from '../../src/shared/publication.ts';
 
 const issuer = '0001944048';
 const quarters = ['2026Q2', '2026Q3'] as const;
@@ -87,7 +89,7 @@ describe('live SEC validation scope and provenance', () => {
 describe('SEC evidence checks against an offline Postgres/PGlite release', () => {
   let manager: SnapshotManager | undefined;
   let dataDir: string | undefined;
-  let release: ReleaseManifest;
+  let release: GuestRelease;
   let app: ReturnType<typeof createApp>;
   let api: ReturnType<typeof releaseApi>;
 
@@ -96,7 +98,7 @@ describe('SEC evidence checks against an offline Postgres/PGlite release', () =>
     await buildSampleDemoRelease(dataDir);
     manager = new SnapshotManager({ releasesDir: releasesDirFor(dataDir) });
     await manager.refresh();
-    release = (await manager.getCurrentInfo())!.manifest;
+    release = (await manager.getCurrentInfo())!;
     app = createApp(manager);
     api = releaseApi(app, release.releaseId, release.builtAt);
   }, 120_000);
@@ -156,7 +158,10 @@ describe('SEC evidence checks against an offline Postgres/PGlite release', () =>
     );
   });
 
-  function withOverlapResponse(change: (url: URL, holdings: Form13fSharedHolding[]) => void, wrongScope = false) {
+  /** The list names only the top holdings of a pair, so `changePair` changes the list and `change` the pair's own answer. */
+  function withOverlapResponse(
+    change: (url: URL, holdings: Form13fSharedHolding[]) => void, wrongScope = false, changePair: (url: URL, pair: OverlapPair) => void = () => {},
+  ) {
     return releaseApi({
       request: async (input) => {
         const response = await app.request(input);
@@ -164,7 +169,7 @@ describe('SEC evidence checks against an offline Postgres/PGlite release', () =>
         if (url.pathname === '/api/overlap') {
           const body = ApiEnvelopeSchema(OverlapListDataSchema).parse(await response.json());
           if (wrongScope) body.data.commonStockOnly = false;
-          for (const edge of body.data.edges) change(url, edge.sharedHoldings);
+          for (const edge of body.data.edges) changePair(url, edge);
           return Response.json(body);
         }
         if (url.pathname.startsWith('/api/overlap/edges/')) {
@@ -202,11 +207,11 @@ describe('SEC evidence checks against an offline Postgres/PGlite release', () =>
     });
     await expect(verifyOverlap(wrongDetail, issuer, quarters)).rejects.toThrow('did not confirm the same common-stock holding, weights, deltas');
 
-    const wrongFiltered = withOverlapResponse((url, holdings) => {
+    const wrongFiltered = withOverlapResponse(() => {}, false, (url, pair) => {
       if (!url.searchParams.has('issuer') || url.searchParams.get('quarter') !== quarters[1]) return;
-      for (const row of holdings) if (row.issuerCik === issuer) row.securityId = 'wrong-class';
+      for (const row of pair.topHoldings) if (row.issuerCik === issuer) row.issuerCik = '0000000001';
     });
-    await expect(verifyOverlap(wrongFiltered, issuer, quarters)).rejects.toThrow('did not return the same 2026Q3 common-stock holding');
+    await expect(verifyOverlap(wrongFiltered, issuer, quarters)).rejects.toThrow('did not return the same 2026Q3 manager pair');
   });
 
   it.each(['managerAWeightPct', 'managerBWeightPct', 'minWeightPct'] as const)(
@@ -231,10 +236,10 @@ describe('SEC evidence checks against an offline Postgres/PGlite release', () =>
     });
     await expect(verifyOverlap(wrongDetail, issuer, quarters)).rejects.toThrow('did not confirm the same common-stock holding, weights');
     for (const quarter of quarters) {
-      const wrongFiltered = withOverlapResponse((url, holdings) => {
-        if (url.searchParams.has('issuer') && url.searchParams.get('quarter') === quarter) changeWeights(holdings);
+      const wrongFiltered = withOverlapResponse(() => {}, false, (url, pair) => {
+        if (url.searchParams.has('issuer') && url.searchParams.get('quarter') === quarter) pair.overlapPct /= 2;
       });
-      await expect(verifyOverlap(wrongFiltered, issuer, quarters)).rejects.toThrow(`did not return the same ${quarter} common-stock holding, weights`);
+      await expect(verifyOverlap(wrongFiltered, issuer, quarters)).rejects.toThrow(`did not return the same ${quarter} manager pair, overlap`);
     }
   });
 
@@ -286,26 +291,33 @@ describe('SEC evidence checks against an offline Postgres/PGlite release', () =>
     });
     await expect(verifyCampaign(restarted, issuer)).resolves.toMatchObject({ campaignKey: expect.stringContaining(issuer) });
 
+    const numberedInitial = withoutEvidence((data) => {
+      for (const filing of data.filings) if (filing.amendmentNo > 0) filing.formType = 'SCHEDULE 13D';
+    });
+    await expect(verifyCampaign(numberedInitial, issuer)).resolves.toMatchObject({ campaignKey: expect.stringContaining(issuer) });
+
     const noCurrentAmendment = withoutEvidence((data) => {
       data.filings.push({ ...data.filings[0]!, accession: 'new-initial' });
     });
     await expect(verifyCampaign(noCurrentAmendment, issuer)).rejects.toThrow('Campaigns with resolved amendments: 0');
   });
 
-  it('rejects a real fixture-backed release and an incomplete manifest', () => {
+  it('rejects a real fixture-backed release and an incomplete manifest', async () => {
+    const manifest = ReleaseManifestSchema.parse(JSON.parse(
+      await readFile(join(releasesDirFor(dataDir!), release.releaseId, MANIFEST_FILE), 'utf8')));
     const outputs = {
       campaigns: [join(dataDir!, 'raw/13d/campaign-live.json')],
       form4: [join(dataDir!, 'raw/form4/form4-daily-live.json')],
       archives: [join(dataDir!, 'raw/13f/form13f-2026q3-live.json'), join(dataDir!, 'raw/13f/form13f-2026q4-live.json')],
       tickers: [join(dataDir!, 'raw/13f/company_tickers.json')],
     } as const satisfies Parameters<typeof requireLiveInputs>[2];
-    expect(() => requireLiveInputs(dataDir!, release, outputs)).toThrow(/fixture-only|did not declare EDGAR provenance/);
+    expect(() => requireLiveInputs(dataDir!, manifest, outputs)).toThrow(/fixture-only|did not declare EDGAR provenance/);
     // Model a manifest that lists only the prior Form 13F archive. Never alter the sample release.
     const inputs = ['raw/13d/campaign-live.json', 'raw/form4/form4-daily-live.json', 'raw/13f/form13f-2026q3-live.json']
       .map((path) => ({ path, kind: 'raw' as const, sha256: '0'.repeat(64), bytes: 10 }));
     const partial = {
-      releaseId: 'hypothetical', builtAt: release.builtAt, schemaVersion: release.schemaVersion, activeAiProfile: null,
-      stats: release.stats, inputs, sourceMode: 'edgar_release' as const,
+      releaseId: 'hypothetical', builtAt: manifest.builtAt, schemaVersion: manifest.schemaVersion, activeAiProfile: null,
+      stats: manifest.stats, inputs, sourceMode: 'edgar_release' as const,
     };
     expect(() => requireLiveInputs(dataDir!, partial, outputs)).toThrow(/freshly ingested Form 13F/);
   });

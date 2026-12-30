@@ -3,9 +3,12 @@ import { lstat, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { CurrentReleasePointerSchema, ReleaseManifestSchema, type CurrentReleasePointer, type ReleaseManifest } from '../shared/contracts.ts';
-import { SCHEMA_VERSION, isValidReleaseId, releasesDirFor } from './builder.ts';
+import { canonicalJson } from '../shared/hash.ts';
+import { CorruptReleaseError, type FreshReleaseVerifier, type PendingPublication, type ReleaseRef, type StoredRelease } from '../shared/publication.ts';
+import { SCHEMA_VERSION, checkReservation, isUnprotected, isValidReleaseId, readCommittedPointer, releasesDirFor } from './builder.ts';
 import { acquireBuildLock, BuildLockHeldError, type BuildLockHandle } from './lock.ts';
-import { getDatabaseSizeBytes, openDatabase, PGLITE_DIR_NAME, type SqlExecutor } from './pg-client.ts';
+import { getDatabaseSizeBytes, openDatabase, PGLITE_DIR_NAME, type DatabaseHandle, type SqlExecutor } from './pg-client.ts';
+import { claimReservation, readGuestReleases, releaseRef } from './publication.ts';
 
 const RELEASE_ID = z.string().refine(isValidReleaseId);
 const HOURS_MS = 60 * 60 * 1000;
@@ -99,32 +102,13 @@ async function readJson(path: string): Promise<unknown> {
   return JSON.parse(await readFile(path, 'utf8'));
 }
 
-function parseManifest(raw: unknown): ReleaseManifest {
-  return ReleaseManifestSchema.parse(typeof raw === 'string' ? JSON.parse(raw) : raw);
-}
-
 function canOpenDb(releasesDir: string, databaseUrl?: string): boolean {
   return Boolean(databaseUrl?.trim()) || existsSync(join(releasesDir, PGLITE_DIR_NAME));
 }
 
 async function readPointer(conn: SqlExecutor): Promise<CurrentReleasePointer | null> {
-  const rows = await conn.query<{
-    current_release_id: string;
-    previous_release_id: string | null;
-    built_at: string;
-  }>(`
-    SELECT p.current_release_id, p.previous_release_id, r.built_at
-    FROM activist_radar.release_pointer p
-    JOIN activist_radar.releases r ON r.release_id = p.current_release_id
-    WHERE p.id = TRUE
-  `);
-  const row = rows[0];
-  if (!row) return null;
-  const pointer = CurrentReleasePointerSchema.parse({
-    releaseId: row.current_release_id,
-    builtAt: row.built_at,
-    previousReleaseId: row.previous_release_id,
-  });
+  const pointer = await readCommittedPointer(conn);
+  if (!pointer) return null;
   RELEASE_ID.parse(pointer.releaseId);
   if (pointer.previousReleaseId != null) RELEASE_ID.parse(pointer.previousReleaseId);
   return pointer;
@@ -200,42 +184,52 @@ async function verifyReaderSchema(conn: SqlExecutor): Promise<void> {
   }
 }
 
+/** The release is consistent, but another version of this code wrote it. That is not damage. */
+class UnsupportedReleaseError extends Error {}
+
 async function verifyRelease(
   conn: SqlExecutor,
   releaseId: string,
-  { expectedBuiltAt, verifyContents }: { expectedBuiltAt?: string; verifyContents?: boolean },
-): Promise<string> {
+  { expectedBuiltAt, verifyContents, withCheckpoint }: { expectedBuiltAt?: string; verifyContents?: boolean; withCheckpoint?: boolean },
+): Promise<StoredRelease> {
   const rows = await conn.query<{
     release_id: string;
     built_at: string;
     schema_version: string;
+    source_mode: string;
     active_ai_profile: string | null;
     manifest_json: unknown;
+    checkpoint_json: unknown;
   }>(
-    `SELECT release_id, built_at, schema_version, active_ai_profile, manifest_json
+    `SELECT release_id, built_at, schema_version, source_mode, active_ai_profile, manifest_json,
+       ${withCheckpoint ? '(SELECT checkpoint_json FROM activist_radar.release_checkpoints WHERE release_id = $1)' : 'NULL'} AS checkpoint_json
      FROM activist_radar.releases
      WHERE release_id = $1`,
     [releaseId],
   );
   const row = rows[0];
   if (!row) throw new Error(`Release ${releaseId} is missing from activist_radar.releases`);
-  const manifest = parseManifest(row.manifest_json);
+  const stored = (typeof row.manifest_json === 'string' ? JSON.parse(row.manifest_json) : row.manifest_json) as ReleaseManifest;
+  const manifest = ReleaseManifestSchema.parse(stored);
   if (
     manifest.releaseId !== releaseId ||
-    manifest.schemaVersion !== SCHEMA_VERSION ||
     row.release_id !== manifest.releaseId ||
     row.built_at !== manifest.builtAt ||
     row.schema_version !== manifest.schemaVersion ||
+    // Older manifests do not declare a source mode.
+    (manifest.sourceMode !== undefined && row.source_mode !== manifest.sourceMode) ||
     row.active_ai_profile !== manifest.activeAiProfile
   ) {
-    throw new Error('Database metadata does not match the release manifest');
+    throw new CorruptReleaseError('Database metadata does not match the release manifest');
   }
+  if (manifest.schemaVersion !== SCHEMA_VERSION) throw new UnsupportedReleaseError();
   if (expectedBuiltAt !== undefined && manifest.builtAt !== expectedBuiltAt) {
     throw new Error('Snapshot timestamp differs from pointer');
   }
 
   await verifyReaderSchema(conn);
-  if (!verifyContents) return manifest.builtAt;
+  const checkpoint = typeof row.checkpoint_json === 'string' ? JSON.parse(row.checkpoint_json) : row.checkpoint_json;
+  if (!verifyContents) return { manifest: stored, checkpoint };
 
   const [stats] = await conn.query<{
     watchlist_count: number;
@@ -259,7 +253,7 @@ async function verifyRelease(
     Number(stats.withheld_count) !== manifest.stats.withheldCount ||
     Number(stats.filing_count) !== manifest.stats.filingCount
   ) {
-    throw new Error('Database counts do not match the release manifest');
+    throw new CorruptReleaseError('Database counts do not match the release manifest');
   }
   await conn.query(
     `SELECT
@@ -269,7 +263,7 @@ async function verifyRelease(
       (SELECT edge_id FROM activist_radar.form13f_overlap_edges WHERE release_id = $1 LIMIT 1)`,
     [releaseId],
   );
-  return manifest.builtAt;
+  return { manifest: stored, checkpoint };
 }
 
 export interface RefreshCheckOptions {
@@ -277,6 +271,8 @@ export interface RefreshCheckOptions {
   databaseUrl?: string;
   maxAgeHours?: number;
   now?: Date;
+  /** `ACTIVIST_RESTORE_ID` as the site has it. Without it nothing is healthy once a baseline is admitted. */
+  restoreId?: string;
 }
 
 export async function checkRefresh({
@@ -284,6 +280,7 @@ export async function checkRefresh({
   databaseUrl,
   maxAgeHours = DEFAULT_MAX_AGE_HOURS,
   now,
+  restoreId,
 }: RefreshCheckOptions): Promise<OperationsResult> {
   const maxAgeMs = maxAgeHours * HOURS_MS;
   if (!Number.isSafeInteger(maxAgeMs) || maxAgeMs <= 0) {
@@ -391,6 +388,28 @@ export async function checkRefresh({
         });
       }
 
+      // The committed release can be fine while guests see nothing: withdrawn, not opened after a restore, or another restore ID.
+      try {
+        const visible = restoreId ? (await readGuestReleases(conn, restoreId))?.current
+          // What guests read without a restore ID. The pointer itself still names a release after it was withdrawn.
+          : (await conn.query("SELECT 1 FROM activist_radar.unprotected_legacy_releases WHERE slot = 'current'"))[0];
+        if (!visible) {
+          return operationsError('missing', 'guests', restoreId
+            ? 'Guests cannot read any release. Check for a withdrawn release or closed reads, and that ACTIVIST_RESTORE_ID is the one the site uses.'
+            : 'Without an ACTIVIST_RESTORE_ID, guests cannot read any release. The current one was withdrawn, writes are frozen, or reads are protected and this monitor needs the ID that the site uses.', {
+            ...run,
+            databaseSizeBytes,
+            databaseSizeWarning,
+          });
+        }
+      } catch {
+        return operationsError('invalid', 'guests', 'The monitor could not ask what guests can read. Check that every migration is applied and that its login has the grants in docs/refresh.md.', {
+          ...run,
+          databaseSizeBytes,
+          databaseSizeWarning,
+        });
+      }
+
       if (ageMs > maxAgeMs) {
         return operationsError('stale', 'refresh', 'The last completed refresh exceeds --max-age-hours. Check the scheduler and run a refresh.', {
           ...run,
@@ -420,14 +439,21 @@ export interface RollbackOptions {
   databaseUrl?: string;
   expectedCurrent: string;
   targetReleaseId: string;
+  /** The reservation this rollback commits. Required once a baseline is admitted, refused before. */
+  reservation?: Pick<PendingPublication, 'intentSha256' | 'sequence'>;
+  /**
+   * Restores the target from object storage before the pointer moves, with no transaction open. Required once a baseline is
+   * admitted. Proven damage to a served target then withdraws it and freezes writes. An outage alone changes nothing.
+   */
+  verifyTarget?: FreshReleaseVerifier;
 }
 
-export async function rollbackSnapshot({
-  dataDir,
-  databaseUrl,
-  expectedCurrent,
-  targetReleaseId,
-}: RollbackOptions): Promise<OperationsResult> {
+/**
+ * Makes the prior release current. Once a baseline is admitted this only commits a private candidate: guests keep the
+ * served pair until the rollback is confirmed. It never prunes a release.
+ */
+export async function rollbackSnapshot(options: RollbackOptions): Promise<OperationsResult> {
+  const { dataDir, databaseUrl, expectedCurrent, targetReleaseId } = options;
   if (!isValidReleaseId(expectedCurrent) || !isValidReleaseId(targetReleaseId) || expectedCurrent === targetReleaseId) {
     return operationsError('invalid', 'arguments', 'Supply distinct release IDs for --expected-current and --to.');
   }
@@ -445,20 +471,181 @@ export async function rollbackSnapshot({
   }
 
   try {
-    return await rollbackWithPublicationLock(refreshLock, releasesDir, databaseUrl, expectedCurrent, targetReleaseId);
+    return await rollbackWithPublicationLock(refreshLock, releasesDir, options);
   } finally {
     await refreshLock.release();
+  }
+}
+
+/** The stored target when the pointer pair and its rows allow the rollback. Proven damage throws `CorruptReleaseError`. */
+async function checkRollback(
+  conn: SqlExecutor, { expectedCurrent, targetReleaseId, verifyTarget }: RollbackOptions,
+): Promise<OperationsResult | StoredRelease> {
+  let pointer: CurrentReleasePointer | null;
+  try {
+    pointer = await readPointer(conn);
+  } catch {
+    return operationsError('invalid', 'publication', 'The current snapshot pointer is unreadable or invalid. Recover from a known-good backup.');
+  }
+  if (!pointer) {
+    return operationsError('missing', 'publication', 'The current snapshot pointer is missing. Check the database.');
+  }
+  if (pointer.releaseId !== expectedCurrent || pointer.previousReleaseId !== targetReleaseId) {
+    return operationsError('blocked', 'publication', 'The current and prior releases do not match the requested rollback. Recheck the active pointer.');
+  }
+  try {
+    return await verifyRelease(conn, targetReleaseId, { verifyContents: true, withCheckpoint: verifyTarget !== undefined });
+  } catch (error) {
+    if (error instanceof CorruptReleaseError) throw error;
+    if (error instanceof UnsupportedReleaseError) {
+      return operationsError('invalid', 'verification', 'The prior snapshot has a schema version that this code does not support. Roll back with the code that published it.');
+    }
+    return unverified();
+  }
+}
+
+const unverified = () => operationsError('invalid', 'verification', 'The prior snapshot could not be verified. Check its manifest and database rows.');
+
+/** Its rows are what guests read, and those are compared for themselves. */
+const damagedBackup = (problem: string) => operationsError('invalid', 'verification', `${problem} That is only the backup of the prior snapshot, so nothing changed. Put the right object back and retry.`);
+
+type Fence = (conn: SqlExecutor) => Promise<void>;
+
+/**
+ * Changes nothing unless it returns `rolled_back`. Proven damage throws `CorruptReleaseError`. `recheck` is any refusal once the
+ * download began: a lost lock, an outage, a wrong object or an ended reservation says nothing about the rows, which may have changed too.
+ */
+async function commitRollback(db: DatabaseHandle, fence: Fence, options: RollbackOptions): Promise<OperationsResult | { recheck: OperationsResult }> {
+  const { targetReleaseId, reservation, verifyTarget } = options;
+  /** The digests this job reserved, which the stored rows still have, or null in the legacy flow, which has no reservation. */
+  const preflight = async (conn: SqlExecutor): Promise<OperationsResult | { reserved: ReleaseRef | null }> => {
+    let state;
+    try {
+      state = await checkReservation(conn, 'rollback', targetReleaseId, reservation);
+    } catch {
+      return operationsError('failed', 'publication', 'The publication state could not be read. Check database access and migrations.');
+    }
+    if (state.legacy) return { reserved: null };
+    if (!state.target || !verifyTarget) {
+      return operationsError('failed', 'publication', 'A protected rollback needs its own pending reservation and a check of the target in object storage. An unprotected one takes no reservation.');
+    }
+    if (!state.intact) throw new CorruptReleaseError('The stored release does not match its reservation');
+    return { reserved: state.target };
+  };
+
+  let verifiedRef: string | undefined;
+  if (verifyTarget) {
+    // Before the download, which can be large and holds both locks.
+    const checked = await db.withReadTransaction(async (conn) => {
+      const allowed = await preflight(conn);
+      if ('status' in allowed) return allowed;
+      const stored = await checkRollback(conn, options);
+      return 'status' in stored ? stored : { ...allowed, stored };
+    });
+    if ('status' in checked) return checked;
+    const { reserved, stored } = checked;
+    const ref = reserved ?? releaseRef(stored);
+    verifiedRef = canonicalJson(ref);
+    let verified;
+    try {
+      verified = await verifyTarget(stored);
+    } catch (error) {
+      if (error instanceof CorruptReleaseError) {
+        if (error.storage) return { recheck: damagedBackup(error.message) };
+        return { recheck: operationsError('invalid', 'verification', 'This version of the app does not accept the manifest or checkpoint of the prior snapshot, so nothing changed. Roll back with the code that published it.') };
+      }
+      return { recheck: operationsError('failed', 'verification', 'The prior snapshot could not be read back from object storage, so nothing changed. Check storage access and retry.') };
+    }
+    if (canonicalJson(verified) !== canonicalJson({ ...ref, inputs: ReleaseManifestSchema.parse(stored.manifest).inputs })) {
+      return { recheck: damagedBackup('Object storage does not hold the stored release.') };
+    }
+  }
+
+  const result = await db.withWriteTransaction<OperationsResult>(async (conn) => {
+    if (!verifyTarget) {
+      const allowed = await preflight(conn);
+      if ('status' in allowed) return allowed;
+    }
+    const stored = await checkRollback(conn, options);
+    if ('status' in stored) return stored;
+    if (verifiedRef !== undefined && canonicalJson(releaseRef(stored)) !== verifiedRef) {
+      throw new CorruptReleaseError('The stored release changed while it was being verified');
+    }
+
+    try {
+      await fence(conn);
+    } catch {
+      return operationsError('blocked', 'lock', 'The refresh or snapshot lock was lost, so nothing changed. Recheck the active pointer and retry.');
+    }
+    if (verifyTarget) {
+      // Again under the fence: the rows or the reservation may have changed during the download.
+      const allowed = await preflight(conn);
+      if ('status' in allowed) return allowed;
+    }
+
+    try {
+      if (reservation) await claimReservation(conn, reservation);
+      await conn.query(
+        `UPDATE activist_radar.${reservation ? 'committed_pointer' : 'release_pointer'}
+         SET current_release_id = $1, previous_release_id = NULL, updated_at = now()
+         WHERE id = TRUE`,
+        [targetReleaseId],
+      );
+    } catch {
+      return operationsError('failed', 'publication', 'The verified prior snapshot could not be activated. Check database write access.');
+    }
+    return {
+      status: 'rolled_back',
+      stage: 'complete',
+      completedAt: new Date().toISOString(),
+      releaseId: targetReleaseId,
+      errorSummary: null,
+    };
+  });
+  return verifyTarget && result.status !== 'rolled_back' ? { recheck: result } : result;
+}
+
+/**
+ * After a rollback that did not verify: denies a target that guests can read and freezes writes, like every writer step does,
+ * if it is damaged (no `refusal`) or its rows no longer match what was confirmed. Neither pointer moves, so guests keep the
+ * current release.
+ */
+async function withdrawDamaged(db: DatabaseHandle, fence: Fence, releaseId: string, refusal: OperationsResult | null): Promise<OperationsResult> {
+  const damaged = refusal === null;
+  let proven = damaged;
+  try {
+    return await db.withWriteTransaction(async (conn) => {
+      // A lost lock stops the withdrawal, but not the report that it was needed.
+      const lost = await fence(conn).then(() => null, (error: unknown) => ({ error }));
+      if (await isUnprotected(conn)) return refusal ?? unverified();
+      const [unsafe] = await conn.query(
+        `SELECT 1 FROM activist_radar.publication_control c
+         JOIN activist_radar.served_pointer s ON $1::TEXT IN (s.current_release_id, s.previous_release_id)
+         WHERE c.mode = 'served' AND EXISTS (SELECT 1 FROM activist_radar.release_allows WHERE release_id = $1)
+           AND ($2::BOOLEAN OR NOT activist_radar.release_intact($1))`,
+        [releaseId, damaged],
+      );
+      if (!unsafe) return refusal ?? unverified();
+      proven = true;
+      if (lost) throw lost.error;
+      const reason = `Release ${releaseId} did not verify for a rollback`;
+      await conn.query('SELECT activist_radar.publication_deny($1, $2)', [releaseId, reason]);
+      await conn.query('SELECT activist_radar.publication_freeze($1)', [reason]);
+      return operationsError('invalid', 'verification', 'The prior snapshot is damaged. It was withdrawn and publication writes are frozen. The current snapshot stays live.');
+    });
+  } catch {
+    if (!proven) return refusal ?? unverified();
+    return operationsError('failed', 'withdrawal', `The prior snapshot ${releaseId} is damaged but could not be withdrawn, so guests may still read it. Deny it now or retry.`);
   }
 }
 
 async function rollbackWithPublicationLock(
   refreshLock: BuildLockHandle,
   releasesDir: string,
-  databaseUrl: string | undefined,
-  expectedCurrent: string,
-  targetReleaseId: string,
+  options: RollbackOptions,
 ): Promise<OperationsResult> {
-  let lock;
+  const { databaseUrl, targetReleaseId } = options;
+  let lock: BuildLockHandle;
   try {
     lock = await acquireBuildLock(releasesDir, { databaseUrl });
   } catch (error) {
@@ -472,51 +659,17 @@ async function rollbackWithPublicationLock(
     }
     const db = await openDatabase({ databaseUrl, releasesDir });
     try {
-      return await db.withWriteTransaction(async (conn) => {
-        let pointer: CurrentReleasePointer | null;
-        try {
-          pointer = await readPointer(conn);
-        } catch {
-          return operationsError('invalid', 'publication', 'The current snapshot pointer is unreadable or invalid. Recover from a known-good backup.');
-        }
-        if (!pointer) {
-          return operationsError('missing', 'publication', 'The current snapshot pointer is missing. Check the database.');
-        }
-        if (pointer.releaseId !== expectedCurrent || pointer.previousReleaseId !== targetReleaseId) {
-          return operationsError('blocked', 'publication', 'The current and prior releases do not match the requested rollback. Recheck the active pointer.');
-        }
-
-        try {
-          await verifyRelease(conn, targetReleaseId, { verifyContents: true });
-        } catch {
-          return operationsError('invalid', 'verification', 'The prior snapshot could not be verified. Check its manifest and database rows.');
-        }
-
-        try {
-          await refreshLock.fence(conn);
-          await lock.fence(conn);
-        } catch {
-          return operationsError('blocked', 'lock', 'The refresh or snapshot lock was lost, so nothing changed. Recheck the active pointer and retry.');
-        }
-
-        try {
-          await conn.query(
-            `UPDATE activist_radar.release_pointer
-             SET current_release_id = $1, previous_release_id = NULL, updated_at = now()
-             WHERE id = TRUE`,
-            [targetReleaseId],
-          );
-        } catch {
-          return operationsError('failed', 'publication', 'The verified prior snapshot could not be activated. Check database write access.');
-        }
-        return {
-          status: 'rolled_back',
-          stage: 'complete',
-          completedAt: new Date().toISOString(),
-          releaseId: targetReleaseId,
-          errorSummary: null,
-        };
+      const fence: Fence = async (conn) => {
+        await refreshLock.fence(conn);
+        await lock.fence(conn);
+      };
+      const result = await commitRollback(db, fence, options).catch((error: unknown) => {
+        if (error instanceof CorruptReleaseError) return null;
+        throw error;
       });
+      if (result && 'recheck' in result) return await withdrawDamaged(db, fence, targetReleaseId, result.recheck);
+      if (result && (result.status !== 'invalid' || result.stage !== 'verification')) return result;
+      return await withdrawDamaged(db, fence, targetReleaseId, result);
     } finally {
       await db.close();
     }

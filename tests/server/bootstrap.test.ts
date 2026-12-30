@@ -43,10 +43,11 @@ describe('maybeBootstrapSampleRelease', () => {
     const manager = new SnapshotManager({ releasesDir, pollIntervalMs: 60_000 });
     try {
       await manager.start();
-      expect((await manager.getCurrentInfo())?.manifest).toMatchObject({
+      expect(await manager.getCurrentInfo()).toMatchObject({
         releaseId: pointer?.releaseId,
         sourceMode: 'sample_fixtures',
         filingCoverage: { form4: { latest: '2026-11-23' } },
+        servedSequence: null,
       });
     } finally {
       await manager.close();

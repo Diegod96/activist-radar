@@ -24,6 +24,7 @@ import type {
   Pillar,
   Schedule13dFormType,
 } from '../shared/contracts.ts';
+import { isCampaignAmendment } from '../ingest/13d/amendment.ts';
 
 const numberFormat = new Intl.NumberFormat('en-US');
 const dateTimeFormat = new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeStyle: 'short' });
@@ -64,10 +65,10 @@ export const STATUS_LABEL: Record<EvidenceStatus, string> = {
 // Schedule 13D campaigns
 // ---------------------------------------------------------------------------
 
-const shareFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
+const shareFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 4 });
 const percentFormat = new Intl.NumberFormat('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 2 });
 
-/** Share counts as reported on the cover page; null means the filer left the row blank. */
+/** Share counts as reported, also a part of a share; null means the filer left the row blank. */
 export function formatShares(value: number | null): string {
   return value === null ? 'Not reported' : shareFormat.format(value);
 }
@@ -77,14 +78,15 @@ export function formatPercent(value: number | null): string {
   return value === null ? 'Not reported' : `${percentFormat.format(value)}%`;
 }
 
-/** `SCHEDULE 13D` → `13D`; `SCHEDULE 13D/A` #2 → `13D/A #2`. */
+/** `SCHEDULE 13D` → `13D`; `SCHEDULE 13D/A` #2 → `13D/A #2`, or `13D/A` when the filing gives no number. */
 export function formatFormLabel(formType: Schedule13dFormType, amendmentNo: number): string {
-  return formType === 'SCHEDULE 13D/A' ? `13D/A #${amendmentNo}` : '13D';
+  if (!isCampaignAmendment({ formType, amendmentNo })) return '13D';
+  return amendmentNo > 0 ? `13D/A #${amendmentNo}` : '13D/A';
 }
 
 /** Exact page numbers, e.g. `Pages 2` or `Pages 2, 3`. */
 export function formatPages(pages: readonly number[]): string {
-  return `Pages ${[...pages].sort((a, b) => a - b).join(', ')}`;
+  return `${pages.length === 1 ? 'Page' : 'Pages'} ${[...pages].sort((a, b) => a - b).join(', ')}`;
 }
 
 export const AMENDMENT_BRANCH_LABEL: Record<AmendmentClassificationBranch, string> = {
@@ -100,14 +102,14 @@ export const UNCERTAINTY_LABEL: Record<CampaignUncertaintyState, string> = {
   uncertain_amendment_target: 'Incremental only',
 };
 
-export const PRE_XML_LEGACY_LABEL = 'Pre-XML Legacy Base — Incremental Only';
+export const PRE_XML_LEGACY_LABEL = 'Original filing not available as data';
 
 export const EXHIBIT_QUALITY_LABEL: Record<ExhibitParseQuality, string> = {
   local_clean: 'Parsed cleanly',
   cloud_clean: 'Parsed cleanly',
   local_complex_layout_fallback: 'Complex layout (local text)',
-  unresolved_scanned_page: 'Scanned page — view PDF on SEC EDGAR',
-  unresolved_image_only_exhibit: 'Image-only exhibit — view on SEC EDGAR',
+  unresolved_scanned_page: 'Scanned page: view PDF on SEC EDGAR',
+  unresolved_image_only_exhibit: 'Image-only exhibit: view on SEC EDGAR',
   withheld_exhibit_too_large: 'Withheld (exceeds size limit)',
   withheld_exhibit_too_many_pages: 'Withheld (exceeds 150-page limit)',
   withheld_exhibit_parse_failed: 'Withheld (could not parse PDF)',
@@ -202,19 +204,19 @@ export const ACTION_STANCE_LABEL: Record<ActionStance, string> = {
   monitoring: 'Monitoring',
 };
 
-/** `EX99.1.seq3` → `EX99.1`: the sequence suffix only disambiguates colliding docTypes. */
+/** `EX99.1.seq3` → `Exhibit 99.1`: the sequence suffix only disambiguates colliding docTypes. */
 function exhibitLabel(exhibitSeq: string): string {
-  return `Exhibit ${exhibitSeq.replace(/\.seq\d+$/, '')}`;
+  return `Exhibit ${exhibitSeq.replace(/\.seq\d+$/, '').replace(/^EX-?/i, '')}`;
 }
 
 function citationLabel(sourceIsItem4: boolean, exhibitSeq: string, pageNum: number, blockIndex: number): string {
-  if (sourceIsItem4) return `Item 4 · ¶${blockIndex + 1}`;
-  const page = pageNum > 0 ? ` · p. ${pageNum}` : '';
-  return `${exhibitLabel(exhibitSeq)}${page} · ¶${blockIndex + 1}`;
+  if (sourceIsItem4) return `Item 4, paragraph ${blockIndex + 1}`;
+  const page = pageNum > 0 ? `, page ${pageNum}` : '';
+  return `${exhibitLabel(exhibitSeq)}${page}, paragraph ${blockIndex + 1}`;
 }
 
 /**
- * Human-readable source of a cited paragraph, e.g. `Item 4 · ¶2` or `Exhibit EX99.1 · p. 3 · ¶1`.
+ * Human-readable source of a cited paragraph, e.g. `Item 4, paragraph 2` or `Exhibit 99.1, page 3, paragraph 1`.
  * When the paragraph is not in the loaded evidence, the label is read off the citation ID itself.
  */
 export function formatParagraphCitation(paragraph: CampaignParagraph | undefined, fallbackId: string): string {
@@ -242,7 +244,8 @@ const priceFormat = new Intl.NumberFormat('en-US', {
 
 /** Whole-dollar amounts, e.g. `$125,000`. */
 export function formatUsd(value: number): string {
-  return usdFormat.format(value);
+  // Cents matter only for a value that would otherwise say $0.
+  return (value > 0 && value < 1 ? priceFormat : usdFormat).format(value);
 }
 
 /** Per-share price as reported, e.g. `$42.50`; null means no price was reported. */
@@ -256,6 +259,8 @@ export const CLUSTER_WINDOW_LABEL: Record<ClusterWindow, string> = {
   '30d': '30 days',
 };
 
+export const clusterWindowName = (window: ClusterWindow) => `${window.slice(0, -1)}-day window`;
+
 export const FORM4_PLAN_STATUS_LABEL: Record<Form4PlanStatus, string> = {
   no_plan_indicated: 'No plan indicated',
   plan_indicated_or_mixed: '10b5-1 plan indicated',
@@ -264,17 +269,17 @@ export const FORM4_PLAN_STATUS_LABEL: Record<Form4PlanStatus, string> = {
 
 export const FORM4_TRADE_STATUS_LABEL: Record<Form4TradeStatus, string> = {
   attributed: 'Counted',
-  unattributed_joint_filing: 'Withheld — joint filing',
-  withheld_ambiguous_amendment: 'Withheld — ambiguous amendment',
-  excluded_non_officer: 'Excluded — non-officer',
-  excluded_plan_indicated: 'Excluded — 10b5-1 plan',
-  excluded_pre_mandate: 'Excluded — pre-mandate',
+  unattributed_joint_filing: 'Withheld: joint filing',
+  withheld_ambiguous_amendment: 'Withheld: ambiguous amendment',
+  excluded_non_officer: 'Excluded: non-officer',
+  excluded_plan_indicated: 'Excluded: 10b5-1 plan',
+  excluded_pre_mandate: 'Excluded: pre-mandate',
   superseded: 'Superseded by 4/A',
 };
 
 export const FORM4_WITHHELD_REASON_LABEL: Record<Form4WithheldReason, string> = {
-  unattributed_joint_filing: 'Joint filing — buyer not uniquely attributed',
-  withheld_ambiguous_amendment: 'Form 4/A — amendment intent ambiguous',
+  unattributed_joint_filing: 'Joint filing: buyer not clear',
+  withheld_ambiguous_amendment: 'Form 4/A: amendment intent ambiguous',
 };
 
 export const FORM4_RECONCILIATION_LABEL: Record<Form4ReconciliationAction, string> = {
@@ -287,8 +292,8 @@ export const FORM4_RECONCILIATION_LABEL: Record<Form4ReconciliationAction, strin
 const RELATIONSHIP_LABEL: Record<string, string> = {
   DIRECTOR: 'Director',
   OFFICER: 'Officer',
-  TENPERCENTOWNER: '10% Owner',
-  TEN_PERCENT_OWNER: '10% Owner',
+  TENPERCENTOWNER: '10% owner',
+  TEN_PERCENT_OWNER: '10% owner',
   OTHER: 'Other',
 };
 
@@ -329,6 +334,13 @@ const signedOneDecimal = new Intl.NumberFormat('en-US', {
   signDisplay: 'exceptZero',
 });
 const twoDecimals = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+/** A true minus sign, so falls read the same everywhere. */
+const signed = (value: number) => signedOneDecimal.format(value).replace('-', '−');
+
+/** Portfolio and overlap percentages. Percent of class is as reported: use `formatPercent`. */
+export function formatWeight(value: number): string {
+  return `${twoDecimals.format(value)}%`;
+}
 
 /** `2026Q3` → `2026 Q3`; null → `—`. */
 export function formatQuarterLabel(quarter: string | null): string {
@@ -339,12 +351,12 @@ export function formatQuarterLabel(quarter: string | null): string {
 
 /** Signed percent change as stored, e.g. `+20.0%` or `-100.0%`; null → `—`. */
 export function formatSignedPercent(value: number | null): string {
-  return value === null ? EM_DASH : `${signedOneDecimal.format(value)}%`;
+  return value === null ? EM_DASH : `${signed(value)}%`;
 }
 
 /** Signed basis-point change as stored, e.g. `+1,000.0 bps`; null → `—`. */
 export function formatBps(value: number | null): string {
-  return value === null ? EM_DASH : `${signedOneDecimal.format(value)} bps`;
+  return value === null ? EM_DASH : `${signed(value)} bps`;
 }
 
 /** Stored conviction score, e.g. `50.34`; null means the manager's portfolio is withheld. */
@@ -353,10 +365,10 @@ export function formatConviction(value: number | null): string {
 }
 
 const SECURITY_TYPE_LABEL: Record<Form13fSecurityType, string> = {
-  common_stock: 'Common Stock',
+  common_stock: 'Common stock',
   etf: 'ETF',
   adr: 'ADR',
-  closed_end_fund: 'Closed-End Fund',
+  closed_end_fund: 'Closed-end fund',
   preferred: 'Preferred',
   other: 'Other',
 };
@@ -367,12 +379,12 @@ export function formatSecurityType(type: Form13fSecurityType): string {
 
 const PORTFOLIO_STATUS_LABEL: Record<Form13fPortfolioStatus, string> = {
   verified: 'Verified',
-  withheld_coverage: 'Withheld — incomplete filing coverage',
-  withheld_missing_or_ambiguous_amendment_chain: 'Withheld — unclear amendment history',
-  withheld_unit_scale: 'Withheld — reported value units unclear',
-  withheld_denominator: 'Withheld — totals do not reconcile',
-  withheld_zero_denominator: 'Withheld — no reportable share value',
-  withheld_high_unmapped_weight: 'Withheld — too many unidentified holdings',
+  withheld_coverage: 'Withheld: incomplete filing coverage',
+  withheld_missing_or_ambiguous_amendment_chain: 'Withheld: unclear amendment history',
+  withheld_unit_scale: 'Withheld: reported value units unclear',
+  withheld_denominator: 'Withheld: totals do not reconcile',
+  withheld_zero_denominator: 'Withheld: no reportable share value',
+  withheld_high_unmapped_weight: 'Withheld: too many unidentified holdings',
 };
 
 export function formatPortfolioStatusLabel(status: Form13fPortfolioStatus): string {
@@ -392,20 +404,20 @@ export function formatDeltaStatusLabel(status: Form13fDeltaStatus): string {
 }
 
 export const UNIT_STATUS_LABEL: Record<Form13fUnitStatus, string> = {
-  verified_anchored_1x: 'Verified · whole dollars',
-  verified_anchored_1000x: 'Verified · thousands',
-  verified_low_anchor_1x: 'Verified · whole dollars (few price checks)',
-  withheld_mixed_unit_conflict: 'Withheld · mixed units',
-  withheld_scale_conflict_or_unanchored: 'Withheld · scale unclear',
+  verified_anchored_1x: 'Verified in whole dollars',
+  verified_anchored_1000x: 'Verified in thousands',
+  verified_low_anchor_1x: 'Verified in whole dollars (few price checks)',
+  withheld_mixed_unit_conflict: 'Withheld: mixed units',
+  withheld_scale_conflict_or_unanchored: 'Withheld: scale unclear',
 };
 
 export const DENOMINATOR_STATUS_LABEL: Record<Form13fDenominatorStatus, string> = {
   reconciled: 'Reconciled',
-  reconciled_empty: 'Reconciled · no holdings',
-  reconciled_zero_value_nonempty: 'Reconciled · zero value',
-  withheld_invalid_row_value: 'Withheld · invalid row value',
-  withheld_missing_summary: 'Withheld · summary page missing',
-  withheld_summary_mismatch: 'Withheld · summary does not match',
+  reconciled_empty: 'Reconciled, no holdings',
+  reconciled_zero_value_nonempty: 'Reconciled, zero value',
+  withheld_invalid_row_value: 'Withheld: invalid row value',
+  withheld_missing_summary: 'Withheld: summary page missing',
+  withheld_summary_mismatch: 'Withheld: summary does not match',
 };
 
 export const AMENDMENT_TYPE_LABEL: Record<Form13fAmendmentType, string> = {

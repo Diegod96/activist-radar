@@ -1,9 +1,12 @@
+import { existsSync } from 'node:fs';
 import { link, lstat, mkdir, open, readFile, readdir, rename, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { CURRENT_POINTER_FILE, isValidReleaseId, MANIFEST_FILE, readCurrentPointer, readReleaseManifest, releaseReservationFingerprint, releasesDirFor } from '../db/builder.ts';
+import { canOpenDb, CURRENT_POINTER_FILE, isValidReleaseId, MANIFEST_FILE, readCurrentPointer, readReleaseManifest, releaseReservationFingerprint, releasesDirFor } from '../db/builder.ts';
 import { acquireBuildLock, commitLiveInput } from '../db/lock.ts';
+import { openDatabase, PGLITE_DIR_NAME } from '../db/pg-client.ts';
+import { PublicationError } from '../db/publication.ts';
 import { writeRefreshStatus, type RefreshStatusRecord } from '../db/refresh-operations.ts';
 import { CurrentReleasePointerSchema } from '../shared/contracts.ts';
 import { canonicalJson, sha256File } from '../shared/hash.ts';
@@ -29,6 +32,45 @@ export async function optional<T>(operation: Promise<T>): Promise<T | null> {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw error;
+  }
+}
+
+/**
+ * Refuses work that has no publication reservation when the database would refuse its commit anyway. Call it before changing
+ * anything, under the refresh or build lock: every publication step holds both, so the answer stays true.
+ * `prepare` means that the caller may finish a release but not commit it. Only a caller that can do that gets this answer.
+ */
+export async function assertUnreservedWorkAllowed(
+  releasesDir: string, databaseUrl?: string, { canPrepare = false } = {},
+): Promise<'commit' | 'prepare'> {
+  const blocked = (reason: string) => new PublicationError('blocked', reason);
+  if (!canOpenDb(releasesDir, { databaseUrl })) return 'commit';
+  const localDir = join(releasesDir, PGLITE_DIR_NAME);
+  // Opening it would put a blank, unprotected database in its place.
+  if (!databaseUrl?.trim() && !existsSync(join(localDir, 'PG_VERSION'))) {
+    throw blocked(`The local database in ${localDir} is incomplete. Restore it, or remove the directory if it never held a release.`);
+  }
+  const db = await openDatabase({ databaseUrl, releasesDir });
+  try {
+    const [state] = await db.withConnection((conn) => conn.query<{
+      mode: string; frozen_reason: string | null; restore_id: string | null; pending: string | null; denied: string | null;
+    }>(`
+      SELECT c.mode, c.frozen_reason, c.restore_id, (SELECT state FROM activist_radar.publication_slot) AS pending,
+        (SELECT d.release_id FROM activist_radar.release_denials d
+          JOIN activist_radar.served_pointer s ON s.current_release_id = d.release_id) AS denied
+      FROM activist_radar.publication_control c`));
+    if (!state) throw blocked('The publication control state is missing, or this login may not read it once protection is on. See docs/permissions.md.');
+    if (state.frozen_reason !== null) throw blocked(`Publication writes are frozen: ${state.frozen_reason}`);
+    // Never admitted, so the unprotected flow still applies.
+    if (state.mode === 'legacy') return 'commit';
+    if (state.restore_id === null) throw blocked('Protected reads are closed until a verified restore opens them.');
+    if (state.pending !== null) throw blocked(`Another publication is pending (${state.pending}). Settle it first.`);
+    // Also past a withdrawn release: a new one is how the site comes back.
+    if (canPrepare) return 'prepare';
+    if (state.denied !== null) throw blocked(`The served release ${state.denied} was denied.`);
+    throw blocked('This database only accepts reserved publications. A refresh can prepare one when DIRECT_URL and the R2 settings are set.');
+  } finally {
+    await db.close();
   }
 }
 

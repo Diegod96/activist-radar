@@ -105,7 +105,7 @@ describe('reconcileForm4Amendments: linking', () => {
     expect(result.lines.get(`${ORIGINAL_ACC}:ND:1`)?.supersededByAccession).toBeNull();
   });
 
-  it.each([false, true])('tracks each original across same-day filings and chained corrections (reverse=%s)', (reverse) => {
+  it.each([false, true])('applies no correction across two originals of one day, however well its lines match (reverse=%s)', (reverse) => {
     const first = { date: '2026-11-11', shares: 500, price: 51 };
     const second = { date: '2026-11-12', shares: 700, price: 51 };
     const other = original([second], { accession: '0001910001-26-000101' });
@@ -120,14 +120,57 @@ describe('reconcileForm4Amendments: linking', () => {
     ], [CORRECT_NOTE], { accession: '0001910001-26-000300', filingDate: '2026-11-17' });
     const filings = [original([first]), other, correction, next];
     const { records, lines } = reconcileForm4Amendments(reverse ? filings.reverse() : filings);
-    expect(records.map((r) => [r.action, r.targetLineId, r.originalAccession])).toEqual([
-      ['correct', `${other.accession}:ND:1`, other.accession],
-      ['correct', `${ORIGINAL_ACC}:ND:1`, ORIGINAL_ACC],
-      ['add', null, null],
-      ['correct', `${AMEND_ACC}:ND:1`, other.accession],
-      ['correct', `${AMEND_ACC}:ND:3`, null],
-    ]);
-    expect(lines.get(`${AMEND_ACC}:ND:1`)?.supersededByAccession).toBe(next.accession);
+    // The amendments name a date that both have, so the owner may have meant either.
+    expect(records.map((r) => [r.action, r.targetLineId, r.originalAccession])).toEqual(Array(5).fill(['withheld_ambiguous_amendment', null, null]));
+    expect([...lines.values()].map(({ action, supersededByAccession }) => [action, supersededByAccession])).toEqual(Array(7).fill(['withheld_ambiguous_amendment', null]));
+  });
+
+  it.each(['acceptance_datetime', 'filing_date'] as const)('applies an original known only by its date before an amendment from the same day (%s)', (timestampPrecision) => {
+    const endOfDay = '2026-11-13T23:59:59.000Z';
+    // The later accession, so neither the time nor the accession puts the original first.
+    const late = original([{ date: '2026-11-12', shares: 1500, price: 51 }], { accession: '0001910001-26-000300' });
+    const dateOnly: Form4FilingInput = { ...late, timestampPrecision: 'filing_date', edgarAcceptanceTime: endOfDay };
+    const sameDay = amendment([{ date: '2026-11-12', shares: 2000, price: 51, fn: ['F1'] }], [CORRECT_NOTE], { filingDate: '2026-11-13' });
+    const amend: Form4FilingInput = { ...sameDay, timestampPrecision, ...(timestampPrecision === 'filing_date' && { edgarAcceptanceTime: endOfDay }) };
+    for (const filings of [[dateOnly, amend], [amend, dateOnly]]) {
+      const { lines } = reconcileForm4Amendments(filings);
+      expect(lines.get(`${AMEND_ACC}:ND:1`)).toMatchObject({ action: 'correct', targetLineId: '0001910001-26-000300:ND:1' });
+      expect(lines.get('0001910001-26-000300:ND:1')).toMatchObject({ supersededByAccession: AMEND_ACC });
+    }
+  });
+
+  it('counts no line of a filing whose amendments have no proven order', () => {
+    const line = { date: '2026-11-12', price: 51, fn: ['F1'] };
+    const first = original([{ date: '2026-11-12', shares: 1500, price: 51 }]);
+    const [fix, later] = ['0001910001-26-000200', '0001910001-26-000300'].map((accession, i): Form4FilingInput => ({
+      ...amendment([{ ...line, shares: 1600 + i * 100 }], [CORRECT_NOTE], { accession, filingDate: '2026-11-16' }),
+      timestampPrecision: 'filing_date', edgarAcceptanceTime: '2026-11-16T23:59:59.000Z',
+    })) as [Form4FilingInput, Form4FilingInput];
+    const elsewhere = original([{ date: '2026-11-16', shares: 100, price: 51 }], { accession: '0001910001-26-000400', filingDate: '2026-11-17' });
+    for (const filings of [[first, fix, later, elsewhere], [elsewhere, later, fix, first]]) {
+      const { lines, records } = reconcileForm4Amendments(filings);
+      for (const { accession } of [first, fix, later]) {
+        expect(lines.get(`${accession}:ND:1`)).toMatchObject({ action: 'withheld_ambiguous_amendment', supersededByAccession: null, note: expect.stringMatching(/order/) });
+      }
+      expect(lines.get(`${elsewhere.accession}:ND:1`)?.action).toBe('initial');
+      expect(records.map(({ action, originalAccession, amendmentAccession }) => [action, originalAccession, amendmentAccession]))
+        .toEqual([fix, later].map(({ accession }) => ['withheld_ambiguous_amendment', ORIGINAL_ACC, accession]));
+    }
+    // One of them alone, or two from different days, have a proven order.
+    expect(reconcileForm4Amendments([first, later]).lines.get(`${later.accession}:ND:1`)?.action).toBe('correct');
+    const nextDay = { ...later, filingDate: '2026-11-17', edgarAcceptanceTime: '2026-11-17T23:59:59.000Z' };
+    expect(reconcileForm4Amendments([nextDay, fix, first]).lines.get(`${later.accession}:ND:1`)).toMatchObject({ action: 'correct', targetLineId: `${fix.accession}:ND:1` });
+  });
+
+  it('counts nothing that an amendment adds or corrects without exactly one original', () => {
+    const add = amendment([{ date: '2026-11-10', shares: 400, price: 51, fn: ['F2'] }], [ADD_NOTE]);
+    const second = original([{ date: '2026-11-11', shares: 700, price: 51 }], { accession: '0001910001-26-000101' });
+    const counted = (...filings: Form4FilingInput[]) => [...reconcileForm4Amendments(filings).lines].flatMap(([id, { action }]) => (action === 'withheld_ambiguous_amendment' ? [] : [id]));
+    expect(counted(add)).toEqual([]);
+    expect(counted({ ...add, dateOfOrigSub: null }, base)).toEqual([`${ORIGINAL_ACC}:ND:1`]);
+    expect(counted(base, second, add)).toEqual([]);
+    expect(counted(base, second)).toHaveLength(2);
+    expect(counted(base, add)).toHaveLength(2);
   });
 
   it('only attributes untargeted lines to a unique original', () => {

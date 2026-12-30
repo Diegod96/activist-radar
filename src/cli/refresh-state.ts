@@ -25,7 +25,7 @@ const ArchiveSchema = z.object({
   bundlePath: z.string(),
   mode: ArchiveModeSchema.optional(),
 });
-const CheckpointSchema = z.object({
+export const CheckpointSchema = z.object({
   version: z.literal(1),
   seedHash: z.string().regex(/^[0-9a-f]{64}$/),
   activeAiProfile: z.string().min(1).nullable(),

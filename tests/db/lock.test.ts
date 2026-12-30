@@ -8,12 +8,14 @@ import { isHostedSupabaseUrl, openDatabase, resolveRefreshDatabaseUrl } from '..
 
 const pg = vi.hoisted(() => ({ acquired: true, fenced: false, reconnected: false, bytes: 0 }));
 vi.mock('pg', () => ({
-  // Answers every statement with nothing, except the size probe.
+  // Answers every statement with nothing, except the size probe and the publication mode.
   Pool: class {
     on() { return this; }
     async connect() {
       return {
-        query: async (sql: string) => ({ rows: sql.includes('pg_database_size') ? [{ bytes: pg.bytes }] : [] }),
+        query: async (sql: string) => ({
+          rows: sql.includes('pg_database_size') ? [{ bytes: pg.bytes }] : sql.includes('publication_control') ? [{ legacy: true }] : [],
+        }),
         release() {},
       };
     }

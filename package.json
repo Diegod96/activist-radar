@@ -26,10 +26,15 @@
     "ingest": "tsx --env-file-if-exists=.env src/cli/ingest.ts",
     "extract": "tsx --env-file-if-exists=.env src/cli/extract.ts",
     "refresh": "tsx --env-file-if-exists=.env src/cli/refresh.ts",
+    "publication": "tsx --env-file-if-exists=.env src/cli/publication.ts",
     "build": "tsx --env-file-if-exists=.env src/cli/build.ts",
     "eval": "tsx --env-file-if-exists=.env src/cli/eval.ts",
     "typecheck": "tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.web.json --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:postgres": "ACTIVIST_TEST_POSTGRES=1 vitest run tests/restore/postgres.test.ts --maxWorkers=1",
+    "test:postgres:dispatch": "ACTIVIST_TEST_POSTGRES_DISPATCH=1 vitest run tests/restore/postgres-dispatch.test.ts --maxWorkers=1",
+    "test:postgres:operations": "ACTIVIST_TEST_POSTGRES_OPERATIONS=1 vitest run tests/restore/postgres-operations.test.ts --maxWorkers=1",
+    "test:postgres:publication": "ACTIVIST_TEST_POSTGRES_PUBLICATION=1 vitest run tests/restore/postgres-publication.test.ts --maxWorkers=1"
   },
   "dependencies": {
     "@hono/node-server": "^2.1.11",

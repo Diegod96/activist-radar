@@ -1,10 +1,11 @@
 /**
- * Centralized SEC EDGAR HTTP client. Every SEC request in the project goes through one
- * `SecFetcher` so the fair-access rules hold globally:
+ * Centralized SEC EDGAR HTTP client. Every SEC request in the project goes through a
+ * `SecFetcher` so the fair-access rules hold for the whole process:
  * - a configured `User-Agent` (never a default or fake contact) on every request,
  * - `Accept-Encoding: gzip, deflate`,
  * - request starts spaced `>= 125 ms` apart (<= 8 req/s), retries included, via a serialized
- *   slot queue so concurrent callers can never burst.
+ *   slot queue that all fetchers share, so concurrent callers can never burst. Between processes
+ *   `acquireSendingLock` does this.
  */
 import { randomBytes } from 'node:crypto';
 import { mkdir, open, rename, rm, stat } from 'node:fs/promises';
@@ -69,6 +70,10 @@ export function parseRetryAfterMs(header: string | null, nowMs: number): number 
   return Math.min(Math.max(0, date - nowMs), MAX_RETRY_AFTER_MS);
 }
 
+interface StartSlot { lastStartMs: number; queue: Promise<void> }
+const newSlot = (): StartSlot => ({ lastStartMs: Number.NEGATIVE_INFINITY, queue: Promise.resolve() });
+const processSlot = newSlot();
+
 export class SecFetcher {
   readonly userAgent: string;
   readonly minSpacingMs: number;
@@ -77,8 +82,7 @@ export class SecFetcher {
   private readonly now: () => number;
   private readonly monotonicNow: () => number;
   private readonly sleep: (ms: number) => Promise<void>;
-  private lastStartMs = Number.NEGATIVE_INFINITY;
-  private slotQueue: Promise<void> = Promise.resolve();
+  private readonly slot: StartSlot;
 
   /** Builds a fetcher from `SEC_USER_AGENT`; throws `MissingUserAgentError` if unset or blank. */
   static fromEnv(env: NodeJS.ProcessEnv = process.env, options: Omit<SecFetcherOptions, 'userAgent'> = {}): SecFetcher {
@@ -101,8 +105,11 @@ export class SecFetcher {
     this.maxRetries = maxRetries;
     this.fetchImpl = options.fetchImpl ?? ((...args: Parameters<typeof fetch>) => globalThis.fetch(...args));
     this.now = options.now ?? Date.now;
-    this.monotonicNow = options.now ?? (() => performance.now());
     this.sleep = options.sleep ?? defaultSleep;
+    // Only a simulation, with a clock and a transport of its own, stays out of the shared slot and its clock.
+    const simulated = options.now !== undefined && options.fetchImpl !== undefined;
+    this.monotonicNow = simulated ? options.now! : () => performance.now();
+    this.slot = simulated ? newSlot() : processSlot;
   }
 
   /**
@@ -112,8 +119,8 @@ export class SecFetcher {
    */
   private async dispatchInSlot(url: string, init: RequestInit): Promise<Response> {
     type SlotOutcome = { promise: Promise<Response> } | { syncError: unknown };
-    const dispatched = this.slotQueue.then(async (): Promise<SlotOutcome> => {
-      const deadline = this.lastStartMs + this.minSpacingMs;
+    const dispatched = this.slot.queue.then(async (): Promise<SlotOutcome> => {
+      const deadline = this.slot.lastStartMs + this.minSpacingMs;
       for (
         let remaining = deadline - this.monotonicNow();
         remaining > 0;
@@ -123,14 +130,14 @@ export class SecFetcher {
       }
       try {
         const promise = Promise.resolve(this.fetchImpl(url, init));
-        this.lastStartMs = this.monotonicNow();
+        this.slot.lastStartMs = this.monotonicNow();
         return { promise };
       } catch (syncError) {
-        this.lastStartMs = this.monotonicNow();
+        this.slot.lastStartMs = this.monotonicNow();
         return { syncError };
       }
     });
-    this.slotQueue = dispatched.then(
+    this.slot.queue = dispatched.then(
       () => undefined,
       () => undefined,
     );

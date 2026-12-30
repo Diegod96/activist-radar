@@ -401,7 +401,7 @@ describe('/clusters table', () => {
     renderClusters();
 
     expect(await screen.findAllByTestId('cluster-row')).toHaveLength(3);
-    expect(screen.getByRole('heading', { level: 1, name: 'Form 4 Officer Purchase Clusters' })).toBeTruthy();
+    expect(screen.getByRole('heading', { level: 1, name: 'Form 4 officer purchase clusters' })).toBeTruthy();
     expect(document.body.textContent).toContain(
       'Reported officer purchases (no plan indicated). SEC Transaction Code P includes private purchases',
     );
@@ -426,29 +426,41 @@ describe('/clusters table', () => {
     await screen.findAllByTestId('cluster-row');
 
     fireEvent.click(screen.getByRole('button', { name: 'Total value' }));
-    expect(issuerOrder()).toEqual(['Globex Holdings', 'Acme Corp', 'Initech Inc']);
-    expect(header('Total value').getAttribute('aria-sort')).toBe('ascending');
+    await waitFor(() => {
+      expect(issuerOrder()).toEqual(['Globex Holdings', 'Acme Corp', 'Initech Inc']);
+      expect(header('Total value').getAttribute('aria-sort')).toBe('ascending');
+    });
 
     fireEvent.click(screen.getByRole('button', { name: 'Total value' }));
-    expect(issuerOrder()).toEqual(['Initech Inc', 'Acme Corp', 'Globex Holdings']);
-    expect(header('Total value').getAttribute('aria-sort')).toBe('descending');
+    await waitFor(() => {
+      expect(issuerOrder()).toEqual(['Initech Inc', 'Acme Corp', 'Globex Holdings']);
+      expect(header('Total value').getAttribute('aria-sort')).toBe('descending');
+    });
 
     fireEvent.click(screen.getByRole('button', { name: 'Officers' }));
-    expect(issuerOrder()).toEqual(['Initech Inc', 'Acme Corp', 'Globex Holdings']);
-    expect(header('Officers').getAttribute('aria-sort')).toBe('descending');
-    expect(header('Total value').getAttribute('aria-sort')).toBe('none');
+    await waitFor(() => {
+      expect(issuerOrder()).toEqual(['Initech Inc', 'Acme Corp', 'Globex Holdings']);
+      expect(header('Officers').getAttribute('aria-sort')).toBe('descending');
+      expect(header('Total value').getAttribute('aria-sort')).toBe('none');
+    });
 
     fireEvent.click(screen.getByRole('button', { name: 'Officers' }));
-    expect(issuerOrder()).toEqual(['Globex Holdings', 'Acme Corp', 'Initech Inc']);
-    expect(header('Officers').getAttribute('aria-sort')).toBe('ascending');
+    await waitFor(() => {
+      expect(issuerOrder()).toEqual(['Globex Holdings', 'Acme Corp', 'Initech Inc']);
+      expect(header('Officers').getAttribute('aria-sort')).toBe('ascending');
+    });
 
     fireEvent.click(screen.getByRole('button', { name: 'Issuer' }));
-    expect(issuerOrder()).toEqual(['Acme Corp', 'Globex Holdings', 'Initech Inc']);
-    expect(header('Issuer').getAttribute('aria-sort')).toBe('ascending');
+    await waitFor(() => {
+      expect(issuerOrder()).toEqual(['Acme Corp', 'Globex Holdings', 'Initech Inc']);
+      expect(header('Issuer').getAttribute('aria-sort')).toBe('ascending');
+    });
 
     fireEvent.click(screen.getByRole('button', { name: 'Issuer' }));
-    expect(issuerOrder()).toEqual(['Initech Inc', 'Globex Holdings', 'Acme Corp']);
-    expect(header('Issuer').getAttribute('aria-sort')).toBe('descending');
+    await waitFor(() => {
+      expect(issuerOrder()).toEqual(['Initech Inc', 'Globex Holdings', 'Acme Corp']);
+      expect(header('Issuer').getAttribute('aria-sort')).toBe('descending');
+    });
 
     // The source column is a link, not a sort control.
     expect(screen.queryByRole('button', { name: 'Source' })).toBeNull();
@@ -466,7 +478,7 @@ describe('/clusters table', () => {
     expect(acme.textContent).toContain('2 officers');
     expect(acme.textContent).toContain('$250,000');
     expect(acme.textContent).toContain('5,000');
-    expect(acme.textContent).toContain('Chief Executive Officer · Chief Financial Officer');
+    expect(acme.textContent).toContain('Chief Executive Officer, Chief Financial Officer');
     expect(acme.textContent).toContain('Nov 1 – Nov 14, 2026');
     expect(acme.textContent).toContain('Latest filed Nov 13, 2026');
     const link = within(acme).getByRole('link', { name: 'SEC EDGAR ↗' });
@@ -478,7 +490,7 @@ describe('/clusters table', () => {
     expect(within(globex).getByTestId('badge-withheld').textContent).toBe('Withheld');
     expect(within(globex).queryByTestId('badge-plan-status')).toBeNull();
     expect(within(globex).queryByTestId('badge-open-market')).toBeNull();
-    expect(globex.textContent).toContain('Form 4/A — amendment intent ambiguous');
+    expect(globex.textContent).toContain('Form 4/A: amendment intent ambiguous');
     const cells = globex.querySelectorAll('td');
     expect(cells[1]!.textContent).toBe('Withheld');
     expect(cells[2]!.textContent).toBe('Withheld');
@@ -510,7 +522,7 @@ describe('/clusters filters', () => {
     await waitFor(() => expect(api.listCalls().at(-1)!.searchParams.get('window')).toBe('30d'));
     expect(api.listCalls().at(-1)!.searchParams.get('releaseId')).toBe('rel-a');
     expect(router.state.location.search.window).toBe('30d');
-    await waitFor(() => expect(screen.getByText(/30 days window/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/shown, 30-day window/)).toBeTruthy());
 
     fireEvent.click(within(windowGroup).getByRole('button', { name: '7 days' }));
     await waitFor(() => expect(api.listCalls().at(-1)!.searchParams.get('window')).toBe('7d'));
@@ -579,14 +591,14 @@ describe('/clusters audit drawer', () => {
     const officers = within(drawer).getAllByTestId('officer-row');
     expect(officers).toHaveLength(2);
     expect(officers[0]!.textContent).toContain('Jane Roe');
-    expect(officers[0]!.textContent).toContain('Director, Officer · Chief Executive Officer');
+    expect(officers[0]!.textContent).toContain('Director, Officer, Chief Executive Officer');
     expect(officers[0]!.textContent).toContain('Purchases2');
     expect(officers[0]!.textContent).toContain('Shares3,000');
     expect(officers[0]!.textContent).toContain('Value$150,000');
     expect(officers[0]!.textContent).toContain('Avg. price$50.00');
     expect(officers[0]!.textContent).toContain('Nov 3 – Nov 5, 2026');
     expect(within(officers[0]!).getByTestId('badge-open-market')).toBeTruthy();
-    expect(officers[1]!.textContent).toContain('Officer · Chief Financial Officer');
+    expect(officers[1]!.textContent).toContain('Officer, Chief Financial Officer');
     expect(within(officers[1]!).queryByTestId('badge-open-market')).toBeNull();
 
     const trades = within(drawer).getAllByTestId('trade-row');
@@ -604,9 +616,11 @@ describe('/clusters audit drawer', () => {
     expect(within(trades[1]!).getByTestId('trade-reconciliation-note').textContent).toBe(
       'Corrected by 4/A: Share count corrected from 1,800 to 2,000 by the amendment.',
     );
-    expect(within(trades[2]!).getByTestId('badge-trade-status').textContent).toBe('Counted');
-    expect(trades[3]!.textContent).toContain('Joint filing — not attributed');
-    expect(within(trades[3]!).getByTestId('badge-trade-status').textContent).toBe('Withheld — joint filing');
+    // The usual answers are not repeated on every trade.
+    expect(within(trades[2]!).queryByTestId('badge-trade-status')).toBeNull();
+    expect(within(trades[2]!).queryByTestId('badge-plan-status')).toBeNull();
+    expect(trades[3]!.textContent).toContain('Joint filing: buyer not clear');
+    expect(within(trades[3]!).getByTestId('badge-trade-status').textContent).toBe('Withheld: joint filing');
     expect(trades[3]!.textContent).toContain('does not say which one bought the shares');
 
     const reconciliation = within(drawer).getByTestId('reconciliation-section');
@@ -643,16 +657,16 @@ describe('/clusters audit drawer', () => {
     expect(within(drawer).getByTestId('badge-withheld').textContent).toBe('Withheld');
     const callout = within(drawer).getByTestId('withheld-callout');
     expect(callout.textContent).toContain('This cluster is withheld');
-    expect(callout.textContent).toContain('unclear whether it adds new purchases or corrects ones already reported');
+    expect(callout.textContent).toContain('its wording or the order of the filings leaves it unclear how');
     expect(callout.textContent).toContain('2 purchases are withheld');
     expect(drawer.textContent).toContain('OfficersWithheld');
     expect(drawer.textContent).toContain('Reported valueWithheld');
     expect(drawer.textContent).toContain('No purchases in this window could be credited to a single officer.');
 
     const tradeRow = within(drawer).getByTestId('trade-row');
-    expect(within(tradeRow).getByTestId('badge-trade-status').textContent).toBe('Withheld — ambiguous amendment');
+    expect(within(tradeRow).getByTestId('badge-trade-status').textContent).toBe('Withheld: ambiguous amendment');
     expect(tradeRow.textContent).toContain('Ann Lee');
-    expect(tradeRow.textContent).toContain('Officer · General Counsel');
+    expect(tradeRow.textContent).toContain('Officer, General Counsel');
 
     const record = within(drawer).getByTestId('reconciliation-row');
     expect(within(record).getByTestId('badge-reconciliation').textContent).toBe('Withheld (ambiguous 4/A)');
@@ -707,14 +721,90 @@ describe('/clusters audit drawer', () => {
   });
 });
 
+describe('a linked cluster', () => {
+  const ACME_30D = cluster({ clusterId: '0000320193:30d:2026-11-14', window: '30d', windowStartDate: '2026-10-16' });
+  const LINK = `cluster=${encodeURIComponent(ACME_30D.clusterId)}`;
+  /** Acme has a cluster in the 30-day window only. */
+  const stubLong = (evicted?: string) => {
+    const denied = (url: URL) => url.searchParams.get('releaseId') === evicted
+      && json({ error: 'release_evicted', currentReleaseId: 'rel-a', message: 'This snapshot is no longer available.' }, 409);
+    return stubApi({
+      clusters: (url) => {
+        const window = (url.searchParams.get('window') ?? '14d') as ClusterWindow;
+        return (evicted && denied(url)) || json(list('rel-a', window === '30d' ? [ACME_30D] : window === '14d' ? [INITECH] : [], window));
+      },
+      detail: (url) => (evicted && denied(url)) || (url.pathname.endsWith(encodeURIComponent(ACME_30D.clusterId))
+        ? json({ releaseId: 'rel-a', builtAt: BUILT_AT, data: { ...ACME_DETAIL, cluster: ACME_30D } }) : detailFor(url)),
+      current: () => json(health('rel-a', { servedSequence: 2 })),
+    });
+  };
+  const pressed = () => within(screen.getByRole('group', { name: 'Purchase window', hidden: true }))
+    .getAllByRole('button', { hidden: true }).filter((button) => button.getAttribute('aria-pressed') === 'true').map((button) => button.textContent);
+  const audited = async () => {
+    const drawer = await screen.findByTestId('cluster-audit-drawer');
+    await waitFor(() => within(drawer).getByRole('heading', { name: 'Acme Corp' }));
+    return drawer;
+  };
+
+  it('decides the window when the address has none, also after its audit is closed', async () => {
+    const api = stubLong();
+    const { router } = renderClusters(`/clusters?${LINK}`);
+    await audited();
+    expect([pressed(), issuerOrder()]).toEqual([['30 days'], ['Acme Corp']]);
+    fireEvent.click(screen.getByRole('button', { name: 'Close cluster audit' }));
+    await waitFor(() => expect(screen.queryByTestId('cluster-audit-drawer')).toBeNull());
+    await waitFor(() => expect(router.state.status).toBe('idle'));
+    expect([pressed(), issuerOrder()]).toEqual([['30 days'], ['Acme Corp']]);
+    expect(router.state.location.search).toEqual({ window: '30d' });
+    // The default window was never asked for, and Back leaves the page.
+    expect(new Set(api.listCalls().map((url) => url.searchParams.get('window')))).toEqual(new Set(['30d']));
+    expect(router.history.length).toBe(2);
+  });
+
+  it.each(['7d', '14d'])('does not open over the %s window that the address names itself', async (window) => {
+    const api = stubLong();
+    renderClusters(`/clusters?window=${window}&${LINK}`);
+    await waitFor(() => expect(screen.getByTestId('snapshot-pill').textContent).toContain('rel-a'));
+    if (window === '14d') expect(issuerOrder()).toEqual(['Initech Inc']);
+    else await screen.findByTestId('empty-no-clusters');
+    expect(screen.queryByTestId('cluster-audit-drawer')).toBeNull();
+    expect(api.detailCalls()).toEqual([]);
+  });
+
+  it('keeps the default window out of the address when it is opened from the table', async () => {
+    stubApi({ clusters: listFor('rel-a'), current: current('rel-a') });
+    const { router } = renderClusters();
+    await selectCluster('Acme Corp');
+    expect(router.state.location.search).toEqual({ cluster: ACME_ID });
+  });
+
+  it.each([
+    ['', { cluster: ACME_30D.clusterId, window: '30d' }, '30 days', 'Acme Corp'],
+    ['&window=14d', { window: '14d' }, '14 days', 'Initech Inc'],
+  ] as const)('opens in the same way when its snapshot is gone and the latest is loaded (%s)', async (extra, search, window, issuer) => {
+    const api = stubLong('rel-z');
+    const { router } = renderClusters(`/clusters?${LINK}&releaseId=rel-z${extra}`);
+    const card = await screen.findByTestId('snapshot-closed');
+    const before = api.listCalls().length;
+    fireEvent.click(within(card).getByRole('button', { name: 'Load latest data' }));
+    if (extra === '') await audited();
+    await waitFor(() => expect(issuerOrder()).toEqual([issuer]));
+    await waitFor(() => expect(router.state.location.search).toEqual(search));
+    expect(pressed()).toEqual([window]);
+    expect(Boolean(screen.queryByTestId('cluster-audit-drawer'))).toBe(extra === '');
+    // The rows read for the load are the ones on screen.
+    expect(api.listCalls()).toHaveLength(before + 1);
+  });
+});
+
 describe('/clusters edge states', () => {
   it('shows onboarding when no release has been published (503)', async () => {
     stubApi({ clusters: () => json(NO_RELEASE, 503), current: () => json(health(null)) });
     renderClusters();
 
     const card = await screen.findByTestId('empty-no-release');
-    expect(card.textContent).toContain('No filing snapshot has been published yet');
-    expect(card.textContent).toContain('pnpm build');
+    expect(card.textContent).toContain('No filings are available right now');
+    expect(card.textContent).not.toContain('pnpm');
     expect(screen.queryByTestId('clusters-table')).toBeNull();
   });
 
@@ -728,7 +818,7 @@ describe('/clusters edge states', () => {
     expect(screen.queryByTestId('clusters-table')).toBeNull();
   });
 
-  it('lists active filters when nothing matches and restores rows on "Reset filters"', async () => {
+  it('lists active filters when nothing matches and restores rows on "Clear filters"', async () => {
     stubApi({ clusters: listFor('rel-a'), current: current('rel-a') });
     const { router } = renderClusters('/clusters?q=zzz&status=withheld&title=General%20Counsel&window=30d');
 
@@ -739,7 +829,7 @@ describe('/clusters edge states', () => {
     expect(empty.textContent).toContain('Officer title: General Counsel');
     expect((screen.getByRole('searchbox', { name: 'Search clusters' }) as HTMLInputElement).value).toBe('zzz');
 
-    fireEvent.click(within(empty).getByRole('button', { name: 'Reset filters' }));
+    fireEvent.click(within(empty).getByRole('button', { name: 'Clear filters' }));
     expect(await screen.findAllByTestId('cluster-row')).toHaveLength(3);
     expect(router.state.location.search.q).toBeUndefined();
     expect(router.state.location.search.status).toBeUndefined();
@@ -752,9 +842,8 @@ describe('/clusters edge states', () => {
   it('shows a refresh banner on 409 that keeps filters and the selected cluster, then loads the latest snapshot', async () => {
     const conflict: ReleaseConflictResponse = {
       error: 'release_evicted',
-      requestedReleaseId: 'rel-a',
       currentReleaseId: 'rel-c',
-      message: 'Release rel-a is no longer available.',
+      message: 'This snapshot is no longer available.',
     };
     const api = stubApi({
       clusters: (url) => {
@@ -775,24 +864,42 @@ describe('/clusters edge states', () => {
     fireEvent.change(searchBox, { target: { value: 'acme' } });
 
     const banner = await screen.findByTestId('banner-release-expired');
-    expect(banner.textContent).toContain('Your search, filters and selected cluster are kept.');
+    expect(banner.textContent).toContain('Your search and filters are kept.');
     expect(api.listCalls().at(-1)!.searchParams.get('releaseId')).toBe('rel-a');
     expect(searchBox.value).toBe('acme');
     expect(screen.queryByLabelText('Cluster summary')).toBeNull();
     expect(within(screen.getByTestId('cluster-audit-drawer')).getByRole('heading', { name: 'Acme Corp' })).toBeTruthy();
     expect(router.state.location.search).toMatchObject({ q: 'acme', status: 'verified', cluster: ACME_ID });
 
-    fireEvent.click(within(banner).getByRole('button', { name: 'Load latest snapshot' }));
+    fireEvent.click(within(banner).getByRole('button', { name: 'Load latest data' }));
 
     await waitFor(() => expect(screen.queryByTestId('banner-release-expired')).toBeNull());
     const latest = api.listCalls().at(-1)!;
-    expect(latest.searchParams.get('releaseId')).toBeNull();
+    expect(latest.searchParams.get('releaseId')).toBe('rel-c');
     expect(latest.searchParams.get('q')).toBe('acme');
     expect(latest.searchParams.get('status')).toBe('verified');
     await waitFor(() => expect(screen.getAllByTestId('cluster-row')).toHaveLength(1));
     await waitFor(() => expect(api.detailCalls().at(-1)!.searchParams.get('releaseId')).toBe('rel-c'));
     expect(within(screen.getByTestId('cluster-audit-drawer')).getByRole('heading', { name: 'Acme Corp' })).toBeTruthy();
     expect(router.state.location.search).toMatchObject({ q: 'acme', status: 'verified', cluster: ACME_ID });
+  });
+
+  it('loads the list and selection before leaving a closed snapshot, without a cluster that is gone', async () => {
+    const evicted: ReleaseConflictResponse = { error: 'release_evicted', currentReleaseId: 'rel-c', message: 'This snapshot is no longer available.' };
+    const pinned = (url: URL, answer: (url: URL) => Response) => url.searchParams.get('releaseId') === 'rel-a' ? json(evicted, 409) : answer(url);
+    const api = stubApi({
+      clusters: (url) => pinned(url, (at) => listFor('rel-c')(at) as Response),
+      detail: (url) => pinned(url, detailFor),
+      current: () => json(health('rel-c', { servedSequence: 2 })),
+    });
+    const { router } = renderClusters('/clusters?releaseId=rel-a&q=acme&cluster=gone');
+    const card = await screen.findByTestId('snapshot-closed');
+    const before = api.detailCalls().length;
+    fireEvent.click(within(card).getByRole('button', { name: 'Load latest data' }));
+    await waitFor(() => expect(screen.getAllByTestId('cluster-row')).toHaveLength(1));
+    await waitFor(() => expect(router.state.location.search).toEqual({ q: 'acme' }));
+    expect(api.listCalls().filter((url) => url.searchParams.get('releaseId') === 'rel-c')).toHaveLength(1);
+    expect(api.detailCalls().slice(before).map((url) => decodeURIComponent(url.pathname.split('/').at(-1)!))).toEqual(['gone']);
   });
 });
 
@@ -803,8 +910,8 @@ it('separates filtered verified value from all issuers in the same window', asyn
   renderClusters('/clusters?issuer=0000320193');
   const summary = await screen.findByLabelText('Cluster summary');
   expect(summary.querySelector('.breakdown__total')?.textContent).toBe('$250,000');
-  expect(summary.textContent).toContain('14 days');
-  expect(summary.textContent).toContain('All issuers');
+  expect(summary.textContent).toContain('14-day window');
+  expect(summary.textContent).toContain('Totals for all issuers');
   expect(summary.textContent).toContain('$1,150,000');
   expect(summary.textContent).not.toContain('Other verified clusters');
 });
@@ -823,4 +930,28 @@ it('keeps date-only Form 4 evidence local and distinguishes withheld value from 
   expect(drawer.textContent).toContain('Filing date only Nov 14, 2026');
   expect(drawer.textContent).toContain(data.trades[0]!.accession);
   expect(drawer.querySelector('a[href]')).toBeNull();
+});
+
+it('shows fractions of a share, and values below a dollar, as reported', async () => {
+  const totals = { totalShares: 1_000.4, totalUsd: 50_000.4 };
+  const data: Form4ClusterDetail = {
+    ...ACME_DETAIL,
+    cluster: { ...ACME, ...totals },
+    officers: [officer({ officerCik: '0001900001', officerName: 'Jane Roe', totalShares: 0.4, totalUsd: 0.4 })],
+    trades: [
+      trade({ tradeId: 'part', transDate: '2026-11-03', shares: 0.4, pricePerShare: 1, totalUsd: 0.4 }),
+      trade({ tradeId: 'long', transDate: '2026-11-04', shares: 12.34567, pricePerShare: 50, totalUsd: 617.28 }),
+      trade({ tradeId: 'whole', transDate: '2026-11-05' }),
+    ],
+  };
+  const summary = list('rel-a', [{ ...ACME, ...totals }]);
+  stubApi({ clusters: () => json(summary), detail: () => json({ releaseId: 'rel-a', builtAt: BUILT_AT, data }), current: current('rel-a') });
+  renderClusters();
+  const drawer = await selectCluster('Acme Corp');
+  const cells = (name: string) => within(drawer).getAllByTestId('trade-row').map((row) => row.querySelector(`[data-label="${name}"]`)!.textContent);
+  expect(cells('Shares')).toEqual(['0.4', '12.3457', '1,000']);
+  expect(cells('Value')).toEqual(['$0.40', '$617', '$50,000']);
+  expect(drawer.textContent).toContain('Shares1,000.4');
+  expect(screen.getByTestId('cluster-row').textContent).toContain('1,000.4');
+  expect(screen.getByTestId('cluster-row').textContent).toContain('$50,000');
 });

@@ -42,6 +42,8 @@ function syntheticCampaign(i: number, item4Blocks?: string[]): ReconstructCampai
   return {
     ...base,
     campaignKey: `0009${String(i).padStart(6, '0')}:group-${i}`,
+    issuerCik: `0009${String(i).padStart(6, '0')}`,
+    leadReportingGroupKey: `group-${i}`,
     filings: base.filings.map((f) => ({ ...f, accession })),
   };
 }

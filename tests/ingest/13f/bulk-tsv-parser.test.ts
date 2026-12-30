@@ -8,6 +8,7 @@ import {
   type Form13fParseOptions,
 } from '../../../src/ingest/13f/bulk-tsv-parser.ts';
 import { parseTsv } from '../../../src/ingest/form4/bulk-tsv-parser.ts';
+import { mergeForm13fBundles } from '../../../src/db/builder.ts';
 import { buildZip } from '../form4/helpers.ts';
 
 const tsv = (rows: string[][]) => `${rows.map((row) => row.join('\t')).join('\n')}\n`;
@@ -208,6 +209,24 @@ describe('seed-only filtering', () => {
     ]);
     const expected = full.filter((f) => f.isSeedCohort);
     expect(parseTables(tables, { seedCiks, includeNonSeed: false })).toEqual(expected);
+  });
+
+  it('gives the same filings from two archives that number their rows differently, and in either mode', () => {
+    const renumbered = { ...mixed, infoTableTsv: mixed.infoTableTsv.replace(/^([\d-]+\t)(\d+)/gm, (_, accession: string, row: string) => `${accession}${900 - Number(row)}`) };
+    const all = { seedCiks };
+    const seedOnly = { seedCiks, includeNonSeed: false };
+    const merged = (...reads: Array<ReturnType<typeof parseTables>>) => {
+      const paths = reads.map((_, i) => `raw/13f/bundle-${i}.json`);
+      return mergeForm13fBundles(
+        paths.map((path) => ({ path, kind: 'raw' as const, sha256: '0'.repeat(64), bytes: 1 })),
+        new Map(paths.map((path, i) => [path, Buffer.from(JSON.stringify({ schemaVersion: '1', filings: reads[i] }))])),
+      ).filings.map(({ accessionNumber, holdings }) => [accessionNumber, holdings.length]);
+    };
+    const once = parseTables(mixed, all).map(({ accessionNumber, holdings }) => [accessionNumber, holdings.length]);
+    for (const other of [parseTables(renumbered, all), parseTables(renumbered, seedOnly), parseTables(renumbered), parseTables(mixed, seedOnly)]) {
+      expect(merged(parseTables(mixed, all), other)).toEqual(once);
+      expect(merged(other, parseTables(mixed, all))).toEqual(once);
+    }
   });
 
   it('filters on the same duplicate ACCESSION_NUMBER column that row objects keep', () => {

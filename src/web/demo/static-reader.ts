@@ -5,6 +5,7 @@
  */
 import {
   ReleaseEvictedError,
+  toOverlapPairs,
   type ApiEnvelope,
   type CampaignDetail,
   type CampaignDetailQueryOptions,
@@ -22,7 +23,6 @@ import {
   type OverlapQueryOptions,
   type OverviewData,
   type OverviewQueryOptions,
-  type SnapshotHandleInfo,
   type SnapshotReaderInterface,
   type TickerPivotData,
   type TickerPivotQueryOptions,
@@ -34,6 +34,7 @@ import {
   tickerPivotKey,
   type DemoSnapshotPayload,
 } from '../../shared/demo-contract.ts';
+import type { GuestRelease } from '../../shared/publication.ts';
 
 /** Case-insensitive substring match with `coalesce(x, '')`. */
 const has = (value: string | null, q: string) => (value ?? '').toLowerCase().includes(q);
@@ -47,12 +48,12 @@ export class StaticSnapshotReader implements SnapshotReaderInterface {
     this.payload = payload;
   }
 
-  getCurrentInfo(): SnapshotHandleInfo {
-    const { releaseId, builtAt, manifest } = this.payload;
-    return { releaseId, builtAt, manifest };
+  getCurrentInfo(): GuestRelease {
+    const { releaseId, builtAt, sourceMode, filingCoverage, servedSequence } = this.payload;
+    return { releaseId, builtAt, sourceMode, filingCoverage, servedSequence };
   }
 
-  getReleaseInfo(releaseId: string): SnapshotHandleInfo | null {
+  getReleaseInfo(releaseId: string): GuestRelease | null {
     return releaseId === this.payload.releaseId ? this.getCurrentInfo() : null;
   }
 
@@ -134,7 +135,8 @@ export class StaticSnapshotReader implements SnapshotReaderInterface {
     const availableQuarters = this.payload.availableQuarters;
     const quarter = options?.quarter ?? availableQuarters[0] ?? null;
     const variant = quarter === null ? undefined : own(this.payload.overlapByVariant, overlapVariantKey(quarter, commonStockOnly));
-    let edges = variant?.edges ?? [];
+    // The full pairs: a search reads every shared holding, not only the ones the list shows.
+    let edges = (variant?.edges ?? []).map((e) => this.payload.overlapEdgeDetails[overlapEdgeKey(e.edgeId, commonStockOnly)]!.edge);
     let managers = variant?.managers ?? [];
 
     // Managers whose current (non-exited) positions in this view match a security predicate.
@@ -181,7 +183,7 @@ export class StaticSnapshotReader implements SnapshotReaderInterface {
         maxOverlapPct: edges.length > 0 ? Math.max(...edges.map((e) => e.overlapPct)) : null,
         uniqueSharedSecurities: new Set(edges.flatMap((e) => e.sharedHoldings.map((h) => h.securityId))).size,
       },
-      edges,
+      ...toOverlapPairs(edges),
       managers,
     });
   }

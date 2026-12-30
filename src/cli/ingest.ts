@@ -19,11 +19,15 @@
  * campaigns and writes one content-addressed, atomic bundle per campaign under
  * `<dataDir>/raw/13d/`. `pnpm build` replays those bundles deterministically.
  *
- * Exit codes: 0 ok (individual filing failures are reported, not fatal), 1 usage/config error
- * or missing `SEC_USER_AGENT`.
+ * A run that downloads holds the refresh lock, so it needs the same database settings as `pnpm refresh`.
+ *
+ * Exit codes: 0 ok (individual filing failures are reported, not fatal), 1 usage/config error,
+ * missing `SEC_USER_AGENT`, or a refresh that is running.
  */
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
+import { setTimeout } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
@@ -55,9 +59,10 @@ import {
   resolveLeadReportingGroupKey,
   type MasterIdxEntry,
 } from '../sec/edgar-index.ts';
-import { MissingUserAgentError, SecFetcher, SecHttpError, writeContentAddressedSnapshot } from '../sec/fetcher.ts';
+import { MissingUserAgentError, SEC_MIN_SPACING_MS, SecFetcher, SecHttpError, writeContentAddressedSnapshot } from '../sec/fetcher.ts';
 import { releasesDirFor } from '../db/builder.ts';
-import { commitLiveInput } from '../db/lock.ts';
+import { acquireBuildLock, BuildLockHeldError, commitLiveInput, type BuildLockHandle } from '../db/lock.ts';
+import { resolveRefreshDatabaseUrl } from '../db/pg-client.ts';
 import {
   discoverExhibitsFromIndexHtml,
   extractHtmlExhibitBlocks,
@@ -179,10 +184,8 @@ export async function ingest13dFilings(options: Ingest13dOptions): Promise<Inges
         issuerName,
         leadReportingGroupKey: lead.key,
         leadActivistName: lead.displayName,
-        has13gSwitch: false,
         filings: [],
       };
-      campaign.has13gSwitch = campaign.has13gSwitch || filing.previouslyFiledFlag;
       campaign.filings.push(filing);
       campaigns.set(campaignKey, campaign);
       log(`[ingest] ${entry.accession} ${entry.formType} -> ${campaignKey}`);
@@ -666,6 +669,35 @@ function resolveIndexUrls(args: { date?: string; quarter?: string }, today = new
   return [buildQuarterlyMasterIdxUrl(today.getUTCFullYear(), quarter)];
 }
 
+/**
+ * The refresh lock, for a job that sends to the SEC, so that no two of them do at the same time. Without a database
+ * to share it, a second lock at a fixed place covers every data directory of this user on this computer. The job
+ * before may have sent just before it let go, so this waits out the gap between two requests.
+ */
+export async function acquireSendingLock(dataDir: string, databaseUrl: string | undefined): Promise<BuildLockHandle> {
+  const refreshDir = join(releasesDirFor(dataDir), '.refresh');
+  await mkdir(refreshDir, { recursive: true });
+  const refresh = await acquireBuildLock(refreshDir, { databaseUrl, lockName: 'activist_radar:refresh' });
+  try {
+    const user = databaseUrl ? null : await acquireBuildLock(join(homedir(), '.activist-radar'));
+    await setTimeout(SEC_MIN_SPACING_MS);
+    return { ...refresh, release: async () => { try { await user?.release(); } finally { await refresh.release(); } } };
+  } catch (error) {
+    await refresh.release();
+    throw error;
+  }
+}
+
+/** `acquireSendingLock` with a message for the command line. */
+export async function acquireSecLock(dataDir: string): Promise<BuildLockHandle> {
+  try {
+    return await acquireSendingLock(dataDir, resolveRefreshDatabaseUrl(process.env));
+  } catch (error) {
+    if (error instanceof BuildLockHeldError) throw new Error('A refresh or another ingest is running. Try again when it finishes.', { cause: error });
+    throw error;
+  }
+}
+
 async function main(): Promise<number> {
   disableLangSmithUnlessEnabled();
   let values;
@@ -725,6 +757,7 @@ async function main(): Promise<number> {
     }
   }
 
+  let lock: BuildLockHandle | undefined;
   try {
     const companyTickersPath = values['company-tickers-json'];
     const companyTickersAsOf = values['company-tickers-as-of'];
@@ -743,6 +776,7 @@ async function main(): Promise<number> {
     const indexUrls = needsNetwork ? resolveIndexUrls({ date: values.date, quarter: values.quarter }) : [];
     const loadSeedConfig = async () =>
       SeedActivistsConfigSchema.parse(JSON.parse(await readFile(values['seed-file'] ?? DEFAULT_SEED_FILE, 'utf8')));
+    if (needsNetwork) lock = await acquireSecLock(dataDir);
     const output: Record<string, unknown> = {};
     if (source === '13d' || source === 'all') {
       const seedConfig = await loadSeedConfig();
@@ -772,6 +806,8 @@ async function main(): Promise<number> {
   } catch (error) {
     console.error(`[ingest] failed: ${(error as Error).message}`);
     return 1;
+  } finally {
+    await lock?.release();
   }
 }
 

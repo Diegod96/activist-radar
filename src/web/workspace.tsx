@@ -1,10 +1,11 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { getRouteApi, Link, useNavigate } from '@tanstack/react-router';
+import { useQueryClient } from '@tanstack/react-query';
+import { getRouteApi, Link } from '@tanstack/react-router';
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactElement } from 'react';
 import type { OverviewData, OverviewItem, OverviewQueryOptions, Pillar } from '../shared/contracts.ts';
 import { fetchOverview, type OverviewResult } from './api/client.ts';
 import { DetailPanel } from './detail-panel.tsx';
-import { FilterGroup, PinnedSnapshot, ResultsMeta, SearchField } from './filters.tsx';
+import { FilterGroup, PinnedSnapshot, ResultsMeta, SearchField, NoReleaseCard, ReplacedCard } from './filters.tsx';
+import { FilterChipBar } from './ui/filter-chip-bar.tsx';
 import {
   formatCount,
   formatFiledDate,
@@ -15,14 +16,26 @@ import {
 } from './format.ts';
 import { Icon } from './icons.tsx';
 import { buildReturnToPath, pivotSearch } from './pivot-bar.tsx';
-import { keepSnapshotData, usePinnedRelease, type StatusFilter, type WorkspaceSearch } from './state.ts';
+import { useSearchDraft, useSetSearch } from './search.ts';
+import { ServerError, snapshotQuery, useSnapshotList, type ViewLoader } from './snapshot.tsx';
+import { usePinnedRelease, type StatusFilter, type WorkspaceSearch } from './state.ts';
 import { EdgarLink } from './ui/edgar-link.tsx';
-import { CompactBreakdown, StatCard } from './ui/metrics.tsx';
+import { LoadingTable } from './ui/loading-table.tsx';
+import { CompactBreakdown } from './ui/metrics.tsx';
+import { useNarrow } from './ui/use-narrow.ts';
 
 const rootApi = getRouteApi('__root__');
-const SEARCH_DEBOUNCE_MS = 250;
 /** Rows loaded at first. Search, filters and the summary still cover every filing. */
 const FIRST_PAGE = 100;
+
+const SCOPE_NOTE = 'Status applies to each result. For 13D campaigns it covers Item 4 and exhibit readability, separate from thesis citations. For 13F results, the evidence date is the acceptance date when known, otherwise the filing date.';
+const COLUMNS = ['Date', 'Issuer or manager', 'Type', 'Evidence', 'Status'];
+
+const statusCounts = ({ totalItems, verifiedCount, withheldCount }: OverviewData['summary']) =>
+  `${plural(totalItems, 'result', 'results')}, ${formatCount(verifiedCount)} verified, ${formatCount(withheldCount)} withheld`;
+
+/** Stored headlines write quarters as 2026Q3; show them like every other quarter. */
+const readableQuarters = (text: string) => text.replace(/\b(\d{4})Q([1-4])\b/g, '$1 Q$2');
 
 const PILLAR_OPTIONS: { value: Pillar | undefined; label: string }[] = [
   { value: undefined, label: 'All' },
@@ -37,107 +50,72 @@ const STATUS_OPTIONS: { value: StatusFilter | undefined; label: string }[] = [
   { value: 'withheld', label: 'Withheld' },
 ];
 
+const overviewParams = (search: WorkspaceSearch, releaseId: string | undefined, all = false): OverviewQueryOptions => ({
+  releaseId,
+  q: search.q,
+  pillar: search.pillar,
+  status: search.status,
+  limit: all ? undefined : FIRST_PAGE,
+});
+
+const overviewQuery = (params: OverviewQueryOptions) =>
+  snapshotQuery<OverviewResult>(params.releaseId, ['overview', params], (signal) => fetchOverview(params, signal));
+
+const hasFiling = (result: Extract<OverviewResult, { kind: 'ok' }>, id: string) => result.envelope.data.items.some((item) => item.id === id);
+
+/** A linked filing can sit past the first page. */
+const needsAllRows = (firstPage: OverviewResult | undefined, selected: string | undefined) =>
+  selected !== undefined && firstPage?.kind === 'ok' && firstPage.hasMore && !hasFiling(firstPage, selected);
+
+export const loadOverview: ViewLoader = async (search, releaseId, read) => {
+  let result = await read(overviewQuery(overviewParams(search, releaseId)));
+  if (needsAllRows(result, search.selected)) result = await read(overviewQuery(overviewParams(search, releaseId, true)));
+  return search.selected && !hasFiling(result, search.selected) ? { ...search, selected: undefined } : search;
+};
+
 export function Workspace(): ReactElement {
   // Annotated: the root search schema is WorkspaceSearch (validateWorkspaceSearch).
   const search: WorkspaceSearch = rootApi.useSearch();
-  const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { capturedReleaseId, setCapturedReleaseId } = usePinnedRelease();
+  const { latest, withheld } = usePinnedRelease();
+  const { loading: isRefreshingLatest, load: refreshToLatest } = latest;
 
-  const setSearch = (patch: Partial<WorkspaceSearch>) =>
-    void navigate({ to: '.', search: (prev: WorkspaceSearch) => ({ ...prev, ...patch }), replace: true, resetScroll: false });
+  const setSearch = useSetSearch();
 
-  // --- Search box: local draft, debounced into the URL ------------------------
-  const [draft, setDraft] = useState(search.q ?? '');
-  const pushedQ = useRef(search.q);
-  useEffect(() => {
-    // External URL changes (back/forward, shared links) update the box; our own pushes don't.
-    if (search.q !== pushedQ.current) {
-      pushedQ.current = search.q;
-      setDraft(search.q ?? '');
-    }
-  }, [search.q]);
-  useEffect(() => {
-    const next = draft.trim() === '' ? undefined : draft;
-    if (next === search.q) return;
-    const timer = setTimeout(() => {
-      pushedQ.current = next;
-      setSearch({ q: next });
-    }, SEARCH_DEBOUNCE_MS);
-    return () => clearTimeout(timer);
-  }, [draft, search.q]);
+  const { draft, type, clear } = useSearchDraft(search.q, setSearch);
 
   // --- Overview query against the pinned snapshot -----------------------------
-  const urlReleaseId = search.releaseId;
-  const releaseId = urlReleaseId ?? capturedReleaseId ?? undefined;
-  // "Show all" applies to one snapshot and set of filters; any change goes back to the first page.
-  const view = JSON.stringify([releaseId, search.q, search.pillar, search.status]);
+  const releaseId = latest.shown;
+  // "Show all" applies to one load of a snapshot and set of filters; any change goes back to the first page.
+  const view = JSON.stringify([latest.reloads, releaseId, search.q, search.pillar, search.status]);
   const [expandedView, setExpandedView] = useState<string | null>(null);
-  const showAll = expandedView === view;
+  const firstPage = queryClient.getQueryData<OverviewResult>(overviewQuery(overviewParams(search, releaseId)).queryKey);
+  const showAll = expandedView === view || needsAllRows(firstPage, search.selected);
   useEffect(() => {
-    setExpandedView((expanded) => expanded === view ? expanded : null);
-  }, [view]);
-  const params: OverviewQueryOptions = {
-    releaseId,
-    q: search.q,
-    pillar: search.pillar,
-    status: search.status,
-    limit: showAll ? undefined : FIRST_PAGE,
-  };
-  const overview = useQuery<OverviewResult>({
-    queryKey: ['overview', params],
-    queryFn: ({ signal }) => fetchOverview(params, signal),
-    placeholderData: (previous) => keepSnapshotData(previous, params.releaseId),
-    // While nothing is published, keep checking so the first snapshot appears on its own.
-    refetchInterval: (query) => (query.state.data?.kind === 'no_release' ? 30_000 : false),
-  });
-  const result: OverviewResult | undefined = overview.data;
+    // Keep the rows once they are in, also after the selection that needed them is closed.
+    setExpandedView((expanded) => showAll || expanded === view ? view : null);
+  }, [view, showAll]);
+  const overview = useSnapshotList((releaseId) => overviewQuery(overviewParams(search, releaseId, showAll)));
+  const { result } = overview;
 
   const [lastOk, setLastOk] = useState<Extract<OverviewResult, { kind: 'ok' }> | null>(null);
   useEffect(() => {
     if (result?.kind !== 'ok' || overview.isPlaceholderData) return;
     setLastOk(result);
-    if (!urlReleaseId && capturedReleaseId === null) {
-      // Pin the first snapshot we read so later filters and drill-downs stay consistent.
-      queryClient.setQueryData(['overview', { ...params, releaseId: result.envelope.releaseId }], result);
-      setCapturedReleaseId(result.envelope.releaseId);
-    }
-  }, [result, overview.isPlaceholderData, urlReleaseId, capturedReleaseId]);
+  }, [result, overview.isPlaceholderData]);
 
   const conflict = result?.kind === 'evicted' ? result.conflict : null;
   const shown = result?.kind === 'ok'
     ? result
-    : conflict && lastOk?.envelope.releaseId === params.releaseId && params.releaseId === conflict.requestedReleaseId ? lastOk : null;
+    : conflict && lastOk?.envelope.releaseId === releaseId && releaseId === conflict.requestedReleaseId ? lastOk : null;
   const envelope = shown?.envelope;
   const hasMore = shown?.hasMore ?? false;
 
-  const isRefreshingLatest = !urlReleaseId && capturedReleaseId === null && overview.isFetching;
-
-  const refreshToLatest = () => {
-    if (isRefreshingLatest) return;
-    queryClient.removeQueries({
-      queryKey: ['overview'],
-      predicate: (query) => (query.queryKey[1] as OverviewQueryOptions | undefined)?.releaseId === undefined,
-    });
-    setCapturedReleaseId(null);
-    if (urlReleaseId) setSearch({ releaseId: undefined });
-    void queryClient.invalidateQueries({ queryKey: ['release', 'current'] });
-  };
-
   const hasFilters = Boolean(search.q || search.status || search.pillar);
   const resetFilters = () => {
-    setDraft('');
-    pushedQ.current = undefined;
+    clear();
     setSearch({ q: undefined, status: undefined, pillar: undefined });
   };
-
-  // A linked filing can sit past the first page.
-  const selectionMissing = Boolean(
-    search.selected && hasMore && !conflict && !overview.isPlaceholderData && !envelope?.data.items.some((item) => item.id === search.selected),
-  );
-  useEffect(() => {
-    if (selectionMissing) setExpandedView(view);
-  }, [selectionMissing, view]);
 
   // The button goes away once every row is in, so move focus to the first new row, unless the user has moved on.
   const primaryRef = useRef<HTMLDivElement>(null);
@@ -151,8 +129,16 @@ export function Workspace(): ReactElement {
     primaryRef.current?.querySelectorAll<HTMLElement>('.evidence-table tbody tr')[FIRST_PAGE]?.focus({ preventScroll: true });
   }, [view, conflict, hasMore, overview.isPlaceholderData]);
 
+  const filters = [
+    { label: 'Search', value: search.q && `“${search.q}”`, remove: () => { clear(); setSearch({ q: undefined }); } },
+    { label: 'Filing type', value: search.pillar && PILLAR_LABEL[search.pillar], remove: () => setSearch({ pillar: undefined }) },
+    { label: 'Status', value: search.status && STATUS_LABEL[search.status], remove: () => setSearch({ status: undefined }) },
+  ];
+
   // --- Render ------------------------------------------------------------------
-  if (result?.kind === 'no_release') return <NoReleaseCard />;
+  const narrow = useNarrow();
+
+  if (withheld || result?.kind === 'no_release') return <NoReleaseCard />;
 
   const items = envelope?.data.items ?? [];
   const selectedItem = search.selected ? items.find((item) => item.id === search.selected) : undefined;
@@ -165,33 +151,17 @@ export function Workspace(): ReactElement {
           <p>Track activist campaigns, officer purchases and shared holdings.</p>
         </section>
 
-        {conflict && (
-          <div className="banner banner--warning" role="alert" data-testid="banner-release-expired">
-            <div>
-              <strong>This snapshot has been replaced.</strong>{' '}
-              Snapshot {shortReleaseId(conflict.requestedReleaseId)} is no longer
-              available
-              {conflict.currentReleaseId ? (
-                <>
-                  ; the latest is {shortReleaseId(conflict.currentReleaseId)}
-                </>
-              ) : null}
-              . Your search, filters and selection are kept.
-            </div>
-            <button type="button" className="button button--primary" disabled={isRefreshingLatest} onClick={refreshToLatest}>
-              {isRefreshingLatest ? 'Loading latest…' : 'Load latest snapshot'}
-            </button>
-          </div>
-        )}
+        {conflict && <ReplacedCard loading={isRefreshingLatest} onLoad={refreshToLatest} />}
 
-        {envelope && <KpiStrip summary={envelope.data.summary} />}
+        {!narrow && (envelope ? <KpiStrip summary={envelope.data.summary} />
+          : overview.isPending && <div className="snapshot-summary loading-summary" aria-hidden="true" />)}
 
         <div className="toolbar" role="search">
           <SearchField
             label="Search results"
             placeholder="Issuer, ticker, CIK or headline"
             value={draft}
-            onChange={setDraft}
+            onChange={type}
           />
           <FilterGroup
             label="Filing type"
@@ -205,35 +175,39 @@ export function Workspace(): ReactElement {
             value={search.status}
             onChange={(value) => setSearch({ status: value })}
           />
-          <PinnedSnapshot onReturn={refreshToLatest} />
+          {!conflict && <PinnedSnapshot />}
         </div>
 
-        <p className="subtle overview-scope">
-          Status applies to each result. For 13D campaigns it covers Item 4 and exhibit readability, separate from thesis citations.
-          For 13F results, the evidence date is the acceptance date when known, otherwise the filing date.
-        </p>
+        {narrow ? (
+          <details className="overview-scope">
+            <summary>What status and dates mean</summary>
+            <p>{SCOPE_NOTE}</p>
+          </details>
+        ) : <p className="subtle overview-scope">{SCOPE_NOTE}</p>}
         {search.selected && result?.kind === 'ok' && !selectedItem && !hasMore &&
           !overview.isPlaceholderData && !overview.isFetching && !overview.isError && (
           <section className="banner banner--warning" role="status">
             <strong>Result unavailable in this view</strong>
             <button type="button" className="button" onClick={() => {
-              setSearch({ selected: undefined });
+              setSearch({ selected: undefined }, { replace: true });
               primaryRef.current?.querySelector<HTMLElement>('input[type="search"]')?.focus();
             }}>Clear selection</button>
           </section>
         )}
+        {hasFilters && (envelope?.data.items.length ?? 0) > 0 && <FilterChipBar filters={filters} onClear={resetFilters} />}
+
         {shown && envelope ? (
           <>
             <ResultsMeta
               builtAt={envelope.builtAt}
               updating={overview.isFetching}
-              onReset={hasFilters && items.length > 0 ? resetFilters : undefined}
             >
               {!hasMore
-                ? `${plural(items.length, 'result', 'results')} shown`
+                ? hasFilters ? `${plural(items.length, 'result', 'results')} shown` : statusCounts(envelope.data.summary)
                 : shown.total === null
                   ? `First ${formatCount(items.length)} matching results shown`
                   : `First ${formatCount(items.length)} of ${plural(shown.total, 'result', 'results')} shown`}
+              {hasMore && !hasFilters && <span>. In all, {formatCount(envelope.data.summary.verifiedCount)} verified and {formatCount(envelope.data.summary.withheldCount)} withheld</span>}
             </ResultsMeta>
             {items.length > 0 ? (
               <>
@@ -256,7 +230,7 @@ export function Workspace(): ReactElement {
                 )}
               </>
             ) : hasFilters ? (
-              <NoMatches search={search} onReset={resetFilters} />
+              <FilterChipBar filters={filters} onClear={resetFilters} emptyTitle="No results match these filters" />
             ) : (
               <div className="empty-card" data-testid="empty-snapshot">
                 <h2>This snapshot has no results yet</h2>
@@ -267,30 +241,18 @@ export function Workspace(): ReactElement {
         ) : overview.isError ? (
           <div className="empty-card" role="alert">
             <h2>Results could not be loaded</h2>
-            <p>{overview.error.message}</p>
-            <button type="button" className="button" onClick={() => void overview.refetch()}>
-              Try again
-            </button>
+            <ServerError retry={() => void overview.refetch()} />
           </div>
-        ) : conflict ? (
-          <div className="empty-card" data-testid="empty-release-expired">
-            <h2>Snapshot no longer available</h2>
-            <p>
-              Snapshot {shortReleaseId(conflict.requestedReleaseId)} is no longer retained.
-              Load the latest snapshot to view current results with your filters kept.
-            </p>
-            <button type="button" className="button button--primary" disabled={isRefreshingLatest} onClick={refreshToLatest}>
-              {isRefreshingLatest ? 'Loading latest…' : 'Load latest snapshot'}
-            </button>
-          </div>
-        ) : overview.isPending ? (
-          <div className="empty-card empty-card--loading" role="status" aria-busy="true">
-            Loading results…
-          </div>
+        ) : conflict ? null : overview.isPending ? (
+          <>
+            <div className="results-meta" aria-hidden="true">&nbsp;</div>
+            <LoadingTable label="Loading results…" columns={COLUMNS} />
+          </>
         ) : null}
+        {narrow && envelope && <KpiStrip summary={envelope.data.summary} />}
       </div>
 
-      {selectedItem && <EvidenceDrawer item={selectedItem} onLoadLatest={refreshToLatest} onClose={() => setSearch({ selected: undefined })} />}
+      {selectedItem && <EvidenceDrawer item={selectedItem} onClose={() => setSearch({ selected: undefined })} />}
     </div>
   );
 }
@@ -299,20 +261,12 @@ function KpiStrip({ summary }: { summary: OverviewData['summary'] }) {
   const { releaseId } = rootApi.useSearch();
   const { filingCoverage } = usePinnedRelease();
   const pillars = [
-    { label: '13D Campaigns', value: summary.pillars.d13, to: '/campaigns', latest: filingCoverage?.schedule13d?.latest },
-    { label: 'Form 4 Clusters', value: summary.pillars.form4, to: '/clusters', latest: filingCoverage?.form4?.latest },
+    { label: '13D campaigns', value: summary.pillars.d13, to: '/campaigns', latest: filingCoverage?.schedule13d?.latest },
+    { label: 'Form 4 clusters', value: summary.pillars.form4, to: '/clusters', latest: filingCoverage?.form4?.latest },
     { label: '13F results', value: summary.pillars.f13, to: '/overlap', latest: filingCoverage?.form13f?.latest },
   ] as const;
   return (
     <section className="snapshot-summary tabular" aria-label="Snapshot summary">
-      <dl className="summary-total">
-        <StatCard label="Snapshot results" value={formatCount(summary.totalItems)}>
-          <div className="summary-status">
-            <span className="verified">Verified <b>{formatCount(summary.verifiedCount)}</b></span>
-            <span className="withheld">Withheld <b>{formatCount(summary.withheldCount)}</b></span>
-          </div>
-        </StatCard>
-      </dl>
       <CompactBreakdown
         title="Results by type"
         rows={[...pillars].sort((a, b) => b.value - a.value).map(({ label, value, to, latest }) => ({
@@ -378,11 +332,7 @@ function EvidenceTable({
       <table className="evidence-table overview-table" aria-label="Snapshot results">
         <thead>
           <tr>
-            <th scope="col">Date</th>
-            <th scope="col">Issuer or manager</th>
-            <th scope="col">Type</th>
-            <th scope="col">Evidence</th>
-            <th scope="col">Status</th>
+            {COLUMNS.map((column) => <th key={column} scope="col">{column}</th>)}
           </tr>
         </thead>
         <tbody>
@@ -411,7 +361,7 @@ function EvidenceTable({
                 </span>
               </td>
               <td>
-                <div>{item.headline}</div>
+                <div>{readableQuarters(item.headline)}</div>
                 {item.status === 'withheld' && (
                   <div className="withheld-note">
                     {item.withheldReason ?? 'This figure was withheld because it could not be verified.'}
@@ -436,21 +386,21 @@ function EvidenceTable({
   );
 }
 
-function EvidenceDrawer({ item, onClose, onLoadLatest }: { item: OverviewItem; onClose: () => void; onLoadLatest: () => void }) {
+function EvidenceDrawer({ item, onClose }: { item: OverviewItem; onClose: () => void }) {
   const { manager, pair, identity } = overviewIdentity(item);
   const { sourceMode } = usePinnedRelease();
   return (
     <DetailPanel
-      label="Filing detail"
+      label={manager ? '13F manager' : pair ? '13F manager pair' : `${PILLAR_LABEL[item.pillar]} result`}
+      subject={item.issuerName}
       closeLabel="Close filing detail"
       testId="evidence-drawer"
       contentClassName="drawer"
       onClose={onClose}
     >
-      <PinnedSnapshot onReturn={onLoadLatest} />
+      <PinnedSnapshot />
       <div className="drawer__header">
         <div>
-          <div className="drawer__eyebrow">{PILLAR_LABEL[item.pillar]} {manager ? 'manager' : pair ? 'manager pair' : 'result'}</div>
           <h2>{item.issuerName}</h2>
         </div>
       </div>
@@ -478,7 +428,7 @@ function EvidenceDrawer({ item, onClose, onLoadLatest }: { item: OverviewItem; o
       </dl>
       <section className="drawer__section">
         <h3>Headline</h3>
-        <p>{item.headline}</p>
+        <p>{readableQuarters(item.headline)}</p>
       </section>
       {item.status === 'withheld' && (
         <section className="drawer__section drawer__section--withheld">
@@ -495,10 +445,9 @@ function EvidenceDrawer({ item, onClose, onLoadLatest }: { item: OverviewItem; o
 
 function IssuerLink({ item }: { item: OverviewItem }) {
   const search = rootApi.useSearch();
-  const { capturedReleaseId } = usePinnedRelease();
+  const { shown: releaseId } = usePinnedRelease().latest;
   const to = { '13d': '/campaigns', form4: '/clusters', '13f': '/overlap' } as const;
   const { issuer, pair, manager } = overviewIdentity(item);
-  const releaseId = search.releaseId ?? capturedReleaseId ?? undefined;
   const [, , key, scope] = item.id.split(':');
   const quarter = pair ? key : scope;
   return (
@@ -507,7 +456,7 @@ function IssuerLink({ item }: { item: OverviewItem }) {
         <Link to="/overlap" className="issuer-link" search={{
           releaseId, quarter, returnTo: buildReturnToPath('/', search), ...(pair ? { edge: item.id.slice('13f:edge:'.length) } : { manager: key }),
         }}>
-          {pair ? 'Open pair audit and both managers’ sources' : 'Open manager audit'} <Icon name="arrow" />
+          {pair ? 'Open pair audit and both managers’ sources' : 'Open manager audit'}
         </Link>
       )}
       {issuer && (
@@ -516,52 +465,9 @@ function IssuerLink({ item }: { item: OverviewItem }) {
           search={pivotSearch('/', search, item.issuerCik, releaseId)}
           className="issuer-link"
         >
-          Explore {item.ticker ?? item.issuerName} across filings <Icon name="arrow" />
+          See {item.ticker ?? item.issuerName} in all filings
         </Link>
       )}
     </>
-  );
-}
-
-function NoMatches({ search, onReset }: { search: WorkspaceSearch; onReset: () => void }) {
-  const active: string[] = [];
-  if (search.q) active.push(`Search “${search.q}”`);
-  if (search.pillar) active.push(`Filing type: ${PILLAR_LABEL[search.pillar]}`);
-  if (search.status) active.push(`Status: ${STATUS_LABEL[search.status]}`);
-  return (
-    <div className="empty-card" data-testid="empty-no-matches">
-      <h2>No results match these filters</h2>
-      <ul className="chips" aria-label="Active filters">
-        {active.map((label) => (
-          <li key={label} className="chip">
-            {label}
-          </li>
-        ))}
-      </ul>
-      <button type="button" className="button button--primary" onClick={onReset}>
-        Reset filters
-      </button>
-    </div>
-  );
-}
-
-function NoReleaseCard() {
-  return (
-    <div className="onboarding" data-testid="empty-no-release">
-      <h1>No filing snapshot has been published yet</h1>
-      <p>
-        The workspace reads from a published snapshot of SEC filings. Once one is built, filings, evidence status
-        and summary counts will appear here automatically.
-      </p>
-      <ol>
-        <li>
-          Collect filings with <code>pnpm ingest</code>.
-        </li>
-        <li>
-          Publish a snapshot with <code>pnpm build</code>.
-        </li>
-      </ol>
-      <p className="subtle">This page checks for a new snapshot every 30 seconds.</p>
-    </div>
   );
 }

@@ -168,6 +168,25 @@ describe('analyst workspace edge states', () => {
     expect(api.calls.some((url) => url.pathname === '/api/releases/current')).toBe(false);
   });
 
+  it('names the page, then the open panel, in the browser tab', async () => {
+    stubApi({ overview: () => json(overview('rel-a', [ACME])), current: () => json(health('rel-a')) });
+    renderWorkspace(`/?selected=${ACME.id}`);
+    const dialog = await screen.findByRole('dialog', { name: / result$/ });
+    expect(document.title).toMatch(/^Acme Corp .+ result, ActivistRadar$/);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close filing detail' }));
+    await waitFor(() => expect(document.title).toBe('Filing overview, ActivistRadar'));
+  });
+
+  it('says that an address leads nowhere, instead of naming the overview', async () => {
+    stubApi({ overview: () => json(overview('rel-a', [ACME])), current: () => json(health('rel-a')) });
+    renderWorkspace('/no-such-page');
+    expect(await screen.findByRole('heading', { level: 1, name: 'Page not found' })).toBeTruthy();
+    expect(document.title).toBe('Page not found, ActivistRadar');
+    fireEvent.click(within(screen.getByRole('main')).getByRole('link', { name: 'Go to the overview' }));
+    await screen.findByRole('heading', { level: 1, name: 'Filing overview' });
+    expect(document.title).toBe('Filing overview, ActivistRadar');
+  });
+
   it('labels the status when health fails or nothing is published', async () => {
     stubApi({ overview: () => json(NO_RELEASE, 503), current: () => json({ error: 'internal_error' }, 500) });
     renderWorkspace('/');
@@ -175,18 +194,18 @@ describe('analyst workspace edge states', () => {
     cleanup();
     stubApi({ overview: () => json(NO_RELEASE, 503), current: () => json(health(null)) });
     renderWorkspace('/');
-    await screen.findByText('No snapshot published');
+    await screen.findByText('No filings are available right now');
     cleanup();
     stubApi({ overview: () => json(NO_RELEASE, 503), current: () => json({ error: 'internal_error' }, 503) });
     renderWorkspace('/');
-    await screen.findByText('No snapshot published');
+    await screen.findAllByText('No filings are available right now');
   });
 
-  it('clears sample rows and their drawer while Return to latest waits for EDGAR data', async () => {
+  it('keeps the labelled sample screen while Return to latest waits, then swaps it for EDGAR data at once', async () => {
     let resolveLatest!: (response: Response) => void;
     const latest = new Promise<Response>((resolve) => { resolveLatest = resolve; });
     const api = stubApi({
-      overview: (url) => url.searchParams.get('releaseId') === 'sample' ? json(overview('sample', [ACME])) : latest,
+      overview: (url) => url.searchParams.get('releaseId') === 'edgar' ? latest : json(overview('sample', [ACME])),
       current: () => json(health('edgar', { sourceMode: 'edgar_release' })),
       retained: () => json(health('sample', { sourceMode: 'sample_fixtures' })),
     });
@@ -196,12 +215,12 @@ describe('analyst workspace edge states', () => {
     expect((await screen.findByTestId('evidence-row')).textContent).toContain('Acme Corp');
     expect((await screen.findByTestId('evidence-drawer')).textContent).toContain('Acme Corp');
 
-    const dialog = screen.getByRole('dialog', { name: 'Filing detail' });
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Return to latest' }));
-    await screen.findByText('Loading results…');
-    expect(api.overviewCalls().at(-1)!.searchParams.get('releaseId')).toBeNull();
-    expect(screen.queryByTestId('evidence-row')).toBeNull();
-    expect(screen.queryByTestId('evidence-drawer')).toBeNull();
+    const dialog = screen.getByRole('dialog', { name: / result$|^13F manager/ });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Load latest data' }));
+    await waitFor(() => expect(api.overviewCalls().at(-1)!.searchParams.get('releaseId')).toBe('edgar'));
+    expect(screen.getByTestId('evidence-row').textContent).toContain('Acme Corp');
+    expect(screen.getByTestId('evidence-drawer').textContent).toContain('Acme Corp');
+    expect(within(status).getByText('Sample data')).toBeTruthy();
     expect(within(status).queryByText('SEC EDGAR snapshot')).toBeNull();
 
     resolveLatest(json(overview('edgar', [GLOBEX])));
@@ -213,17 +232,17 @@ describe('analyst workspace edge states', () => {
   it('updates a pinned filing in the open detail and keeps the selection and filters', async () => {
     const updated = { ...ACME, headline: 'Latest filing evidence' };
     stubApi({
-      overview: (url) => url.searchParams.has('releaseId') ? json(overview('old', [ACME])) : json(overview('new', [updated])),
+      overview: (url) => url.searchParams.get('releaseId') === 'old' ? json(overview('old', [ACME])) : json(overview('new', [updated])),
       current: () => json(health('new')),
       retained: () => json(health('old')),
     });
     const { router } = renderWorkspace(`/?releaseId=old&selected=${ACME.id}&status=verified&q=Acme`);
-    const dialog = await screen.findByRole('dialog', { name: 'Filing detail' });
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Return to latest' }));
+    const dialog = await screen.findByRole('dialog', { name: / result$|^13F manager/ });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Load latest data' }));
     await screen.findByText(updated.headline, { selector: 'dialog p' });
-    const refreshed = screen.getByRole('dialog', { name: 'Filing detail' });
+    const refreshed = screen.getByRole('dialog', { name: / result$|^13F manager/ });
     expect(refreshed.textContent).not.toContain(ACME.headline);
-    expect(within(refreshed).queryByRole('button', { name: 'Return to latest' })).toBeNull();
+    expect(within(refreshed).queryByRole('button', { name: 'Load latest data' })).toBeNull();
     expect(router.state.location.search).toEqual({ selected: ACME.id, status: 'verified', q: 'Acme' });
   });
 
@@ -232,13 +251,13 @@ describe('analyst workspace edge states', () => {
     renderWorkspace('/');
 
     const card = await screen.findByTestId('empty-no-release');
-    expect(card.textContent).toContain('No filing snapshot has been published yet');
-    expect(card.textContent).toContain('pnpm build');
-    await waitFor(() => expect(screen.getByTestId('snapshot-pill').textContent).toContain('No snapshot published'));
+    expect(card.textContent).toContain('No filings are available right now');
+    expect(card.textContent).not.toContain('pnpm');
+    await waitFor(() => expect(screen.getByTestId('snapshot-pill').textContent).toContain('No filings are available right now'));
     expect(screen.queryByTestId('evidence-row')).toBeNull();
   });
 
-  it('shows a no-matches state and restores rows on "Reset filters"', async () => {
+  it('shows a no-matches state and restores rows on "Clear filters"', async () => {
     const api = stubApi({
       overview: (url) => json(overview('rel-a', url.searchParams.get('q') ? [] : [ACME, GLOBEX])),
       current: () => json(health('rel-a')),
@@ -251,7 +270,7 @@ describe('analyst workspace edge states', () => {
     expect(empty.textContent).toContain('Status: Verified');
     expect((screen.getByRole('searchbox', { name: 'Search results' }) as HTMLInputElement).value).toBe('zzz');
 
-    fireEvent.click(within(empty).getByRole('button', { name: 'Reset filters' }));
+    fireEvent.click(within(empty).getByRole('button', { name: 'Clear filters' }));
 
     expect(await screen.findAllByTestId('evidence-row')).toHaveLength(2);
     expect(screen.queryByTestId('empty-no-matches')).toBeNull();
@@ -320,9 +339,8 @@ describe('analyst workspace edge states', () => {
   it('shows a refresh banner on 409 that keeps search and selection, then loads the latest snapshot', async () => {
     const conflict: ReleaseConflictResponse = {
       error: 'release_evicted',
-      requestedReleaseId: 'rel-a',
       currentReleaseId: 'rel-b',
-      message: 'Release rel-a is no longer available.',
+      message: 'This snapshot is no longer available.',
     };
     const api = stubApi({
       overview: (url) => {
@@ -332,7 +350,7 @@ describe('analyst workspace edge states', () => {
         // Simulate rel-b also being pruned before the analyst clicks "Load latest snapshot":
         // only an unpinned request or rel-c succeeds.
         if (releaseId === 'rel-b') {
-          return json({ ...conflict, requestedReleaseId: 'rel-b', currentReleaseId: 'rel-c' }, 409);
+          return json({ ...conflict, currentReleaseId: 'rel-c' }, 409);
         }
         if (releaseId === null && q) return json(overview('rel-c', [ACME]));
         if (releaseId === 'rel-c') return json(overview('rel-c', q ? [ACME] : [ACME, GLOBEX]));
@@ -359,11 +377,11 @@ describe('analyst workspace edge states', () => {
     expect(screen.getByTestId('evidence-drawer').textContent).toContain('Acme Corp');
     expect(router.state.location.search).toMatchObject({ q: 'acme', selected: ACME.id });
 
-    fireEvent.click(within(banner).getByRole('button', { name: 'Load latest snapshot' }));
+    fireEvent.click(within(banner).getByRole('button', { name: 'Load latest data' }));
 
     await waitFor(() => expect(screen.queryByTestId('banner-release-expired')).toBeNull());
     const latestCall = api.overviewCalls().at(-1)!;
-    expect(latestCall.searchParams.get('releaseId')).toBeNull();
+    expect(latestCall.searchParams.get('releaseId')).toBe('rel-c');
     expect(latestCall.searchParams.get('q')).toBe('acme');
     expect((searchBox as HTMLInputElement).value).toBe('acme');
     await waitFor(() => expect(screen.getAllByTestId('evidence-row')).toHaveLength(1));
@@ -391,20 +409,19 @@ describe('analyst workspace edge states', () => {
     latestRelease = 'rel-b';
 
     const pinned = await screen.findByTestId('pinned-release');
-    fireEvent.click(within(pinned).getByRole('button', { name: 'Return to latest' }));
+    fireEvent.click(within(pinned).getByRole('button', { name: 'Load latest data' }));
 
-    // Must fetch fresh unpinned overview instead of re-pinning cached rel-a.
+    // Must fetch the verified latest release instead of re-pinning cached rel-a.
     await waitFor(() => expect(screen.getAllByTestId('evidence-row')).toHaveLength(2));
-    expect(api.overviewCalls().at(-1)!.searchParams.get('releaseId')).toBeNull();
+    expect(api.overviewCalls().at(-1)!.searchParams.get('releaseId')).toBe('rel-b');
     expect(screen.queryByTestId('pinned-release')).toBeNull();
   });
 
   it('renders a completed conflict state instead of Loading filings on an expired deep link', async () => {
     const conflict: ReleaseConflictResponse = {
       error: 'release_evicted',
-      requestedReleaseId: 'rel-expired',
       currentReleaseId: 'rel-b',
-      message: 'Release rel-expired is no longer available.',
+      message: 'This snapshot is no longer available.',
     };
     stubApi({
       overview: (url) => {
@@ -416,22 +433,21 @@ describe('analyst workspace edge states', () => {
 
     renderWorkspace('/?releaseId=rel-expired');
 
-    await screen.findByTestId('banner-release-expired');
-    const expiredCard = await screen.findByTestId('empty-release-expired');
-    expect(expiredCard.textContent).toContain('Snapshot no longer available');
+    const expiredCard = await screen.findByTestId('banner-release-expired');
+    expect(expiredCard.textContent).toContain('This version of the data is no longer available. Your search and filters are kept.');
+    expect(screen.getAllByRole('button', { name: 'Load latest data' })).toHaveLength(1);
     expect(screen.queryByText('Loading results…')).toBeNull();
 
-    fireEvent.click(within(expiredCard).getByRole('button', { name: 'Load latest snapshot' }));
+    fireEvent.click(within(expiredCard).getByRole('button', { name: 'Load latest data' }));
     expect(await screen.findAllByTestId('evidence-row')).toHaveLength(2);
-    expect(screen.queryByTestId('empty-release-expired')).toBeNull();
+    expect(screen.queryByTestId('banner-release-expired')).toBeNull();
   });
 
   it('disables Load latest snapshot while a recovery request is in flight so double-clicks do not abort it', async () => {
     const conflict: ReleaseConflictResponse = {
       error: 'release_evicted',
-      requestedReleaseId: 'rel-expired',
       currentReleaseId: 'rel-b',
-      message: 'Release rel-expired is no longer available.',
+      message: 'This snapshot is no longer available.',
     };
     let resolveLatest!: (response: Response) => void;
     let unpinnedCalls = 0;
@@ -454,18 +470,14 @@ describe('analyst workspace edge states', () => {
     renderWorkspace('/?releaseId=rel-expired');
 
     const banner = await screen.findByTestId('banner-release-expired');
-    const expiredCard = await screen.findByTestId('empty-release-expired');
-    const bannerBtn = within(banner).getByRole('button', { name: 'Load latest snapshot' }) as HTMLButtonElement;
-    const cardBtn = within(expiredCard).getByRole('button', { name: 'Load latest snapshot' }) as HTMLButtonElement;
+    const bannerBtn = within(banner).getByRole('button', { name: 'Load latest data' }) as HTMLButtonElement;
 
     fireEvent.click(bannerBtn);
     await waitFor(() => expect(unpinnedCalls).toBe(1));
     expect(bannerBtn.disabled).toBe(true);
-    expect(cardBtn.disabled).toBe(true);
 
     // Second click while in flight must be ignored and must not abort the active request.
     fireEvent.click(bannerBtn);
-    fireEvent.click(cardBtn);
     expect(aborted).toBe(false);
     expect(unpinnedCalls).toBe(1);
 
@@ -516,13 +528,13 @@ describe('long overview lists', () => {
     renderWorkspace('/');
     await screen.findByText('First 100 of 250 results shown');
     expect(rows()).toHaveLength(100);
-    expect(screen.getByRole('region', { name: 'Snapshot summary' }).textContent).toContain('250');
+    screen.getByText('. In all, 200 verified and 50 withheld');
     expect(api.overviewCalls().every((url) => url.searchParams.get('limit') === '101')).toBe(true);
 
     const button = screen.getByRole('button', { name: 'Show all results' });
     button.focus();
     fireEvent.click(button);
-    await screen.findByText('250 results shown');
+    await screen.findByText('250 results, 200 verified, 50 withheld');
     expect(rows()).toHaveLength(250);
     expect(document.activeElement).toBe(rows()[100]);
     expect(screen.queryByRole('button', { name: 'Show all results' })).toBeNull();
@@ -551,7 +563,7 @@ describe('long overview lists', () => {
     const box = screen.getByRole('searchbox', { name: 'Search results' });
     box.focus();
     full.open();
-    await screen.findByText('250 results shown');
+    await screen.findByText('250 results, 200 verified, 50 withheld');
     expect(document.activeElement).toBe(box);
   });
 
@@ -585,7 +597,7 @@ describe('long overview lists', () => {
     const api = stubLongList();
     renderWorkspace('/');
     fireEvent.click(await screen.findByRole('button', { name: 'Show all results' }));
-    await screen.findByText('250 results shown');
+    await screen.findByText('250 results, 200 verified, 50 withheld');
     fireEvent.click(screen.getByRole('button', { name: 'Form 4' }));
     await screen.findByText('First 100 of 125 results shown');
     expect(rows()).toHaveLength(100);
@@ -607,7 +619,7 @@ describe('long overview lists', () => {
 
   it('drops the button when the snapshot is replaced while all results load', async () => {
     stubLongList((url) => (url.searchParams.has('limit') ? undefined : json({
-      error: 'release_evicted', requestedReleaseId: 'rel-a', currentReleaseId: 'rel-b', message: 'Release rel-a is no longer available.',
+      error: 'release_evicted', currentReleaseId: 'rel-b', message: 'This snapshot is no longer available.',
     }, 409)));
     renderWorkspace('/');
     fireEvent.click(await screen.findByRole('button', { name: 'Show all results' }));

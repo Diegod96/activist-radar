@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 import {
   CAMPAIGN_EXTRACTION_CACHE_KEY_VERSION,
@@ -18,6 +19,7 @@ import {
   type FilingExhibit,
 } from '../../../src/shared/contracts.ts';
 import { canonicalJson, sha256Buffer, sha256String } from '../../../src/shared/hash.ts';
+import { fixtureFiles } from '../../restore/fixture.ts';
 
 // ---------------------------------------------------------------------------
 // Fixture builders (offline, deterministic)
@@ -509,6 +511,23 @@ describe('exhibit scoping and digests', () => {
     expect(CAMPAIGN_EXTRACTION_CACHE_KEY_VERSION).toBe('1');
   });
 
+  it('gives every paragraph of the committed filings the id and the digest it had when they were stored', async () => {
+    const stored: ReconstructFilingInput[] = [];
+    const collect = (value: unknown): void => {
+      if (typeof value !== 'object' || value === null) return;
+      if ('item4Blocks' in value) stored.push(value as ReconstructFilingInput);
+      else Object.values(value).forEach(collect);
+    };
+    for (const name of ['phase1-campaigns', 'eval-13d']) collect(JSON.parse(await readFile(new URL(`../../fixtures/${name}.json`, import.meta.url), 'utf8')));
+    for (const name of ['p', 'a', 'b'] as const) for (const text of fixtureFiles(name).values()) collect(JSON.parse(text));
+    expect(stored).toHaveLength(32);
+    for (const each of stored) {
+      expect(reconstructCampaign(campaign([each])).historyParagraphs.map(({ id, textSha256 }) => [id, textSha256])).toEqual([
+        ...each.item4Blocks.map((text, i) => [`${each.accession}:item4:${i}`, sha256String(text)]), ...each.exhibitBlocks.map(({ id, sha256 }) => [id, sha256]),
+      ]);
+    }
+  });
+
   it('rejects an empty campaign', () => {
     expect(() => reconstructCampaign(campaign([]))).toThrow(/no filings/);
   });
@@ -519,8 +538,7 @@ describe('exhibit scoping and digests', () => {
       formType: 'SCHEDULE 13D/A',
       amendmentNo: 1,
       edgarAcceptanceTime: '2025-02-01T12:00:00Z',
-      item4Text: 'The second paragraph of Item 4 of the Schedule 13D is hereby amended and restated in its entirety to read as follows:',
-      item4Blocks: ['Updated second paragraph only.'],
+      item4Blocks: ['The second paragraph of Item 4 of the Schedule 13D is hereby amended and restated in its entirety to read as follows:', 'Updated second paragraph only.'],
     });
     const d1 = reconstructCampaign(campaign([initial(), a1]));
     expect(d1.transitions[1]!.classificationBranch).toBe('partial_restatement');
@@ -529,6 +547,7 @@ describe('exhibit scoping and digests', () => {
     expect(texts(d1.currentActiveEvidence)).toEqual([
       Q,
       'Except as set forth herein, no plans or proposals.',
+      'The second paragraph of Item 4 of the Schedule 13D is hereby amended and restated in its entirety to read as follows:',
       'Updated second paragraph only.',
     ]);
 
@@ -571,20 +590,18 @@ describe('exhibit scoping and digests', () => {
       formType: 'SCHEDULE 13D/A',
       amendmentNo: 1,
       edgarAcceptanceTime: '2025-02-01T12:00:00Z',
-      item4Text: 'Item 4 is hereby amended and supplemented by adding the following:',
-      item4Blocks: [P],
+      item4Blocks: ['Item 4 is hereby amended and supplemented by adding the following:', P],
     });
     const a2 = filing({
       accession: 'A2',
       formType: 'SCHEDULE 13D/A',
       amendmentNo: 2,
       edgarAcceptanceTime: '2025-02-15T12:00:00Z',
-      item4Text: 'Item 4 is hereby amended and restated in part to reflect board negotiations.',
-      item4Blocks: ['Board negotiations update.'],
+      item4Blocks: ['Item 4 is hereby amended and restated in part to reflect board negotiations.', 'Board negotiations update.'],
     });
     const d = reconstructCampaign(campaign([a1, a2]));
     expect(d.historyParagraphs.find((p) => p.text === P)!.state).toBe('uncertain_current_state');
-    expect(texts(d.currentActiveEvidence)).toEqual(['Board negotiations update.']);
+    expect(texts(d.currentActiveEvidence)).toEqual(['Item 4 is hereby amended and restated in part to reflect board negotiations.', 'Board negotiations update.']);
   });
 
   it('disables ordinal target resolution after a prior partial restatement until a full restatement resets the baseline (S3)', () => {
@@ -631,5 +648,137 @@ describe('exhibit scoping and digests', () => {
     expect(d.campaign.has13gSwitch).toBe(true);
     expect(d.transitions[1]!.resolvedTargetParagraphId).toBe('F0:item4:0');
     expect(d.campaign.uncertaintyState).toBe('certain');
+  });
+});
+
+describe('the order of filings from one day', () => {
+  const DAY = '2025-02-03';
+  const at = (time: string | null, filingDate = DAY) => ({ filingDate, edgarAcceptanceTime: time === null ? `${filingDate}T00:00:00Z` : `${filingDate}T${time}-05:00` });
+  const initial = (time: string | null, accession = 'I0', filingDate = DAY) => filing({ accession, amendmentNo: 0, item4Blocks: [Q], ...at(time, filingDate) });
+  const amendment = (no: number, time: string | null, accession = `A${no}`, filingDate = DAY) =>
+    filing({ accession, amendmentNo: no, formType: 'SCHEDULE 13D/A', item4Blocks: [FULL, `${accession} text`], ...at(time, filingDate) });
+  const EARLIER = [initial('09:00:00', 'E0', '2025-01-02'), amendment(4, '09:00:00', 'E4', '2025-01-03')];
+  const order = (filings: ReconstructFilingInput[]) => {
+    const { campaign: { uncertaintyState }, filings: ordered, currentActiveEvidence } = reconstructCampaign(campaign(filings));
+    return { state: uncertaintyState, order: ordered.map(({ accession }) => accession), evidence: [...new Set(currentActiveEvidence.map(({ filingAccession }) => filingAccession))] };
+  };
+
+  it.each<[string, ReconstructFilingInput[], string[]]>([
+    ['an amendment without a time comes after its original', [initial('16:31:00'), amendment(1, null)], ['I0', 'A1']],
+    ['so does one without a time or a number', [initial(null), amendment(0, null)], ['I0', 'A0']],
+    ['numbers decide while a time is missing', [initial(null), amendment(1, '10:00:00'), amendment(2, null)], ['I0', 'A1', 'A2']],
+    ['exact times decide between equal numbers', [initial(null), amendment(1, '11:00:00', 'B'), amendment(1, '10:00:00', 'C')], ['I0', 'C', 'B']],
+    ['an amendment in the morning and a new initial in the afternoon', [...EARLIER, amendment(5, '09:00:00'), initial('16:00:00')], ['E0', 'E4', 'A5', 'I0']],
+    ['a new initial settles what came before it that day', [...EARLIER, amendment(5, '09:00:00', 'B'), amendment(5, '09:00:00', 'C'), initial('16:00:00')], ['E0', 'E4', 'B', 'C', 'I0']],
+    ['exact times count before numbers that contradict them', [initial(null), amendment(2, '10:00:00'), amendment(1, '11:00:00')], ['I0', 'A2', 'A1']],
+    ['a number and then a time', [initial(null), amendment(2, null), amendment(3, '10:00:00'), amendment(0, '11:00:00')], ['I0', 'A2', 'A3', 'A0']],
+    ['a later initial and its amendment, both timed', [...EARLIER, initial('10:00:00'), amendment(1, '11:00:00')], ['E0', 'E4', 'I0', 'A1']],
+  ])('is proven: %s', (_, filings, expected) => {
+    for (const given of [filings, [...filings].reverse()]) {
+      expect(order(given)).toEqual({ state: 'certain', order: expected, evidence: [expected.at(-1)] });
+    }
+  });
+
+  it.each<[string, ReconstructFilingInput[]]>([
+    ['exact times contradict the numbers', [initial('16:31:00'), amendment(1, '10:00:00')]],
+    ['they do so around one without a time', [initial(null), amendment(1, '12:00:00'), amendment(2, null), amendment(3, '11:00:00')]],
+    ['two amendments share a number and one has no time', [initial(null), amendment(1, '10:00:00', 'B'), amendment(1, null, 'C')]],
+    ['one of two amendments has neither a number nor a time', [initial(null), amendment(0, null), amendment(2, null)]],
+    ['two initials have no time', [initial(null, 'I1'), initial(null, 'I2')]],
+    ['a new initial and an amendment that may still belong to the old one', [...EARLIER, initial('10:00:00'), amendment(5, null)]],
+    ['two initials on the first day, and an amendment without a time', [initial('09:00:00', 'I1'), initial('16:00:00', 'I2'), amendment(1, null)]],
+    ['two initials on the first day, and an amendment at the time of the second', [initial('09:00:00', 'I1'), initial('16:00:00', 'I2'), amendment(1, '16:00:00')]],
+    ['a new initial and an amendment with the same exact time', [...EARLIER, initial('10:00:00'), amendment(1, '10:00:00')]],
+    ['a time runs backwards against the filing dates', [initial('09:00:00', 'E0', '2025-01-02'), { ...amendment(1, null), edgarAcceptanceTime: '2025-01-01T09:00:00-05:00' }]],
+  ])('is not proven, so nothing from that day is current: %s', (_, filings) => {
+    const result = order(filings);
+    expect(result).toMatchObject({ state: 'uncertain_amendment_target', evidence: [] });
+    expect(order([...filings].reverse())).toEqual(result);
+    const { filings: rows } = reconstructCampaign(campaign(filings));
+    expect(rows.at(-1)!.classificationReason).toMatch(/order .* not proven/);
+    // A later full restatement settles it.
+    expect(order([...filings, amendment(9, '09:00:00', 'L9', '2025-03-03')])).toMatchObject({ state: 'certain', evidence: ['L9'] });
+  });
+
+  it('withholds what is current when two copies of a filing give different ones, and says which filing to read again', () => {
+    const [before, after] = ['2025-02-04', '2025-02-06'].map((filingDate) => amendment(2, '09:00:00', 'X', filingDate));
+    const rest = [initial('09:00:00'), amendment(1, '09:00:00', 'A1', '2025-02-05')];
+    const given = (...later: ReconstructFilingInput[]) => {
+      const readings = [before!, after!].map((copy) => [...rest, copy, ...later]);
+      const { filings, campaign: { uncertaintyState }, currentActiveEvidence } = reconstructCampaign({ ...campaign(readings[0]!), copies: { readings, disputed: ['X'], complete: true } });
+      return { state: uncertaintyState, evidence: [...new Set(currentActiveEvidence.map(({ filingAccession }) => filingAccession))], named: filings.filter(({ classificationReason }) => /Copies of filing X disagree/.test(classificationReason)).map(({ accession }) => accession) };
+    };
+    expect(given()).toEqual({ state: 'uncertain_amendment_target', evidence: [], named: ['X', 'A1'] });
+    // Both copies come before a later restatement, so it holds.
+    expect(given(amendment(3, '09:00:00', 'A3', '2025-02-07'))).toEqual({ state: 'certain', evidence: ['A3'], named: ['X'] });
+  });
+
+  /**
+   * Every set of up to four filings over two days: initials, and amendments without a number or numbered 1 or 2, each with no time or
+   * one of two. Two readings of the amendments, because a restatement and a supplement leave different text current.
+   */
+  it.each([['restatements', FULL], ['supplements', 'Item 4 is hereby amended and supplemented by adding the following:']])(
+    'is certain when dates and exact times prove the order, and never while the known facts allow one that ends differently (%s)', (_, wording) => {
+    interface Shape { day: number; no: number | null; time: number | null }
+    const shapes: Shape[] = [0, 1].flatMap((day) => [null, 0, 1, 2].flatMap((no) => [null, 9, 10].map((time) => ({ day, no, time }))));
+    const make = ({ no }: Shape, i: number, filingDate: string, time: number | null): ReconstructFilingInput => filing({
+      accession: `F${i}`, formType: no === null ? 'SCHEDULE 13D' : 'SCHEDULE 13D/A', amendmentNo: no ?? 0, item4Text: no === null ? Q : wording,
+      item4Blocks: [`F${i} text`], filingDate, edgarAcceptanceTime: time === null ? `${filingDate}T00:00:00Z` : `${filingDate}T${String(time).padStart(2, '0')}:00:00-05:00`,
+    });
+    const outcome = (filings: ReconstructFilingInput[]) => {
+      const { campaign: { uncertaintyState }, filings: ordered, currentActiveEvidence } = reconstructCampaign(campaign(filings));
+      return { certain: uncertaintyState === 'certain', latest: ordered.map(({ accession }) => accession).join(), shown: `${ordered.at(-1)!.accession}: ${currentActiveEvidence.map(({ filingAccession }) => filingAccession).sort().join()}` };
+    };
+    const permutations = (n: number): number[][] => (n === 0 ? [[]] : permutations(n - 1).flatMap((rest) => Array.from({ length: n }, (__, at) => rest.toSpliced(at, 0, n - 1))));
+    const orders = [0, 1, 2, 3, 4].map(permutations);
+    /** What the replay shows when the order is given: each filing on a day of its own. */
+    const replayed = new Map<string, ReturnType<typeof outcome>>();
+    const replay = (set: Shape[], sequence: number[]) => {
+      const key = sequence.map((i) => `${i}${set[i]!.no === null ? 'I' : 'A'}`).join();
+      if (!replayed.has(key)) replayed.set(key, outcome(sequence.map((i, at) => make(set[i]!, i, `2025-03-0${at + 1}`, null))));
+      return replayed.get(key)!;
+    };
+    const allowed = (set: Shape[], sequence: number[], numbers: boolean, origin: boolean) => {
+      const row = sequence.map((i) => set[i]!);
+      // Nothing came before the first day, so an amendment from that day follows an initial from it.
+      if (origin && row[0]!.no !== null && set.some(({ day, no }) => day === row[0]!.day && no === null)) return false;
+      let last = 0;
+      return row.every((next, i) => {
+        // A number only orders the amendments of one initial.
+        if (next.no === null) last = 0;
+        else if (numbers && next.no > 0 && next.no < last) return false;
+        else last = next.no || last;
+        return row.slice(0, i).every((before) => before.day !== next.day || before.time === null || next.time === null || before.time <= next.time);
+      });
+    };
+    const byDate = (set: Shape[], sequence: number[]) => sequence.every((i, at) => at === 0 || set[sequence[at - 1]!]!.day <= set[i]!.day);
+    const wrong: string[] = [];
+    let [sets, certain, settled] = [0, 0, 0];
+    const visit = (set: Shape[], from: number) => {
+      if (set.length > 0) {
+        sets++;
+        const { certain: claimed, shown, latest } = outcome(set.map((shape, i) => make(shape, i, `2025-02-0${shape.day + 3}`, shape.time)));
+        const dated = orders[set.length]!.filter((sequence) => byDate(set, sequence));
+        // Facts that no order satisfies prove nothing: the numbers, what the first day says, or both. Dates and exact times stay.
+        const facts = [[true, true], [false, true], [true, false], [false, false]].map(([numbers, origin]) => dated.filter((sequence) => allowed(set, sequence, numbers!, origin!)));
+        const possible = facts.find(({ length }) => length > 0)!;
+        const ends = new Set(possible.map((sequence) => replay(set, sequence).shown));
+        if (claimed) {
+          certain++;
+          if (ends.size > 1 || !ends.has(shown)) wrong.push(`${JSON.stringify(set)} shows ${shown}, could be ${[...ends].join(' | ')}`);
+        }
+        // What dates and exact times prove is certain, whatever the numbers say, unless it contradicts what the first day says.
+        if (facts[1]!.length === 1) {
+          settled++;
+          const only = replay(set, facts[1]![0]!);
+          if (claimed !== only.certain || shown !== only.shown || latest !== only.latest) wrong.push(`${JSON.stringify(set)} is ${only.latest} and ${only.certain}, but shows ${latest} and ${claimed}`);
+        }
+      }
+      if (set.length < 4) for (let i = from; i < shapes.length; i++) visit([...set, shapes[i]!], i);
+    };
+    visit([], 0);
+    expect({ wrong: wrong.length, first: wrong.slice(0, 5) }).toEqual({ wrong: 0, first: [] });
+    // Neither check is empty.
+    expect([sets, certain > 1000, settled > 1000]).toEqual([20474, true, true]);
   });
 });

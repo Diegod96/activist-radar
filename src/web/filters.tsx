@@ -2,19 +2,23 @@ import { getRouteApi } from '@tanstack/react-router';
 import type { ReactNode } from 'react';
 import { formatDateTime, shortReleaseId } from './format.ts';
 import { Icon } from './icons.tsx';
+import { usePinnedRelease } from './state.ts';
 
 const rootApi = getRouteApi('__root__');
 
-/** A modal makes the toolbar inert, so render the same snapshot action inside it. */
-export function PinnedSnapshot({ onReturn }: { onReturn: () => void }) {
+/** While the newer-data notice is up, its button is the only one. A modal makes the toolbar inert, so render the same snapshot action inside it. */
+export function PinnedSnapshot() {
   const { releaseId } = rootApi.useSearch();
+  const { latest } = usePinnedRelease();
   if (!releaseId) return null;
   return (
     <div className="pinned" data-testid="pinned-release">
       Viewing snapshot {shortReleaseId(releaseId)}
-      <button type="button" className="link-button" onClick={onReturn}>
-        Return to latest
-      </button>
+      {!latest.changed && (
+        <button type="button" className="link-button" disabled={latest.loading} onClick={latest.load}>
+          {latest.loading ? 'Loading latest…' : 'Load latest data'}
+        </button>
+      )}
     </div>
   );
 }
@@ -78,22 +82,44 @@ export function SearchField({ label, placeholder, value, onChange }: {
   );
 }
 
-export function ResultsMeta({ children, builtAt, updating, onReset }: {
+export function ResultsMeta({ children, builtAt, updating }: {
   children: ReactNode;
   builtAt: string;
   updating: boolean;
-  onReset?: () => void;
 }) {
   return (
     <div className="results-meta">
       <span role="status" aria-atomic="true">
         {children}
-        {updating && <span className="updating"> · Updating…</span>}
+        {updating && <span className="updating">, updating…</span>}
       </span>
-      {onReset && <button className="link-button" type="button" onClick={onReset}>Reset filters</button>}
       <span className="results-meta__snapshot">
         <Icon name="clock" size={14} /> Snapshot built <time dateTime={builtAt}>{formatDateTime(builtAt)}</time>
       </span>
+    </div>
+  );
+}
+
+export const SERVER_ERROR = 'The server did not respond properly. Your search and filters are kept.';
+export const NO_FILINGS = 'No filings are available right now';
+
+export function NoReleaseCard() {
+  return (
+    <div className="onboarding" data-testid="empty-no-release">
+      <h1>{NO_FILINGS}</h1>
+      <p className="subtle">This page checks again every 30 seconds.</p>
+    </div>
+  );
+}
+
+/** The only notice and the only button while the version on screen is gone. */
+export function ReplacedCard({ loading, onLoad }: { loading: boolean; onLoad: () => void }) {
+  return (
+    <div className="empty-card" role="alert" data-testid="banner-release-expired">
+      <p>This version of the data is no longer available. Your search and filters are kept.</p>
+      <button type="button" className="button button--primary button--load" disabled={loading} onClick={onLoad}>
+        {loading ? 'Loading latest…' : 'Load latest data'}
+      </button>
     </div>
   );
 }

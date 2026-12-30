@@ -48,6 +48,7 @@ import {
   TickerNotFoundResponseSchema,
   TickerPivotDataSchema,
   TickerPivotQueryOptionsSchema,
+  toOverlapPairs,
 } from '../../src/shared/contracts.ts';
 import { canonicalJson, sha256Buffer, sha256File, sha256String } from '../../src/shared/hash.ts';
 
@@ -661,10 +662,10 @@ describe('Phase 4 13F contracts', () => {
       availableQuarters: ['2026Q3', '2026Q2'],
       commonStockOnly: true,
       summary: { verifiedManagers: 2, withheldManagers: 0, overlapPairs: 1, maxOverlapPct: 4, uniqueSharedSecurities: 1 },
-      edges: [EDGE],
+      ...toOverlapPairs([Form13fOverlapEdgeSummarySchema.parse(EDGE)]),
       managers: [MANAGER_A, MANAGER_B],
     });
-    expect(list.edges[0]?.sharedHoldings[0]?.securityId).toBe('issuer:0000320193:common');
+    expect(list.edges[0]?.topHoldings[0]?.issuerCik).toBe('0000320193');
     expect(
       OverlapEdgeDetailSchema.parse({
         edge: EDGE,
