@@ -943,6 +943,64 @@ describe('closing a snapshot that may not be read', () => {
     await tab.shows('rel-c');
   });
 
+  it.each([true, false])('offers the latest after a 503 once another snapshot is published, also if nothing answers for the one on screen (still readable: %s)', async (readable) => {
+    const server = fakeServer('rel-a');
+    server.tellsBoth = false;
+    const tab = open();
+    await tab.shows('rel-a');
+    server.intercept = (url) => (url.pathname === '/api/overview' ? json(NO_RELEASE, 503) : undefined);
+    await act(() => tab.router.navigate({ to: '/', search: { q: 'only' } }));
+    await tab.view.findByText('No filings are available right now', { selector: '#snapshot-closed' });
+    server.publish('rel-b');
+    if (!readable) server.publish('rel-c');
+    const asked = (url: URL) => url.pathname.startsWith('/api/releases/by-id/');
+    server.intercept = (url) => (asked(url) ? json({ error: 'internal_error' }, 500) : undefined);
+    await focusWindow();
+    await tab.view.findByText('This version of the data is no longer available', { selector: '#snapshot-closed' });
+    expect(tab.releases()).toEqual([]);
+    if (readable) {
+      // The next lookup that works opens it.
+      server.intercept = () => undefined;
+      await focusWindow();
+      await waitFor(() => expect(tab.releases()).toEqual(['rel-a']));
+      return;
+    }
+    tab.load();
+    await tab.shows('rel-c');
+  });
+
+  it.each([null, 3])('closes the previous snapshot on a 503 too, until a later check (sequence: %s)', async (sequence) => {
+    const server = fakeServer('rel-a', sequence);
+    server.publish('rel-b');
+    const tab = open('/?releaseId=rel-a');
+    await waitFor(() => expect(tab.releases()).toEqual(['rel-a']));
+    server.intercept = (url) => (url.pathname === '/api/overview' ? json(NO_RELEASE, 503) : undefined);
+    await act(() => tab.router.navigate({ to: '/', search: { releaseId: 'rel-a', q: 'Filing' } }));
+    await tab.view.findByText('No filings are available right now', { selector: '#snapshot-closed' });
+    expect(tab.releases()).toEqual([]);
+    server.intercept = () => undefined;
+    await focusWindow();
+    await waitFor(() => expect(tab.releases()).toEqual(['rel-a']));
+  });
+
+  it('opens a snapshot closed by a passing 503 when the reader comes back to it', async () => {
+    const server = fakeServer('rel-a');
+    server.publish('rel-b');
+    const tab = open('/?releaseId=rel-a');
+    await waitFor(() => expect(tab.releases()).toEqual(['rel-a']));
+    await act(async () => tab.router.history.push('/?releaseId=rel-b'));
+    await tab.shows('rel-b');
+    server.intercept = (url) => (url.pathname === '/api/overview' ? json(NO_RELEASE, 503) : undefined);
+    await act(async () => { await tab.queryClient.refetchQueries({ predicate: ({ queryKey }) => queryKey[0] === 'overview', type: 'active' }); });
+    await tab.view.findByTestId('snapshot-closed');
+    server.intercept = () => undefined;
+    await act(async () => tab.router.history.back());
+    await waitFor(() => expect(tab.releases()).toEqual(['rel-a']));
+    await act(async () => tab.router.history.forward());
+    await tick(1_000);
+    expect(tab.releases()).toEqual(['rel-b']);
+  });
+
   it('closes a snapshot evicted during a request, then loads the latest with the filters', async () => {
     const server = fakeServer('rel-a');
     const tab = open('/?releaseId=rel-a');

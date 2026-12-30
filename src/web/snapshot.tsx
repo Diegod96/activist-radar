@@ -222,6 +222,8 @@ export function useSnapshot(
         // In the same step as the mark, so that no render sees it without them.
         note(queryClient, release.releaseId, { kind: 'ok', release }, asked);
         if (!refused) noteAbout();
+        // Something is published, so a 503 from before the question no longer says otherwise. Its denial stays until someone answers for the snapshot.
+        setClosure((value) => (value?.kind === 'no_release' && value.denial === asked?.[value.releaseId] ? null : value));
         return queryClient.setQueryData<StatusResult>(CURRENT_KEY, answer)!;
       };
       const before = lastMark(queryClient);
@@ -388,6 +390,10 @@ export function useSnapshot(
       },
     });
   }, [closed, shown, queryClient]);
+  useEffect(() => {
+    // The reader is back at a snapshot that was refused before. That may have passed since.
+    if (shown !== undefined && lastDenied(queryClient)?.[shown]) void check();
+  }, [shown, queryClient, check]);
   useEffect(() => {
     // Forget a closure that has ended, or that was for a snapshot the user has left. Without sequences an
     // evicted snapshot never closes, and the view shows its own notice.

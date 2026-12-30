@@ -657,7 +657,7 @@ describe('/clusters audit drawer', () => {
     expect(within(drawer).getByTestId('badge-withheld').textContent).toBe('Withheld');
     const callout = within(drawer).getByTestId('withheld-callout');
     expect(callout.textContent).toContain('This cluster is withheld');
-    expect(callout.textContent).toContain('the wording of a Form 4/A amendment or the order of the filings leaves open what it changes, or two copies of a filing disagree. What this affects is held back');
+    expect(callout.textContent).toContain('It is unclear what was purchased, or by whom. Either the wording of a Form 4/A amendment or the order of the filings leaves open what it changes, or two copies of a filing disagree. What this affects is held back');
     expect(callout.textContent).toContain('2 purchases are withheld');
     expect(drawer.textContent).toContain('OfficersWithheld');
     expect(drawer.textContent).toContain('Reported valueWithheld');
