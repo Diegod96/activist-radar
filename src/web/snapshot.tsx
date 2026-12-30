@@ -213,8 +213,9 @@ export function useSnapshot(
         const answer = await fetchStatus(shown, signal);
         if (answer.kind !== 'ok') return answer;
         const { release, about } = answer;
-        observe(queryClient, release.servedSequence, release.releaseId);
-        if (about?.answer.kind === 'ok') observe(queryClient, about.answer.release.servedSequence, null);
+        // Read last, so never the lower one. If it is higher, the release served at it has not been named yet.
+        const highest = about?.answer.kind === 'ok' ? about.answer.release.servedSequence : release.servedSequence;
+        observe(queryClient, highest, highest === release.servedSequence ? release.releaseId : null);
         // In the same step as the mark, so that no render sees it without them.
         note(queryClient, release.releaseId, { kind: 'ok', release }, asked);
         if (about) note(queryClient, about.releaseId, about.answer, asked, release.servedSequence ?? undefined);

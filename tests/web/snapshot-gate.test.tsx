@@ -300,6 +300,28 @@ describe('a withdrawn snapshot', () => {
       });
       return tab;
     },
+    'a status that names an older release than its other half': async (place) => {
+      const server = fakeServer();
+      server.readable = [B, A];
+      const older = await (await server.answer(new URL('http://localhost/api/health'))).json() as object;
+      let deliver!: (answer: Response) => void;
+      const first = new Promise<Response>((resolve) => { deliver = resolve; });
+      server.intercept = (url) => (isStatus(url) ? first : undefined);
+      const at = (id: string) => `${place}${place.includes('?') ? '&' : '?'}releaseId=${id}`;
+      const tab = await open(at(A));
+      server.publish(true);
+      await act(async () => tab.router.history.push(at(B)));
+      await settle();
+      expect({ sequence: sequence(tab), card: card() }).toEqual({ sequence: 2, card: null });
+      Object.assign(server, { sequence: 3, readable: [A] });
+      const other = await (await server.answer(new URL(`http://localhost/api/releases/by-id/${A}`))).json() as object;
+      server.intercept = (url) => (isRows(url) ? undefined : failing());
+      await act(async () => {
+        deliver(json({ ...older, shown: other }));
+        await until(() => tab.queryClient.getQueryState(['release', 'current'])?.fetchStatus === 'idle');
+      });
+      return tab;
+    },
   };
   it.each(Object.keys(ORDERS))('stays closed after %s', async (order) => {
     for (const place of Object.values(PLACES)) {
