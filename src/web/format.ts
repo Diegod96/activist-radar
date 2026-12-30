@@ -270,7 +270,7 @@ export const FORM4_PLAN_STATUS_LABEL: Record<Form4PlanStatus, string> = {
 export const FORM4_TRADE_STATUS_LABEL: Record<Form4TradeStatus, string> = {
   attributed: 'Counted',
   unattributed_joint_filing: 'Withheld: joint filing',
-  withheld_ambiguous_amendment: 'Withheld: ambiguous amendment',
+  withheld_ambiguous_amendment: 'Withheld: unclear filing',
   excluded_non_officer: 'Excluded: non-officer',
   excluded_plan_indicated: 'Excluded: 10b5-1 plan',
   excluded_pre_mandate: 'Excluded: pre-mandate',
@@ -279,14 +279,14 @@ export const FORM4_TRADE_STATUS_LABEL: Record<Form4TradeStatus, string> = {
 
 export const FORM4_WITHHELD_REASON_LABEL: Record<Form4WithheldReason, string> = {
   unattributed_joint_filing: 'Joint filing: buyer not clear',
-  withheld_ambiguous_amendment: 'Form 4/A: amendment intent ambiguous',
+  withheld_ambiguous_amendment: 'Form 4: amendment or copies unclear',
 };
 
 export const FORM4_RECONCILIATION_LABEL: Record<Form4ReconciliationAction, string> = {
   initial: 'Initial Form 4',
   add: 'Added by 4/A',
   correct: 'Corrected by 4/A',
-  withheld_ambiguous_amendment: 'Withheld (ambiguous 4/A)',
+  withheld_ambiguous_amendment: 'Withheld (amendment or copies unclear)',
 };
 
 const RELATIONSHIP_LABEL: Record<string, string> = {
