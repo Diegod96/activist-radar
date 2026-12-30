@@ -303,7 +303,7 @@ type PublicationChain = Awaited<ReturnType<typeof verifyPublication>>;
 
 /**
  * Walks the records like the publication chain, and proves that each one belongs to the marker it names.
- * ponytail: every entry of both journals holds the whole state, and the walk checks each one in full. With steady growth, stored
+ * Every entry of both journals holds the whole state, and the walk checks each one in full. With steady growth, stored
  * bytes and the work of one walk both grow with the square of the number of entries, and every restore walks twice. Fine for a
  * fixture. Real use needs deltas or a verified starting point.
  */

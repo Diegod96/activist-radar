@@ -969,7 +969,7 @@ describe('/overlap ranked table', () => {
             return json({ releaseId: url.searchParams.get('releaseId'), builtAt: BUILT_AT, data: { ...edgeDetail(false), edge } });
           }),
           current: () => json(gone() ? health('rel-c', { servedSequence: 2 }) : health('rel-b', { servedSequence: 1 })),
-          retained: () => json({ error: 'release_not_found' }, 404),
+          retained: () => (gone() ? json({ error: 'release_not_found' }, 404) : json(health('rel-b', { servedSequence: 1 }))),
         });
       }
       const loadLatest = async () => fireEvent.click(within(await screen.findByTestId('snapshot-closed')).getByRole('button', { name: 'Load latest data' }));

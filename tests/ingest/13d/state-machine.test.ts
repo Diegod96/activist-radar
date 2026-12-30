@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 import {
+  exhibitsBelong,
   CAMPAIGN_EXTRACTION_CACHE_KEY_VERSION,
   PRE_XML_LEGACY_BADGE,
   type ReconstructCampaignInput,
@@ -521,6 +522,9 @@ describe('exhibit scoping and digests', () => {
     for (const name of ['phase1-campaigns', 'eval-13d']) collect(JSON.parse(await readFile(new URL(`../../fixtures/${name}.json`, import.meta.url), 'utf8')));
     for (const name of ['p', 'a', 'b'] as const) for (const text of fixtureFiles(name).values()) collect(JSON.parse(text));
     expect(stored).toHaveLength(32);
+    // Every stored block, of HTML and PDF exhibits, fits its filing.
+    expect(new Set(stored.flatMap(({ exhibits }) => exhibits.filter(({ blockCount }) => blockCount > 0).map(({ kind }) => kind)))).toEqual(new Set(['html', 'pdf']));
+    expect(stored.filter((each) => !exhibitsBelong(each))).toEqual([]);
     for (const each of stored) {
       expect(reconstructCampaign(campaign([each])).historyParagraphs.map(({ id, textSha256 }) => [id, textSha256])).toEqual([
         ...each.item4Blocks.map((text, i) => [`${each.accession}:item4:${i}`, sha256String(text)]), ...each.exhibitBlocks.map(({ id, sha256 }) => [id, sha256]),

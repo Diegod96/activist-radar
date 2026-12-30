@@ -120,11 +120,11 @@ const check = async () => {
   await act(async () => { window.dispatchEvent(new Event('focus')); });
   await settle();
 };
-/** Notes what the page shows of the filings once the tab knows of sequence 2, also between two steps. */
-function watch(tab: Tab) {
+/** Notes what the page shows of the filings once the tab knows that they are gone, also between two steps. */
+function watch(tab: Tab, knows = () => sequence(tab) === 2) {
   const seen: string[] = [];
   const look = () => {
-    const found = sequence(tab) === 2 && FILINGS.exec(text());
+    const found = knows() && FILINGS.exec(text());
     if (found) seen.push(text().slice(Math.max(found.index - 20, 0), found.index + 40));
   };
   const observer = new MutationObserver(look);
@@ -144,6 +144,11 @@ const ACTIONS: Record<string, (tab: Tab) => Promise<unknown>> = {
   'close the drawer': press(/^Close /),
   'back': async ({ router }) => (router.history.canGoBack() ? act(async () => router.history.back()) : false),
   'forward': async ({ router: { history } }) => (history.location.state.__TSR_index < history.length - 1 ? act(async () => history.forward()) : false),
+  'open a filing': async () => {
+    const row = document.querySelector('[data-testid="evidence-row"]');
+    if (!row) return false;
+    fireEvent.click(row);
+  },
   'filter': async ({ router }) => (router.state.location.search.q ? false : act(() => router.navigate({ to: '.', search: (now: object) => ({ ...now, q: 'fixture' }) }))),
   'open the preview': press(/^(Compare amendments|View campaign|Open audit)$/),
   'open the filings': press(/^Filings & ownership/),
@@ -172,7 +177,7 @@ const PLACES: Record<string, string> = {
 const BEFORE = [[], ['confirm B'], ['close the drawer'], ['filter'], ['expand the holdings', 'collapse the holdings']];
 const AFTER = [
   ['back', 'forward', 'filter'],
-  ['open the preview', 'open the filings', 'open another view'],
+  ['open a filing', 'open the preview', 'open the filings', 'open another view'],
   ['expand the holdings', 'show all pairs', 'try again'],
 ];
 
@@ -207,18 +212,21 @@ describe('a withdrawn snapshot', () => {
       arrange(server);
       await check();
       expect(sequence(tab)).toBe(2);
-      const done: string[] = [];
-      for (const step of ['nothing', ...after]) {
-        // Skips what is not possible now.
-        if (step !== 'nothing' && await ACTIONS[step]!(tab) === false) continue;
-        await settle();
-        look();
-        done.push(step);
-        expect({ place, before, done, seen, closed: card() !== null }).toEqual({ place, before, done, seen: [], closed: true });
-      }
+      await staysClosed(tab, after, { place, before, seen }, look);
     } finally {
       stop();
       tab.unmount();
+    }
+  }
+  async function staysClosed(tab: Tab, after: string[], run: { place: string; before: string[]; seen: string[] }, look: () => void) {
+    const done: string[] = [];
+    for (const step of ['nothing', ...after]) {
+      // Skips what is not possible now.
+      if (step !== 'nothing' && await ACTIONS[step]!(tab) === false) continue;
+      await settle();
+      look();
+      done.push(step);
+      expect({ ...run, done, closed: card() !== null }).toEqual({ ...run, done, seen: [], closed: true });
     }
   }
   /** Every action, in three orders that start differently. */
@@ -239,6 +247,97 @@ describe('a withdrawn snapshot', () => {
       }
     }, 120_000);
   });
+
+  /** Holds back the answer that the server gives now. The function it returns delivers it, in a timer of its own. */
+  function hold(answer: Response) {
+    let deliver!: () => void;
+    const held = new Promise<Response>((resolve) => { deliver = () => realTimeout(() => resolve(answer), 0); });
+    return { held, deliver };
+  }
+  const saysOfB = (tab: Tab) => tab.queryClient.getQueryData<{ kind: string }>(['release', 'pinned', B])?.kind;
+  const failing = () => json({ error: 'internal_error' }, 500);
+
+  /** Answers that arrive in another order than the server gave them. Each returns once the last of them is in the cache. */
+  const ORDERS: Record<string, (place: string) => Promise<Tab>> = {
+    'a lookup from before the status that refuses it': async (place) => {
+      const server = fakeServer();
+      const tab = await open(place);
+      server.publish(true);
+      await check();
+      const lookup = hold(await server.answer(new URL(`http://localhost/api/releases/by-id/${B}`)));
+      server.intercept = (url) => (isStatus(url) ? failing() : isLookup(url) ? lookup.held : undefined);
+      await check();
+      expect(card()).toBeNull();
+      server.readable = [A];
+      const status = hold(await server.answer(new URL(`http://localhost/api/health?shown=${B}`)));
+      server.intercept = (url) => (isStatus(url) ? status.held : isLookup(url) ? lookup.held : undefined);
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'));
+        // The next one comes in before the page is drawn again.
+        status.deliver();
+        await until(() => saysOfB(tab) === 'not_found');
+        lookup.deliver();
+        await until(() => saysOfB(tab) === 'ok');
+      });
+      return tab;
+    },
+    'a status from before the lookup that refuses it': async (place) => {
+      const server = fakeServer();
+      const tab = await open(place);
+      server.intercept = (url) => (isStatus(url) ? failing() : undefined);
+      await check();
+      server.publish(true);
+      const status = hold(await server.answer(new URL(`http://localhost/api/health?shown=${B}`)));
+      server.readable = [A];
+      const lookup = hold(await server.answer(new URL(`http://localhost/api/releases/by-id/${B}`)));
+      server.intercept = (url) => (isStatus(url) ? status.held : isLookup(url) ? lookup.held : undefined);
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'));
+        lookup.deliver();
+        await until(() => saysOfB(tab) === 'not_found');
+        status.deliver();
+        await until(() => sequence(tab) === 2);
+      });
+      return tab;
+    },
+    'a status that names an older release than its other half': async (place) => {
+      const server = fakeServer();
+      server.readable = [B, A];
+      const older = await (await server.answer(new URL('http://localhost/api/health'))).json() as object;
+      let deliver!: (answer: Response) => void;
+      const first = new Promise<Response>((resolve) => { deliver = resolve; });
+      server.intercept = (url) => (isStatus(url) ? first : undefined);
+      const at = (id: string) => `${place}${place.includes('?') ? '&' : '?'}releaseId=${id}`;
+      const tab = await open(at(A));
+      server.publish(true);
+      await act(async () => tab.router.history.push(at(B)));
+      await settle();
+      expect({ sequence: sequence(tab), card: card() }).toEqual({ sequence: 2, card: null });
+      Object.assign(server, { sequence: 3, readable: [A] });
+      const other = await (await server.answer(new URL(`http://localhost/api/releases/by-id/${A}`))).json() as object;
+      server.intercept = (url) => (isRows(url) ? undefined : failing());
+      await act(async () => {
+        deliver(json({ ...older, shown: other }));
+        await until(() => tab.queryClient.getQueryState(['release', 'current'])?.fetchStatus === 'idle');
+      });
+      return tab;
+    },
+  };
+  it.each(Object.keys(ORDERS))('stays closed after %s', async (order) => {
+    for (const place of Object.values(PLACES)) {
+      for (const start of AFTER.keys()) {
+        const tab = await ORDERS[order]!(place);
+        await settle();
+        const notes = watch(tab, () => true);
+        try {
+          await staysClosed(tab, [...AFTER.slice(start), ...AFTER.slice(0, start)].flat(), { place, before: [order], seen: notes.seen }, notes.look);
+        } finally {
+          notes.stop();
+          tab.unmount();
+        }
+      }
+    }
+  }, 120_000);
 
   it.each(Object.keys(LOOKUPS))('shows no more of a long list of pairs (the lookup by ID %s)', async (lookup) => {
     await everyAction('/overlap', [], (server) => {

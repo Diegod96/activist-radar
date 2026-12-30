@@ -53,7 +53,7 @@ import type { PendingPublication, PublicationIntent, ReleaseRef } from '../share
 import { isCampaignAmendment } from '../ingest/13d/amendment.ts';
 import { computeCampaignKey } from '../sec/edgar-index.ts';
 import { alike, COPIES_DISAGREE, groupBy, mergeCopies, mergeTimedCopies, readingsByPlace } from '../ingest/copies.ts';
-import { campaignAcceptedAt, deriveParserConfigDigest, reconstructCampaignAndCacheKey, type ReconstructCampaignInput } from '../ingest/13d/state-machine.ts';
+import { campaignAcceptedAt, deriveParserConfigDigest, exhibitsBelong, reconstructCampaignAndCacheKey, type ReconstructCampaignInput } from '../ingest/13d/state-machine.ts';
 import { CLUSTER_WINDOWS, buildForm4Clusters, type Form4ClusterBuild } from '../ingest/form4/clusters.ts';
 import { verifyThesisExtraction } from '../ai/schemas.ts';
 import {
@@ -929,6 +929,16 @@ function compareFilingHealth(
   );
 }
 
+/** A filing whose stored blocks do not fit its exhibits, as if none of those could be read. */
+function withFittingExhibits(filing: ReconstructCampaignInput['filings'][number]): ReconstructCampaignInput['filings'][number] {
+  if (exhibitsBelong(filing)) return filing;
+  const unread = { parseQuality: 'withheld_exhibit_parse_failed' } as const;
+  return {
+    ...filing, exhibitBlocks: filing.exhibitBlocks.map((block) => ({ ...block, ...unread })),
+    exhibits: filing.exhibits.map((exhibit) => ({ ...exhibit, ...unread, parseState: 'withheld', errorMessage: 'The stored text does not fit the exhibits of this filing' })),
+  };
+}
+
 type CampaignFilingCopy = ReconstructCampaignInput['filings'][number] & { campaignKey: string };
 
 /** The best parsed exhibits, and everything else from every copy. Midnight and number 0 stand for a time and a number that are not known. */
@@ -941,22 +951,27 @@ function mergeCampaignFiling(copies: ReadonlyArray<CampaignFilingCopy>): Campaig
   }) as CampaignFilingCopy)).map((copy) => ({ ...copy, edgarAcceptanceTime: copy.edgarAcceptanceTime ?? `${copy.filingDate}T00:00:00Z`, amendmentNo: copy.amendmentNo ?? 0 }));
 }
 
+/** What the runs that start latest say, or null if they differ. A run takes its names from its own first filing. */
+function latestName(runs: ReadonlyArray<ReconstructCampaignInput>, field: 'ticker' | 'issuerName' | 'leadActivistName'): string | null {
+  const given = groupBy(runs.filter((run) => run[field] !== null), ({ filings }) => filings.map(({ filingDate }) => filingDate).sort(comparePaths)[0]!);
+  const latest = given.get([...given.keys()].sort(comparePaths).at(-1)!) ?? [];
+  return alike(latest.map((run) => run[field])) ? latest[0]?.[field] ?? null : null;
+}
+
 /**
  * One input per campaign from the campaigns of every bundle, whose filings are united by accession. A filing whose copies
- * disagree is listed once, in the first campaign that they name, and is in `copies` of each. The names are those of the
- * run with the newest filing, because a run takes them from its own first filing.
+ * disagree is listed once, in the first campaign that they name, and is in `copies` of each. Where equally recent runs
+ * give different names, the CIK stands for the name. A group without a CIK is known by its name, so there they differ only in its spelling.
  */
 export function mergeCampaigns(rows: ReadonlyArray<ReconstructCampaignInput>): ReconstructCampaignInput[] {
-  const campaigns = new Map<string, Omit<ReconstructCampaignInput, 'filings' | 'copies'>>();
-  const all: CampaignFilingCopy[] = [];
-  const age = ({ filings, issuerName, leadActivistName, ticker }: ReconstructCampaignInput) =>
-    canonicalJson([filings.map(({ filingDate }) => filingDate).sort(comparePaths).at(-1), issuerName, leadActivistName, ticker]);
-  for (const { filings, ...campaign } of [...rows].sort((a, b) => comparePaths(age(a), age(b)))) {
-    const campaignKey = computeCampaignKey(campaign.issuerCik, campaign.leadReportingGroupKey);
-    const known = campaigns.get(campaignKey);
-    campaigns.set(campaignKey, { ...campaign, campaignKey, ticker: campaign.ticker ?? known?.ticker ?? null });
-    all.push(...filings.map((filing) => ({ ...filing, campaignKey })));
-  }
+  const campaigns = new Map([...groupBy(rows, ({ issuerCik, leadReportingGroupKey }) => computeCampaignKey(issuerCik, leadReportingGroupKey))].map(([campaignKey, runs]) => {
+    const { issuerCik, leadReportingGroupKey } = runs[0]!;
+    return [campaignKey, {
+      campaignKey, issuerCik, leadReportingGroupKey, ticker: latestName(runs, 'ticker'), issuerName: latestName(runs, 'issuerName') ?? `CIK ${issuerCik}`,
+      leadActivistName: latestName(runs, 'leadActivistName') ?? (/^\d+$/.test(leadReportingGroupKey) ? `CIK ${leadReportingGroupKey}` : runs.map((run) => run.leadActivistName).sort(comparePaths)[0]!),
+    }];
+  }));
+  const all: CampaignFilingCopy[] = rows.flatMap(({ filings, issuerCik, leadReportingGroupKey }) => filings.map((filing) => ({ ...withFittingExhibits(filing), campaignKey: computeCampaignKey(issuerCik, leadReportingGroupKey) })));
   const merged = [...groupBy(all, ({ accession }) => accession).values()].map(mergeCampaignFiling);
   const listed = groupBy(merged.map((copies) => copies.toSorted((a, b) => comparePaths(a.campaignKey, b.campaignKey))[0]!), ({ campaignKey }) => campaignKey);
   const places = readingsByPlace(merged.flat(), ({ accession }) => accession, ({ campaignKey }) => campaignKey);
@@ -1183,7 +1198,8 @@ function campaignOverviewItem(detail: CampaignDetail): OverviewItem {
     : c.latestAmendmentNo > 0 ? `Schedule 13D/A Amendment No. ${c.latestAmendmentNo}` : 'Schedule 13D/A';
   const blockedExhibits = detail.filings
     .flatMap((f) => f.exhibits)
-    .filter((e) => BLOCKING_EXHIBIT_QUALITIES.has(e.parseQuality)).length;
+    // A block may name an exhibit that its filing does not list.
+    .filter((e) => BLOCKING_EXHIBIT_QUALITIES.has(e.parseQuality)).length || Number(c.exhibitWarnings.some((quality) => BLOCKING_EXHIBIT_QUALITIES.has(quality)));
   const reasons: string[] = [];
   if (c.uncertaintyState !== 'certain') {
     reasons.push(
@@ -1220,13 +1236,13 @@ const FORM4_WITHHELD_REASON_TEXT: Readonly<Record<Form4WithheldReason, string>> 
 };
 
 /** The overview row a built 14d Form 4 cluster contributes to `/`. */
-function form4ClusterOverviewItem(detail: Form4ClusterDetail): OverviewItem {
+function form4ClusterOverviewItem(detail: Form4ClusterDetail, doubt: string | undefined): OverviewItem {
   const c = detail.cluster;
   const verified = c.status === 'verified';
   const officers = `${c.distinctOfficerCount} officer${c.distinctOfficerCount === 1 ? '' : 's'}`;
   const usd = `$${Math.round(c.totalUsd).toLocaleString('en-US')}`;
   const disagree = new Set(detail.trades.flatMap(({ statusReason }) => COPIES_DISAGREE.exec(statusReason) ?? []));
-  const reasons = [...c.withheldReasons.map((reason) => FORM4_WITHHELD_REASON_TEXT[reason]), ...disagree];
+  const reasons = [...c.withheldReasons.map((reason) => FORM4_WITHHELD_REASON_TEXT[reason]), ...(doubt ? [doubt] : disagree)];
   return OverviewItemSchema.parse({
     id: `cluster-${c.clusterId}`,
     issuerCik: c.issuerCik,
@@ -1235,7 +1251,7 @@ function form4ClusterOverviewItem(detail: Form4ClusterDetail): OverviewItem {
     pillar: 'form4',
     headline: verified
       ? `Reported officer purchases (no plan indicated): ${officers} (${usd}) at ${c.issuerName}`
-      : `Officer purchase cluster withheld for review at ${c.issuerName}: ${c.withheldTradeCount} trade${c.withheldTradeCount === 1 ? '' : 's'} could not be verified`,
+      : `Officer purchase cluster withheld for review at ${c.issuerName}${c.withheldTradeCount === 0 ? '' : `: ${c.withheldTradeCount} trade${c.withheldTradeCount === 1 ? '' : 's'} could not be verified`}`,
     filedAt: c.latestFilingDate,
     status: verified ? 'verified' : 'withheld',
     withheldReason: verified ? null : `${reasons.join(' ')} Review the filing on EDGAR.`,
@@ -1323,7 +1339,7 @@ function form13fOverviewItems(cohort: Computed13fCohort): OverviewItem[] {
 
 /** Built campaigns, the default 14d Form 4 clusters, latest-quarter 13F overlap edges and withheld managers. */
 const deriveOverviewItems = (campaigns: ReadonlyArray<CampaignDetail>, form4: Form4ClusterBuild, form13f: Computed13fCohort): OverviewItem[] =>
-  [...campaigns.map(campaignOverviewItem), ...form4.clustersByWindow['14d'].map(form4ClusterOverviewItem), ...form13fOverviewItems(form13f)].sort(compareItems);
+  [...campaigns.map(campaignOverviewItem), ...form4.clustersByWindow['14d'].map((detail) => form4ClusterOverviewItem(detail, form4.doubts.get(detail.cluster.clusterId))), ...form13fOverviewItems(form13f)].sort(compareItems);
 
 // ---------------------------------------------------------------------------
 // Postgres / PGlite batched release writer

@@ -30,6 +30,8 @@ function agree(values: ReadonlyArray<unknown>, key = ''): unknown {
   // Without an option type a holding is shares, which is not the same as not knowing it.
   if (key === 'putCall' && known.length < values.length) return DISPUTED;
   if (alike(known)) return known[0];
+  // One moment may be written in two formats.
+  if (key === 'edgarAcceptanceTime' && alike(known.map((time) => Date.parse(time as string)))) return known.toSorted()[0];
   const lists = known.filter(Array.isArray);
   if (lists.length > 0) {
     const items = lists.length === known.length && alike(lists.map(({ length }) => length)) ? lists[0]!.map((_, i) => agree(lists.map((list) => list[i]))) : [DISPUTED];
@@ -116,6 +118,6 @@ export function compareReadings<T, R extends object>({ readings, complete }: Rea
   });
 }
 
-export const copiesDisagree = (disputed: ReadonlyArray<string>): string => `Copies of filing ${disputed.join(', ')} disagree. Read it from the SEC again.`;
+export const copiesDisagree = (disputed: ReadonlyArray<string>): string => `Copies of filing ${disputed.toSorted().join(', ')} disagree. Read it from the SEC again.`;
 /** That sentence in a longer reason. */
 export const COPIES_DISAGREE = /Copies of filing [^ ]+(?:, [^ ]+)* disagree\. Read it from the SEC again\./;

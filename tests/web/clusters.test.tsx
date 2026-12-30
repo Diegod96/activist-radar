@@ -490,7 +490,7 @@ describe('/clusters table', () => {
     expect(within(globex).getByTestId('badge-withheld').textContent).toBe('Withheld');
     expect(within(globex).queryByTestId('badge-plan-status')).toBeNull();
     expect(within(globex).queryByTestId('badge-open-market')).toBeNull();
-    expect(globex.textContent).toContain('Form 4/A: amendment intent ambiguous');
+    expect(globex.textContent).toContain('Form 4: amendment or copies unclear');
     const cells = globex.querySelectorAll('td');
     expect(cells[1]!.textContent).toBe('Withheld');
     expect(cells[2]!.textContent).toBe('Withheld');
@@ -657,19 +657,19 @@ describe('/clusters audit drawer', () => {
     expect(within(drawer).getByTestId('badge-withheld').textContent).toBe('Withheld');
     const callout = within(drawer).getByTestId('withheld-callout');
     expect(callout.textContent).toContain('This cluster is withheld');
-    expect(callout.textContent).toContain('its wording or the order of the filings leaves it unclear how');
+    expect(callout.textContent).toContain('the wording of a Form 4/A amendment or the order of the filings leaves open what it changes, or two copies of a filing disagree');
     expect(callout.textContent).toContain('2 purchases are withheld');
     expect(drawer.textContent).toContain('OfficersWithheld');
     expect(drawer.textContent).toContain('Reported valueWithheld');
     expect(drawer.textContent).toContain('No purchases in this window could be credited to a single officer.');
 
     const tradeRow = within(drawer).getByTestId('trade-row');
-    expect(within(tradeRow).getByTestId('badge-trade-status').textContent).toBe('Withheld: ambiguous amendment');
+    expect(within(tradeRow).getByTestId('badge-trade-status').textContent).toBe('Withheld: unclear filing');
     expect(tradeRow.textContent).toContain('Ann Lee');
     expect(tradeRow.textContent).toContain('Officer, General Counsel');
 
     const record = within(drawer).getByTestId('reconciliation-row');
-    expect(within(record).getByTestId('badge-reconciliation').textContent).toBe('Withheld (ambiguous 4/A)');
+    expect(within(record).getByTestId('badge-reconciliation').textContent).toBe('Withheld (amendment or copies unclear)');
     expect(record.textContent).toContain(AMBIGUOUS_TEXT);
 
     expect(document.body.textContent).not.toContain('0*');

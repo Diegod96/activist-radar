@@ -8,8 +8,8 @@
  */
 import { z } from 'zod';
 import { RawCampaignInputSchema } from '../db/builder.ts';
-import { normalizeText, reconstructCampaign } from '../ingest/13d/state-machine.ts';
-import { formatExhibitBlockId, splitItem4Paragraphs } from '../ingest/13d/xml-parser.ts';
+import { exhibitsBelong, normalizeText, reconstructCampaign } from '../ingest/13d/state-machine.ts';
+import { splitItem4Paragraphs } from '../ingest/13d/xml-parser.ts';
 import type { ActionStance, CatalystType, ExhibitParseQuality, ExhibitParseState, ParagraphEvidenceState, ThesisCatalyst } from '../shared/contracts.ts';
 import { canonicalJson, sha256String } from '../shared/hash.ts';
 import { gradeEvalCase, type EvalCaseGrade } from './evaluation.ts';
@@ -100,20 +100,6 @@ const item4Agrees = ({ accession, item4Text, item4Blocks }: Filing) => item4Bloc
   || canonicalJson(item4Blocks.map(normalizeText).filter(Boolean))
     === canonicalJson(splitItem4Paragraphs(item4Text, accession).map(({ text }) => normalizeText(text)));
 
-/** Each exhibit and block must belong to its filing. The replay does not check, and overwrites the accession of a block. */
-function exhibitsBelong({ accession, exhibits, exhibitBlocks }: Filing): boolean {
-  const bySequence = new Map(exhibits.map((exhibit) => [exhibit.sequence, exhibit]));
-  return bySequence.size === exhibits.length
-    && exhibits.every((exhibit) => exhibit.accession === accession
-      && exhibitBlocks.filter(({ exhibitSeq }) => exhibitSeq === exhibit.sequence).length === exhibit.blockCount)
-    && exhibitBlocks.every((block) => {
-      const exhibit = bySequence.get(block.exhibitSeq);
-      return exhibit !== undefined && block.filingAccession === accession
-        && block.id === formatExhibitBlockId(accession, block.exhibitSeq, block.pageNum, block.blockIndex)
-        && (exhibit.kind === 'pdf' ? block.pageNum >= 1 && block.pageNum <= (exhibit.totalPages ?? Infinity) : block.pageNum === 0)
-        && sha256String(block.text) === block.sha256;
-    });
-}
 const exhibitsReadable = ({ exhibits, exhibitBlocks }: Filing) =>
   exhibits.every(({ parseQuality, parseState, unresolvedScannedPages }) =>
     READABLE.has(parseQuality) && !FAILED.has(parseState) && unresolvedScannedPages.length === 0)
@@ -139,7 +125,7 @@ export function prepareCase(input: unknown): PreparedCase | { status: 'held' } |
     .map((accession) => campaign.filings.find((filing) => filing.accession === accession && editionDigest(filing) === selection[accession]));
   const filings = chosen.filter((filing) => filing !== undefined);
   if (filings.length !== chosen.length) return error('edition_unresolved');
-  if (!filings.every((filing) => item4Agrees(filing) && exhibitsBelong(filing))) return error('input_out_of_scope');
+  if (!filings.every((filing) => item4Agrees(filing) && exhibitsBelong(filing) && filing.exhibitBlocks.every(({ text, sha256 }) => sha256String(text) === sha256))) return error('input_out_of_scope');
   if (!filings.every(exhibitsReadable)) return { status: 'skipped', reason: 'unreadable' };
 
   let detail: ReturnType<typeof reconstructCampaign> | null;

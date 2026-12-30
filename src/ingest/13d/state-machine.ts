@@ -36,7 +36,7 @@ import {
 } from '../../shared/ai-profile.ts';
 import { alike, copiesDisagree, type Readings } from '../copies.ts';
 import { isCampaignAmendment } from './amendment.ts';
-import { splitItem4Paragraphs } from './xml-parser.ts';
+import { formatExhibitBlockId, splitItem4Paragraphs } from './xml-parser.ts';
 
 export const PRE_XML_LEGACY_BADGE = 'Pre-XML Legacy Base — Incremental Only';
 
@@ -725,10 +725,28 @@ function buildFilingParagraphs(campaignKey: string, filing: ReconstructFilingInp
   return [...item4, ...blocks];
 }
 
+/** Openings that only say that Item 4 changes, or which paragraph goes. The whole paragraph must match, so any other word makes it evidence. */
+const PARAGRAPH_GOES = String.raw`(?:first|second|third|fourth|fifth|last) paragraph (?:of Item 4|thereof) is (?:hereby )?deleted and replaced with the following`;
+const EMPTY_OPENING = new RegExp(String.raw`^Item 4(?: of the (?:Schedule 13D|Statement))? is hereby (?:amended(?: and (?:supplemented|restated))?|supplemented)(?: in its entirety)?(?: (?:by adding|to add) the following| (?:to read )?as follows(?:: The ${PARAGRAPH_GOES})?| so that the ${PARAGRAPH_GOES})?:$`);
+
 function splitItem4({ accession, item4Text, item4Blocks }: ReconstructFilingInput): string[] {
   const paragraphs = splitItem4Paragraphs(item4Text, accession).map(({ text }) => text);
   const body = paragraphs.slice(1);
-  return /^Item 4 .*\bhereby\b.*:$/.test(paragraphs[0] ?? '') && canonicalJson(body) === canonicalJson(item4Blocks) ? body : paragraphs;
+  return EMPTY_OPENING.test(paragraphs[0] ?? '') && canonicalJson(body) === canonicalJson(item4Blocks) ? body : paragraphs;
+}
+
+/** Each exhibit and block must belong to its filing, and each block to a page of its exhibit. The replay does not check. */
+export function exhibitsBelong({ accession, exhibits, exhibitBlocks }: ReconstructFilingInput): boolean {
+  const bySequence = new Map(exhibits.map((exhibit) => [exhibit.sequence, exhibit]));
+  return bySequence.size === exhibits.length
+    && exhibits.every((exhibit) => exhibit.accession === accession
+      && exhibitBlocks.filter(({ exhibitSeq }) => exhibitSeq === exhibit.sequence).length === exhibit.blockCount)
+    && exhibitBlocks.every((block) => {
+      const exhibit = bySequence.get(block.exhibitSeq);
+      return exhibit !== undefined && block.filingAccession === accession
+        && block.id === formatExhibitBlockId(accession, block.exhibitSeq, block.pageNum, block.blockIndex)
+        && (exhibit.kind === 'pdf' ? block.pageNum >= 1 && block.pageNum <= (exhibit.totalPages ?? Infinity) : block.pageNum === 0);
+    });
 }
 
 function exhibitWarnings(

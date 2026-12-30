@@ -86,6 +86,18 @@ describe('a 13D campaign with filings from one day', () => {
     expect(await claims(...filings, { ...initial, accession, ...on('2026-12-28') })).toMatchObject({ state: 'certain', overview: 'verified', evidence: [accession] });
   });
 
+  it('knows the same moment in two time formats', async () => {
+    const same = { ...supplement, edgarAcceptanceTime: new Date(supplement.edgarAcceptanceTime).toISOString() };
+    expect(same.edgarAcceptanceTime).not.toBe(supplement.edgarAcceptanceTime);
+    expect(await claims(initial, supplement, same)).toEqual(await claims(initial, supplement));
+  });
+
+  it('names the filings whose copies disagree in one order', async () => {
+    const twice = [supplement, { ...supplement, accession: '0009991001-26-000009', amendmentNo: 2, exhibits: [], exhibitBlocks: [] }];
+    const result = await claims(initial, ...twice, ...twice.map((filing) => ({ ...filing, reportingPersons: [{ ...filing.reportingPersons[0]!, percentOfClass: 9.1 }] })));
+    expect(result.reason).toContain(`Copies of filing ${supplement.accession}, 0009991001-26-000009 disagree`);
+  });
+
   const LATER = '0009991001-26-000009';
   const plain = (no: number, accession: string) => ({ ...supplement, accession, amendmentNo: no, exhibits: [], exhibitBlocks: [], edgarUrl: `urn:activist-radar:fixture:${accession}`, ...on('2026-12-24'), edgarAcceptanceTime: '2026-12-24T00:00:00Z' });
   it.each<[string, CampaignRow['filings']]>([
@@ -157,6 +169,31 @@ describe('a 13D campaign with filings from one day', () => {
   });
 });
 
+describe('the names of a 13D campaign', () => {
+  const without = new Map([...files].filter(([path]) => path !== firstPath && path !== secondPath));
+  const headline = async (...runs: CampaignRow[]) => {
+    const results = [];
+    for (const given of bothWays(runs.map((run) => [run]), 'raw/13d/campaign', without)) {
+      const { status, issuerName, headline: text } = (await derive(given)).overview.items.find(({ id }) => id === campaignId)!;
+      results.push({ status, issuerName, text });
+    }
+    expect(results[1]).toEqual(results[0]);
+    return results[0]!;
+  };
+
+  it.each([
+    ['issuer', { issuerName: 'Zulu Fixture Holdings' }, `CIK ${first.issuerCik}`, first.leadActivistName],
+    ['lead activist', { leadActivistName: 'Zulu Fixture Partners' }, first.issuerName, `CIK ${first.leadReportingGroupKey}`],
+  ])('give way to the CIK when two copies of its first filing name another %s', async (_, other, issuerName, lead) => {
+    expect(await headline(first, { ...first, ...other })).toEqual({ status: 'verified', issuerName, text: `${lead} filed an initial Schedule 13D on ${issuerName}` });
+  });
+
+  it('are those of the run that starts latest, when an earlier filing spelled them differently', async () => {
+    const both = { ...first, issuerName: 'Zulu Fixture Holdings', leadActivistName: 'Zulu Fixture Partners', filings: [initial, supplement] };
+    expect(await headline(both, second)).toMatchObject({ status: 'verified', issuerName: second.issuerName, text: `${second.leadActivistName} filed Schedule 13D/A Amendment No. 1 on ${second.issuerName}` });
+  });
+});
+
 describe('a cited 13D paragraph', () => {
   const cited = async (given: Files) => {
     const { extraction, currentActiveEvidence } = (await derive(given)).campaignDetails[first.campaignKey]!;
@@ -181,6 +218,42 @@ describe('a cited 13D paragraph', () => {
     expect(evidence.filter(([id]) => id!.startsWith(initial.accession))).toEqual(paragraphs.map((text, i) => [`${initial.accession}:item4:${i}`, text]));
     expect(summary).toBe('pending_extraction');
   });
+
+  it.each<[string, Partial<CampaignRow['filings'][number]>]>([
+    ['page', { exhibitBlocks: [{ ...block!, pageNum: 6 }] }],
+    ['page, under an ID to match', { exhibitBlocks: [{ ...block!, pageNum: 6, id: block!.id.replace('-p1-', '-p6-') }] }],
+    ['exhibit', { exhibitBlocks: [{ ...block!, exhibitSeq: 'EX99.7' }] }],
+    ['exhibit, in a filing without any', { exhibits: [] }],
+    ['ID', { exhibitBlocks: [{ ...block!, id: `${block!.id}1` }] }],
+    ['block', { exhibits: supplement.exhibits.map((exhibit) => ({ ...exhibit, blockCount: 2 })) }],
+  ])('is withheld with its campaign when the filing does not have its %s', async (_, more) => {
+    const changed = [{ ...second, filings: [{ ...supplement, ...more }] }];
+    const campaignsOf = (...runs: unknown[][]) => bothWays(runs, 'raw/13d/campaign', new Map([...files].filter(([path]) => path !== firstPath && path !== secondPath)));
+    for (const given of campaignsOf([first], changed)) {
+      const { campaignDetails, overview: { items } } = await derive(given);
+      const { extraction, currentActiveEvidence } = campaignDetails[first.campaignKey]!;
+      expect(currentActiveEvidence.map(({ sourceKind }) => sourceKind)).toEqual(['item4', 'item4', 'item4']);
+      expect(extraction.status).toBe('pending_extraction');
+      expect(items.find(({ id }) => id === campaignId)).toMatchObject({ status: 'withheld', withheldReason: expect.stringContaining('1 exhibit could not be fully read') });
+    }
+    // Another copy that fits is a better reading of the same exhibit.
+    if (changed[0]!.filings[0]!.exhibits.length > 0) for (const given of campaignsOf([first], changed, [second])) expect((await cited(given)).summary).toBe('citations_valid');
+  });
+
+  /** The stored paragraphs leave out the opening one, as in the samples. */
+  it.each([
+    ['a withdrawal', 'Item 4 of the Schedule 13D is hereby amended and supplemented to state that the Reporting Person now opposes the addition of independent directors, no longer seeks a strategic review, and further states:'],
+    ['a demand', 'Item 4 is hereby amended to demand that the Board of Directors resign, and as follows:'],
+    ['an exception', 'Item 4 is hereby amended and supplemented by adding the following, except that the request for a strategic review is withdrawn:'],
+    ['a second sentence', 'Item 4 is hereby amended as follows. The Reporting Person withdraws its request for a strategic review and adds the following:'],
+  ])('is also the opening paragraph of an amendment when it holds %s', async (_, opening) => {
+    const changed = { ...supplement, item4Text: [opening, ...supplement.item4Blocks].join('\n\n') };
+    const results = [];
+    for (const given of bothWays([[first], [{ ...second, filings: [changed] }]], 'raw/13d/campaign', new Map([...files].filter(([path]) => path !== firstPath && path !== secondPath)))) results.push(await cited(given));
+    expect(results[1]).toEqual(results[0]);
+    expect(results[0]!.evidence).toContainEqual([`${supplement.accession}:item4:0`, opening]);
+    expect(results[0]!.summary).toBe('pending_extraction');
+  });
 });
 
 /** The Form 4 bundle of the second officer, with these filings in its place, each in a bundle of its own. */
@@ -202,6 +275,7 @@ describe('a Form 4 cluster with amendments', () => {
       const { overview: { items }, clustersByWindow, clusterDetails } = await derive(given);
       const [found] = clustersByWindow['14d'].clusters;
       const item = items.find(({ id }) => id === `cluster-${found!.clusterId}`)!;
+      expect(item.headline).not.toContain(' 0 trades');
       results.push({
         status: found!.status, totalUsd: found!.totalUsd, overview: item.status, reason: item.withheldReason, link: [found!.latestEdgarUrl, item.edgarUrl],
         counted: clusterDetails[found!.clusterId]!.trades.filter(({ tradeStatus }) => tradeStatus === 'attributed').map(({ accession }) => accession).filter((accession) => filings.some((filing) => filing.accession === accession)),
@@ -263,6 +337,59 @@ describe('a Form 4 cluster with amendments', () => {
     expect(await claims(...copies)).toEqual(await claims(purchase));
     const [trade] = buildForm4Clusters(copies).trades;
     expect(trade).toMatchObject({ tradeStatus: 'attributed', natureOfOwnership: null, officerTitle: null });
+  });
+
+  it('knows the same moment in two time formats', async () => {
+    const same = { ...purchase, edgarAcceptanceTime: purchase.edgarAcceptanceTime.replace(/T.*/, 'T16:15:00-05:00') };
+    expect([same.edgarAcceptanceTime === purchase.edgarAcceptanceTime, Date.parse(same.edgarAcceptanceTime)]).toEqual([false, Date.parse(purchase.edgarAcceptanceTime)]);
+    expect(await claims(purchase, same)).toEqual(await claims(purchase));
+  });
+
+  /** A purchase by a third officer. */
+  const third = (shares: number, transDate = '2026-12-21', { officerName = 'Cleo Third', ...more }: Partial<Form4FilingInput> & { officerName?: string } = {}): Form4FilingInput => ({
+    ...purchase, accession: '0009992003-26-000001', edgarUrl: 'urn:activist-radar:fixture:third', reportingOwners: [{ ...purchase.reportingOwners[0]!, cik: '0009992003', name: officerName }],
+    transactions: [{ ...purchase.transactions[0]!, accession: '0009992003-26-000001', lineId: '0009992003-26-000001:ND:1', transDate, shares }], ...more,
+  });
+  it.each([
+    ['its shares and its day', third(2800, '2026-12-22')],
+    ['its issuer name and ticker', third(1800, '2026-12-21', { issuerName: 'Zulu Fixture Holdings', ticker: 'ZULU' })],
+    ['its officer name', third(1800, '2026-12-21', { officerName: 'Cleo Fourth' })],
+  ])('verifies no cluster that one of two copies of a third purchase changes: %s', async (_, other) => {
+    const alone = [await claims(purchase, third(1800)), await claims(purchase, other)];
+    expect(alone).toMatchObject([1800, other.transactions[0]!.shares].map((shares) => ({ status: 'verified', totalUsd: 159_000 + shares * 46, overview: 'verified' })));
+    const result = await claims(purchase, third(1800), other);
+    expect(result).toMatchObject({ status: 'withheld', overview: 'withheld' });
+    expect(result.reason).toContain(`Copies of filing ${other.accession} disagree`);
+  });
+
+  it('is verified exactly when every choice of copies gives the same verified cluster', () => {
+    const ada = [...files].filter(([path]) => path.startsWith('raw/form4/') && path !== purchasePath).flatMap(([, bundle]) => bundle as Form4FilingInput[]);
+    const shown = (rows: Form4FilingInput[]) => Object.values(buildForm4Clusters([...ada, ...rows]).clustersByWindow).map((clusters) => new Map(clusters.filter(({ cluster }) => cluster.status === 'verified').map(({ cluster, officers }) =>
+      [cluster.issuerCik, JSON.stringify([cluster.issuerName, cluster.windowStartDate, cluster.windowEndDate, cluster.totalUsd, cluster.totalShares, cluster.totalPurchaseCount, officers.map(({ officerName, totalUsd, meetsBuyerThreshold }) => [officerName, totalUsd, meetsBuyerThreshold])])])));
+    const bram = [purchase, { ...purchase, transactions: [{ ...purchase.transactions[0]!, shares: 1600 }] }];
+    const copies = [
+      ...[400, 1800, 2800].flatMap((shares) => ['2026-10-30', '2026-12-12', '2026-12-21', '2026-12-22'].map((day) => third(shares, day))),
+      third(1800, '2026-12-21', { officerName: 'Cleo Fourth' }), third(1800, '2026-12-21', { issuerName: 'Zulu Fixture Holdings' }), third(1800, '2026-12-21', { issuerCik: '0009990077' }),
+      third(400, '2026-12-21', { aff10b5One: '1' }), third(1800, '2026-12-21', { aff10b5One: '1' }), third(2800, '2026-12-21', { aff10b5One: '1' }),
+    ];
+    const seen = { verified: 0, withheld: 0 };
+    const wrong: string[] = [];
+    for (const others of [[], bram.slice(0, 1), bram]) copies.forEach((a, i) => copies.slice(i).forEach((b) => {
+      const alone = (others.length === 0 ? [[]] : others.map((filing) => [filing])).flatMap((rest) => [shown([...rest, a]), shown([...rest, b])]);
+      const both = shown([...others, a, b]);
+      expect(shown([b, a, ...others.toReversed()])).toEqual(both);
+      both.forEach((clusters, window) => {
+        for (const issuer of new Set([...clusters.keys(), ...alone.flatMap((results) => [...results[window]!.keys()])])) {
+          const given = alone.map((results) => results[window]!.get(issuer));
+          const holds = new Set(given).size === 1 ? given[0] : undefined;
+          seen[holds ? 'verified' : 'withheld']++;
+          if (clusters.get(issuer) !== holds) wrong.push(JSON.stringify([others.length, window, clusters.get(issuer) ?? null, given]));
+        }
+      });
+    }));
+    expect(seen.verified).toBeGreaterThan(0);
+    expect(seen.withheld).toBeGreaterThan(0);
+    expect([wrong.length, wrong[0]]).toEqual([0, undefined]);
   });
 
   it('shows the withheld purchase at both issuers when two copies name different ones', async () => {
