@@ -1124,6 +1124,29 @@ describe('closing a snapshot that may not be read', () => {
     await tab.shows('rel-a');
   });
 
+  it('opens a denied snapshot again that was published later, while the reader was elsewhere', async () => {
+    const server = fakeServer('rel-a');
+    server.publish('rel-b');
+    const tab = open('/?releaseId=rel-a');
+    await tab.shows('rel-a');
+    server.readable = ['rel-b'];
+    await focusWindow();
+    await tab.view.findByText('This version of the data is no longer available');
+    // Not at the same sequence, whatever the server says about it now.
+    server.readable = ['rel-b', 'rel-a'];
+    await focusWindow();
+    await tick(10);
+    expect(tab.view.queryByText('This version of the data is no longer available')).not.toBeNull();
+    await act(() => tab.router.navigate({ to: '/', search: { releaseId: 'rel-b' } }));
+    await tab.shows('rel-b');
+    server.publish('rel-a');
+    await focusWindow();
+    await tab.offered('rel-a');
+    await act(async () => tab.router.history.back());
+    await tab.shows('rel-a');
+    expect(tab.view.queryByTestId('snapshot-closed')).toBeNull();
+  });
+
   it('never labels a snapshot with details of another one', async () => {
     const server = fakeServer('rel-a');
     server.tellsBoth = false;

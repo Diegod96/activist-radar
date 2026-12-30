@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient, type Query, type QueryClient, type QueryKey } from '@tanstack/react-query';
+import { skipToken, useQuery, useQueryClient, type Query, type QueryClient, type QueryKey } from '@tanstack/react-query';
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement, type RefObject } from 'react';
 import { fetchRelease, fetchStatus, isSequence, type ReleaseResult, type StatusResult } from './api/client.ts';
 import { NO_FILINGS, SERVER_ERROR } from './filters.tsx';
@@ -135,6 +135,25 @@ function observe(queryClient: QueryClient, servedSequence: number | null, releas
   queryClient.setQueryData<Mark>(MARK_KEY, { servedSequence, releaseId: releaseId ?? (same ? mark!.releaseId : null) });
 }
 
+/** Releases that may not be read, with the sequence known then. Apart from the lookups, where an older answer can come in later. */
+type Denied = Record<string, { servedSequence: number } | undefined>;
+// Without sharing, every denial is an object of its own, so an answer can tell whether its question is from before one.
+const DENIED = { queryKey: ['release', 'denied'], queryFn: skipToken, gcTime: Infinity, structuralSharing: false } as const;
+const lastDenied = (client: QueryClient) => client.getQueryData<Denied>(DENIED.queryKey);
+const setDenied = (client: QueryClient, releaseId: string, denial: Denied[string]) =>
+  client.setQueryData<Denied>(DENIED.queryKey, { ...lastDenied(client), [releaseId]: denial });
+
+/** Notes what the server says about one release. Only the answer to a later question, at a later sequence, lifts a denial. */
+function note(client: QueryClient, releaseId: string, answer: ReleaseResult, asked: Denied | undefined, servedSequence = -1) {
+  const denial = lastDenied(client)?.[releaseId];
+  if (answer.kind === 'not_found') setDenied(client, releaseId, { servedSequence });
+  else if (denial && denial === asked?.[releaseId] && answer.kind === 'ok' && (answer.release.servedSequence ?? Infinity) > denial.servedSequence) {
+    setDenied(client, releaseId, undefined);
+  }
+  // Nothing more is kept about a snapshot the tab has left.
+  if (client.getQueryState(pinnedKey(releaseId))) client.setQueryData(pinnedKey(releaseId), answer);
+}
+
 /** Offline checks fail at once instead of waiting, so Load latest never hangs or trusts an old answer. */
 const REVALIDATE = { networkMode: 'always', refetchOnWindowFocus: 'always', refetchOnReconnect: 'always' } as const;
 
@@ -190,13 +209,15 @@ export function useSnapshot(
     queryKey: CURRENT_KEY,
     queryFn: async ({ signal }) => {
       const ask = async () => {
+        const asked = lastDenied(queryClient);
         const answer = await fetchStatus(shown, signal);
         if (answer.kind !== 'ok') return answer;
-        observe(queryClient, answer.release.servedSequence, answer.release.releaseId);
-        const { releaseId, answer: about } = answer.about ?? {};
-        if (about?.kind === 'ok') observe(queryClient, about.release.servedSequence, null);
-        // In the same step as the mark, so that no render sees it without them. Nothing is kept about a snapshot the tab has left.
-        if (about && queryClient.getQueryState(pinnedKey(releaseId))) queryClient.setQueryData(pinnedKey(releaseId), about);
+        const { release, about } = answer;
+        observe(queryClient, release.servedSequence, release.releaseId);
+        if (about?.answer.kind === 'ok') observe(queryClient, about.answer.release.servedSequence, null);
+        // In the same step as the mark, so that no render sees it without them.
+        note(queryClient, release.releaseId, { kind: 'ok', release }, asked);
+        if (about) note(queryClient, about.releaseId, about.answer, asked, release.servedSequence ?? undefined);
         return queryClient.setQueryData<StatusResult>(CURRENT_KEY, answer)!;
       };
       const before = lastMark(queryClient);
@@ -214,6 +235,7 @@ export function useSnapshot(
     useCallback((onChange) => queryClient.getQueryCache().subscribe(({ query }) => { if (query.queryKey[1] === MARK_KEY[1]) onChange(); }), [queryClient]),
     () => lastMark(queryClient),
   ) ?? null;
+  const denied = useQuery<Denied>(DENIED).data?.[shown!] !== undefined;
   const answered = current.data?.kind === 'ok' ? current.data.release : undefined;
   // Another answer has shown a later sequence since, so this one no longer says what is current.
   const outdated = answered !== undefined && answered.servedSequence !== (mark?.servedSequence ?? null);
@@ -227,16 +249,17 @@ export function useSnapshot(
   const pinned = useQuery({
     queryKey: pinnedKey(shown),
     queryFn: async ({ signal }) => {
+      const asked = lastDenied(queryClient);
+      const sequence = lastMark(queryClient)?.servedSequence;
       const answer = await fetchRelease(shown!, signal);
-      if (answer.kind !== 'ok') return answer;
-      observe(queryClient, answer.release.servedSequence, null);
-      return queryClient.setQueryData<ReleaseResult>(pinnedKey(shown), answer)!;
+      if (answer.kind === 'ok') observe(queryClient, answer.release.servedSequence, null);
+      if (answer.kind !== 'no_release') note(queryClient, shown!, answer, asked, sequence);
+      return answer;
     },
     enabled: checkPinned,
     refetchInterval: pollInterval,
     ...REVALIDATE,
     staleTime: 0,
-    // An old denial must not close a snapshot that has been published again since.
     gcTime: 0,
   });
 
@@ -343,7 +366,7 @@ export function useSnapshot(
       // A protected server gives the same answer for a denied snapshot and a replaced one, so neither may stay on
       // screen. The snapshot opens again only if it becomes current at a later sequence.
       const servedAgain = !differs && blocked !== null && watermark !== null && watermark > (blocked.watermark ?? -1);
-      if (pinned.data?.kind === 'not_found' || (blocked?.kind === 'evicted' && !servedAgain)) closed = 'evicted';
+      if (denied || (blocked?.kind === 'evicted' && !servedAgain)) closed = 'evicted';
       else if (!readable) closed = 'checking';
     }
   }
@@ -401,9 +424,10 @@ export function useSnapshot(
         return null;
       });
       signal.throwIfAborted();
+      const denied = lastDenied(queryClient)?.[target.releaseId];
       const confirmed = await verify();
       if (confirmed?.releaseId === target.releaseId && confirmed.servedSequence === target.servedSequence) {
-        return search && { ...confirmed, search, answers };
+        return search && { ...confirmed, search, answers, denied };
       }
       target = confirmed;
     }
@@ -430,6 +454,10 @@ export function useSnapshot(
       const keep = () => {
         // The snapshot was confirmed at this sequence. It may have been withdrawn at a later one.
         if ((lastMark(queryClient)?.servedSequence ?? null) !== servedSequence) return false;
+        const denied = lastDenied(queryClient)?.[releaseId];
+        if (denied && denied !== ready.denied) return false;
+        // The server has named it as the current one since, twice.
+        if (denied) setDenied(queryClient, releaseId, undefined);
         for (const [queryKey, answer] of ready.answers.splice(0)) {
           // A request from before the load must not answer after it.
           void queryClient.cancelQueries({ queryKey, exact: true });
