@@ -5,14 +5,14 @@
  */
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildSampleDemoRelease, exportReleaseSnapshot } from '../../src/cli/export-demo.ts';
-import { releasesDirFor } from '../../src/db/builder.ts';
+import { MANIFEST_FILE, releasesDirFor } from '../../src/db/builder.ts';
 import { SnapshotManager } from '../../src/db/snapshot-manager.ts';
 import { createApp } from '../../src/server/app.ts';
-import type { TickerPivotData } from '../../src/shared/contracts.ts';
+import { CampaignDetailSchema, type ReleaseManifest, type TickerPivotData } from '../../src/shared/contracts.ts';
 import { DemoSnapshotPayloadSchema, type DemoSnapshotPayload } from '../../src/shared/demo-contract.ts';
 import { StaticSnapshotReader } from '../../src/web/demo/static-reader.ts';
 
@@ -26,6 +26,7 @@ const CAMPAIGNS = ['0001944048:0001517137', '0000092380:0001791786', '0001864843
 let dataDir: string;
 let json: string;
 let payload: DemoSnapshotPayload;
+let manifest: ReleaseManifest;
 let manager: SnapshotManager;
 let duckApp: ReturnType<typeof createApp>;
 let staticApp: ReturnType<typeof createApp>;
@@ -37,6 +38,7 @@ beforeAll(async () => {
   await exportReleaseSnapshot(dataDir, out);
   json = await readFile(out, 'utf8');
   payload = DemoSnapshotPayloadSchema.parse(JSON.parse(json));
+  manifest = JSON.parse(await readFile(join(releasesDirFor(dataDir), payload.releaseId, MANIFEST_FILE), 'utf8'));
   manager = new SnapshotManager({ releasesDir: releasesDirFor(dataDir), pollIntervalMs: 60_000 });
   await manager.start();
   duckApp = createApp(manager);
@@ -64,7 +66,7 @@ async function expectAllParity(paths: string[], expectedStatus?: number): Promis
 
 describe('StaticSnapshotReader parity with SnapshotManager', () => {
   it('serves health and the current release identically', async () => {
-    await expectAllParity(['/api/health', '/api/releases/current', `/api/releases/by-id/${payload.releaseId}`], 200);
+    await expectAllParity(['/api/health', '/api/health?shown=evicted', `/api/health?shown=${payload.releaseId}`, '/api/releases/current', `/api/releases/by-id/${payload.releaseId}`], 200);
     await expectAllParity(['/api/releases/by-id/evicted'], 404);
   });
 
@@ -86,7 +88,7 @@ describe('StaticSnapshotReader parity with SnapshotManager', () => {
     expect(data.summary).toEqual(payload.overview.summary);
     expect(data.summary.totalItems).toBe(payload.overview.items.length);
     expect(data.summary.pillars.d13).toBe(3);
-    expect(payload.manifest.stats.filingCount).toBe(data.summary.totalItems);
+    expect(manifest.stats.filingCount).toBe(data.summary.totalItems);
   });
 
   it('filters the overview identically', async () => {
@@ -154,6 +156,8 @@ describe('StaticSnapshotReader parity with SnapshotManager', () => {
         '/api/overlap?q=BLDR', // Starboard's BLDR position exited in 2026Q3: not a current holder
         `/api/overlap?issuer=${KVUE}`,
         '/api/overlap?issuer=0001900003',
+        '/api/overlap?q=vertex', // a shared holding the list itself does not name
+        '/api/overlap?issuer=0001900002',
         `/api/overlap?quarter=2026Q2&issuer=${KVUE}`,
       ],
       200,
@@ -226,12 +230,35 @@ describe('StaticSnapshotReader parity with SnapshotManager', () => {
 });
 
 describe('demo snapshot payload', () => {
-  it('treats a legacy export with only the old caller-provided source as unknown', async () => {
-    const legacyManifest = { ...payload.manifest, sourceMode: undefined, filingCoverage: undefined };
-    const legacy = DemoSnapshotPayloadSchema.parse({ ...payload, manifest: legacyManifest, sourceMode: 'edgar_release' });
-    expect(legacy.sourceMode).toBe('unknown');
-    const response = await createApp(new StaticSnapshotReader(legacy)).request('/api/health');
-    expect(await response.json()).toMatchObject({ sourceMode: 'unknown', filingCoverage: null });
+  it('exports the guest fields of the release and nothing else from its manifest', () => {
+    expect(payload).toMatchObject({ sourceMode: manifest.sourceMode, filingCoverage: manifest.filingCoverage, servedSequence: null });
+    expect(json).not.toMatch(/"(manifest|inputs|activeAiProfile|schemaVersion|stats|sha256)":/);
+    expect(manifest.inputs.length).toBeGreaterThan(0);
+    for (const input of manifest.inputs) {
+      expect(json).not.toContain(input.path);
+      expect(json).not.toContain(input.sha256);
+      // An extraction input is named after its cache key.
+      if (input.kind === 'extraction') expect(json).not.toContain(basename(input.path, '.json'));
+    }
+    expect(manifest.inputs.filter((input) => input.kind === 'extraction')).toHaveLength(CAMPAIGNS.length);
+    expect(json).not.toContain(manifest.activeAiProfile);
+    expect(DemoSnapshotPayloadSchema.safeParse({ ...payload, manifest }).success).toBe(false);
+    expect(DemoSnapshotPayloadSchema.safeParse({ ...payload, inputs: manifest.inputs }).success).toBe(false);
+  });
+
+  it('refuses the extraction metadata that older exports contained', () => {
+    const key = CAMPAIGNS[0]!;
+    const detail = payload.campaignDetails[key]!;
+    const aiProfile = manifest.activeAiProfile!;
+    const [provider, modelId] = aiProfile.split(':');
+    const cacheKey = basename(manifest.inputs.find((input) => input.kind === 'extraction')!.path, '.json');
+    for (const [field, value] of Object.entries({ cacheKey, aiProfile, provider, modelId })) {
+      const old = { ...detail, extraction: { ...detail.extraction, [field]: value } };
+      expect(CampaignDetailSchema.parse(old), field).toEqual(old);
+      const { error } = DemoSnapshotPayloadSchema.safeParse({ ...payload, campaignDetails: { ...payload.campaignDetails, [key]: old } });
+      expect(error?.issues.map((issue) => issue.path)).toEqual([['campaignDetails', key, 'extraction', field]]);
+    }
+    expect(DemoSnapshotPayloadSchema.safeParse({ ...payload, formatVersion: 1 }).success).toBe(false);
   });
 
   it('ships citations_valid extractions for all three campaigns', () => {

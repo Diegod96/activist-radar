@@ -22,7 +22,8 @@ import {
 } from '../../shared/contracts.ts';
 import { AFF10B5ONE_MANDATE_DATE } from '../../sec/edgar-index.ts';
 import { attributeTransactionBuyer, classifyPlanStatus, detectFootnoteOpenMarket } from './attribution.ts';
-import { isPurchaseLine, reconcileForm4Amendments } from './reconciler.ts';
+import { compareReadings, copiesDisagree, groupBy } from '../copies.ts';
+import { compareFilingChronology, form4Readings, isPurchaseLine, mergeForm4Copies, reconcileForm4Amendments } from './reconciler.ts';
 
 export const DEFAULT_MIN_BUYER_USD = 25_000;
 export const DEFAULT_MIN_CLUSTER_USD = 100_000;
@@ -59,35 +60,22 @@ function byString(a: string, b: string): number {
 }
 
 function laterTrade(a: Form4AttributedTrade, b: Form4AttributedTrade): Form4AttributedTrade {
-  const ta = Date.parse(a.edgarAcceptanceTime);
-  const tb = Date.parse(b.edgarAcceptanceTime);
-  if (ta !== tb) return ta > tb ? a : b;
-  return a.accession >= b.accession ? a : b;
-}
-
-/** Same accession from both sources: keep the daily XML copy (exact acceptance time). */
-function dedupeFilings(filings: ReadonlyArray<Form4FilingInput>): Form4FilingInput[] {
-  const byAccession = new Map<string, Form4FilingInput>();
-  for (const filing of filings) {
-    const existing = byAccession.get(filing.accession);
-    if (!existing || (existing.sourceKind === 'bulk_tsv' && filing.sourceKind === 'daily_xml')) {
-      byAccession.set(filing.accession, filing);
-    }
-  }
-  return [...byAccession.values()];
+  return compareFilingChronology(a, b) >= 0 ? a : b;
 }
 
 // ---------------------------------------------------------------------------
 // Trades
 // ---------------------------------------------------------------------------
 
-function buildTrades(filings: Form4FilingInput[]): { trades: Form4AttributedTrade[]; reconciliations: Form4ReconciliationRecord[] } {
+/** Every purchase line and what an amendment does to it, by line, from one copy of each filing. */
+function readTrades(filings: ReadonlyArray<Form4FilingInput>) {
   const { lines, records } = reconcileForm4Amendments(filings);
-  const trades: Form4AttributedTrade[] = [];
+  const trades = new Map<string, Form4AttributedTrade>();
 
   for (const filing of filings) {
     const planStatus = classifyPlanStatus(filing.filingDate, filing.aff10b5One);
     for (const tx of filing.transactions.filter(isPurchaseLine)) {
+      if (trades.has(tx.lineId)) continue;
       const recon = lines.get(tx.lineId) ?? { action: 'initial', targetLineId: null, note: null, supersededByAccession: null };
       const buyer = attributeTransactionBuyer(filing, tx);
       const openMarket = detectFootnoteOpenMarket(filing, tx);
@@ -123,7 +111,8 @@ function buildTrades(filings: Form4FilingInput[]): { trades: Form4AttributedTrad
       }
 
       const shown = buyer.officer ?? (filing.reportingOwners.length === 1 ? filing.reportingOwners[0]! : null);
-      trades.push(
+      trades.set(
+        tx.lineId,
         Form4AttributedTradeSchema.parse({
           tradeId: tx.lineId,
           accession: filing.accession,
@@ -160,14 +149,45 @@ function buildTrades(filings: Form4FilingInput[]): { trades: Form4AttributedTrad
     }
   }
 
-  trades.sort(
+  return { trades, records: new Map(records.map((record) => [record.amendmentLineId, record])) };
+}
+
+/**
+ * The trades and records that every choice of copies gives. What they do not all give is withheld, at every issuer and on
+ * every day that a copy names, unless no copy would count it.
+ */
+function buildTrades(filings: ReadonlyArray<Form4FilingInput>): { trades: Form4AttributedTrade[]; reconciliations: Form4ReconciliationRecord[] } {
+  const listed = new Map<string, Form4AttributedTrade>();
+  const records = new Map<string, Form4ReconciliationRecord>();
+  const withheld = 'withheld_ambiguous_amendment';
+  for (const place of form4Readings(filings)) {
+    const results = { ...place, readings: place.readings.map((reading) => [readTrades(reading)]) };
+    const note = copiesDisagree(place.disputed);
+    for (const { key, given, agreed } of compareReadings(results, ([result]) => result!.trades, ['ticker', 'officerName', 'officerTitle', 'directOrIndirect', 'natureOfOwnership', 'openMarketEvidence'])) {
+      const counted = given.filter(({ tradeStatus }) => tradeStatus === 'attributed' || WITHHELD_STATUSES.has(tradeStatus));
+      const rows = agreed ? [agreed] : counted.length === 0 ? [given[0]!] : [...groupBy(counted, ({ transDate }) => transDate).values()].map(([row]): Form4AttributedTrade =>
+        ({ ...row!, tradeStatus: withheld, statusReason: note, reconciliationAction: withheld, reconciliationNote: note, supersededByAccession: null }));
+      for (const row of rows) {
+        const ids = [key, `${key}@${row.issuerCik}`, `${key}@${row.issuerCik}@${row.transDate}`];
+        if (ids.some((id) => listed.get(id)?.issuerCik === row.issuerCik && listed.get(id)?.transDate === row.transDate)) continue;
+        const tradeId = ids.find((id) => !listed.has(id))!;
+        listed.set(tradeId, { ...row, tradeId });
+      }
+    }
+    for (const { given, agreed } of compareReadings(results, ([result]) => result!.records, ['evidenceText'])) {
+      const record = agreed ?? { ...given[0]!, id: `${given[0]!.amendmentLineId}:${withheld}`, originalAccession: null, dateOfOrigSub: null, targetLineId: null, action: withheld, evidenceText: null, reason: note };
+      records.set(record.id, record);
+    }
+  }
+
+  const trades = [...listed.values()].sort(
     (a, b) =>
       byString(a.issuerCik, b.issuerCik) ||
       byString(a.transDate, b.transDate) ||
-      Date.parse(a.edgarAcceptanceTime) - Date.parse(b.edgarAcceptanceTime) ||
+      compareFilingChronology(a, b) ||
       byString(a.tradeId, b.tradeId),
   );
-  return { trades, reconciliations: records };
+  return { trades, reconciliations: [...records.values()].sort((a, b) => byString(a.id, b.id)) };
 }
 
 // ---------------------------------------------------------------------------
@@ -297,7 +317,7 @@ export function buildForm4Clusters(
     minClusterUsd: options.minClusterUsd ?? DEFAULT_MIN_CLUSTER_USD,
     minDistinctOfficers: options.minDistinctOfficers ?? DEFAULT_MIN_DISTINCT_OFFICERS,
   };
-  const { trades, reconciliations } = buildTrades(dedupeFilings(filings));
+  const { trades, reconciliations } = buildTrades(mergeForm4Copies(filings));
 
   const byIssuer = new Map<string, Form4AttributedTrade[]>();
   for (const trade of trades) byIssuer.set(trade.issuerCik, [...(byIssuer.get(trade.issuerCik) ?? []), trade]);

@@ -4,48 +4,46 @@
  * with tamper detection. Local PGlite database in temp dirs; child writers are real processes.
  */
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
+import type { z } from 'zod';
 import {
   MANIFEST_FILE,
   ManifestVerificationError,
+  type RawCampaignBundleSchema,
   buildRelease,
   readCurrentPointer,
   releasesDirFor,
 } from '../../src/db/builder.ts';
 import { BuildLockHeldError, acquireBuildLock } from '../../src/db/lock.ts';
 import { SnapshotManager } from '../../src/db/snapshot-manager.ts';
+import { fixture, writeFixtureFiles } from '../restore/fixture.ts';
+import { releaseFiles } from './helpers/filings.ts';
 import {
   NoReleasePublishedError,
   OverviewDataSchema,
-  OverviewItemSchema,
   ReleaseEvictedError,
   ReleaseManifestSchema,
-  type OverviewItem,
+  type Form4FilingInput,
 } from '../../src/shared/contracts.ts';
 
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const WORKER = fileURLToPath(new URL('./helpers/lock-worker.ts', import.meta.url));
 const BUILD_CLI = fileURLToPath(new URL('../../src/cli/build.ts', import.meta.url));
-const FIXTURE_PATH = fileURLToPath(new URL('../fixtures/phase0-overview.json', import.meta.url));
-const FIXTURE_ITEMS: OverviewItem[] = OverviewItemSchema.array().parse(JSON.parse(await readFile(FIXTURE_PATH, 'utf8')));
+const FIXTURE_IDS = ['campaign-0009990001:0009991001', 'cluster-0009990001:14d:2026-12-18', '13f:edge:2026Q3:0009991001:0009991002'];
 
-const EXTRA_ITEM: OverviewItem = {
-  id: '13d-0001104659-25-021828',
-  issuerCik: '0001679273',
-  ticker: 'LW',
-  issuerName: 'Lamb Weston Holdings, Inc.',
-  pillar: '13d',
-  headline: 'Continental Grain Co filed Schedule 13D/A on Lamb Weston Holdings',
-  filedAt: '2025-03-07',
-  status: 'verified',
-  withheldReason: null,
-  edgarUrl: 'https://www.sec.gov/Archives/edgar/data/1679273/000110465925021828/0001104659-25-021828-index.htm',
-};
+const [baseCampaign] = [...releaseFiles()].find(([path]) => path.startsWith('raw/13d/'))![1] as z.infer<typeof RawCampaignBundleSchema>;
+/** One more campaign, in a bundle of its own. */
+const EXTRA_ID = 'campaign-0009990002:0009991001';
+const EXTRA_BUNDLE = JSON.stringify([{
+  ...baseCampaign!, campaignKey: '0009990002:0009991001', issuerCik: '0009990002', ticker: null, issuerName: 'Fixture Inlet Corp.',
+  filings: [{ ...baseCampaign!.filings[0]!, accession: '0009991001-26-000050', filingDate: '2026-12-21', edgarAcceptanceTime: '2026-12-21T16:05:00-05:00', edgarUrl: 'urn:activist-radar:fixture:0009991001-26-000050' }],
+}]);
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -55,8 +53,7 @@ afterEach(async () => {
 async function makeDataDir(): Promise<string> {
   const dataDir = await mkdtemp(join(tmpdir(), 'ar-publication-'));
   cleanups.push(() => rm(dataDir, { recursive: true, force: true }));
-  await mkdir(join(dataDir, 'raw'), { recursive: true });
-  await writeFile(join(dataDir, 'raw', 'overview-items.json'), await readFile(FIXTURE_PATH));
+  for (const name of ['p', 'a', 'b'] as const) await writeFixtureFiles(dataDir, name);
   return dataDir;
 }
 
@@ -118,13 +115,13 @@ async function expectCompleteRelease(releasesDir: string, releaseId: string): Pr
 }
 
 describe('Phase 0 publication', () => {
-  it('records filing coverage for a release built from curated overview rows', async () => {
+  it('records the filing coverage of a release', async () => {
     const dataDir = await makeDataDir();
     const manifest = await buildRelease({ dataDir, builtAt: '2026-12-11T12:00:00Z' });
     expect(manifest.filingCoverage).toEqual({
-      schedule13d: { earliest: '2025-03-10', latest: '2025-03-10' },
-      form4: { earliest: '2025-01-13', latest: '2025-01-14' },
-      form13f: { earliest: '2025-05-15', latest: '2025-05-15' },
+      schedule13d: { earliest: '2026-12-16', latest: '2026-12-22' },
+      form4: { earliest: '2026-12-17', latest: '2026-12-21' },
+      form13f: { earliest: '2026-08-13', latest: '2026-11-13' },
     });
   });
 
@@ -168,9 +165,8 @@ describe('Phase 0 publication', () => {
     expect((await manager.getOverview()).releaseId).toBe('rel-b');
     const seeded = await manager.getOverview({ releaseId: 'rel-seed' });
     expect(seeded.releaseId).toBe('rel-seed');
-    expect(seeded.data.items).toEqual(
-      FIXTURE_ITEMS.slice().sort((a, b) => (a.filedAt === b.filedAt ? (a.id < b.id ? -1 : 1) : a.filedAt > b.filedAt ? -1 : 1)),
-    );
+    expect(seeded.data.items.map(({ id }) => id)).toEqual(FIXTURE_IDS);
+    expect((await manager.getOverview()).data.items).toEqual(seeded.data.items);
   }, 60_000);
 
   /** Leaves the lock file of a dead process, then starts a writer that pauses while reclaiming it. */
@@ -261,7 +257,7 @@ describe('Phase 0 publication', () => {
     await manager.start();
     const overview = await manager.getOverview();
     expect(overview.releaseId).toBe('rel-1');
-    expect(overview.data.items).toHaveLength(FIXTURE_ITEMS.length);
+    expect(overview.data.items).toHaveLength(FIXTURE_IDS.length);
 
     // The lock was released in `finally`: the next build publishes normally.
     await buildRelease({ dataDir, releaseId: 'rel-3' });
@@ -277,10 +273,10 @@ describe('Phase 0 publication', () => {
     await manager.start();
     const initial = await manager.getOverview();
     expect(initial.releaseId).toBe('rel-a');
-    expect(initial.data.summary.totalItems).toBe(FIXTURE_ITEMS.length);
-    expect(initial.data.items.map((i) => i.id)).not.toContain(EXTRA_ITEM.id);
+    expect(initial.data.summary.totalItems).toBe(FIXTURE_IDS.length);
+    expect(initial.data.items.map((i) => i.id)).not.toContain(EXTRA_ID);
 
-    await writeFile(join(dataDir, 'raw', 'overview-items-b.json'), JSON.stringify([EXTRA_ITEM]));
+    await writeFile(join(dataDir, 'raw', '13d', 'campaign-extra.json'), EXTRA_BUNDLE);
     await buildRelease({ dataDir, releaseId: 'rel-b' });
     await manager.refresh();
     await buildRelease({ dataDir, releaseId: 'rel-c' });
@@ -291,7 +287,7 @@ describe('Phase 0 publication', () => {
 
     const latest = await manager.getOverview();
     expect(latest.releaseId).toBe('rel-c');
-    expect(latest.data.items.map((i) => i.id)).toContain(EXTRA_ITEM.id);
+    expect(latest.data.items.map((i) => i.id)).toContain(EXTRA_ID);
     await expect(manager.getOverview({ releaseId: 'rel-a' })).rejects.toBeInstanceOf(ReleaseEvictedError);
   });
 
@@ -307,14 +303,14 @@ describe('Phase 0 publication', () => {
     await buildRelease({ dataDir, releaseId: 'rel-a' });
     const manager = startManager(releasesDir);
     await manager.start();
-    await writeFile(join(dataDir, 'raw', 'overview-items-b.json'), JSON.stringify([EXTRA_ITEM]));
+    await writeFile(join(dataDir, 'raw', '13d', 'campaign-extra.json'), EXTRA_BUNDLE);
     await buildRelease({ dataDir, releaseId: 'rel-b' });
     await manager.refresh();
 
     const pinned = await manager.getOverview({ releaseId: 'rel-a' });
     expect(pinned.releaseId).toBe('rel-a');
-    expect(pinned.data.items).toHaveLength(FIXTURE_ITEMS.length);
-    expect((await manager.getOverview()).data.items).toHaveLength(FIXTURE_ITEMS.length + 1);
+    expect(pinned.data.items).toHaveLength(FIXTURE_IDS.length);
+    expect((await manager.getOverview()).data.items).toHaveLength(FIXTURE_IDS.length + 1);
 
     await buildRelease({ dataDir, releaseId: 'rel-c' });
     await manager.refresh();
@@ -358,6 +354,10 @@ describe('Phase 0 publication', () => {
 
   it('filters by q, pillar and status while the summary reflects the whole release (no BigInt)', async () => {
     const dataDir = await makeDataDir();
+    await writeFile(join(dataDir, 'raw', '13d', 'campaign-extra.json'), EXTRA_BUNDLE);
+    // One of the two officers leaves the cluster in doubt.
+    const [[path, [purchase]]] = [...releaseFiles()].filter(([name]) => name.startsWith('raw/form4/')) as [[string, [Form4FilingInput]]];
+    await writeFile(join(dataDir, path), JSON.stringify([{ ...purchase, formType: '4/A', dateOfOrigSub: null }]));
     await buildRelease({ dataDir, releaseId: 'rel-1', builtAt: '2026-12-06T12:00:00.000Z' });
     const manager = startManager(releasesDirFor(dataDir));
     await manager.start();
@@ -366,62 +366,45 @@ describe('Phase 0 publication', () => {
     expect(all.builtAt).toBe('2026-12-06T12:00:00.000Z');
     expect(OverviewDataSchema.parse(JSON.parse(JSON.stringify(all.data)))).toEqual(all.data);
     expect(all.data.summary).toEqual({
-      totalItems: 6,
-      verifiedCount: 4,
-      withheldCount: 2,
-      pillars: { d13: 3, form4: 2, f13: 1 },
+      totalItems: 4,
+      verifiedCount: 3,
+      withheldCount: 1,
+      pillars: { d13: 2, form4: 1, f13: 1 },
     });
-    expect(all.data.items.map((i) => i.filedAt)).toEqual(['2025-05-15', '2025-03-10', '2025-03-10', '2025-03-10', '2025-01-14', '2025-01-13']);
+    expect(all.data.items.map((i) => [i.id, i.filedAt])).toEqual([
+      [FIXTURE_IDS[0], '2026-12-22'], [EXTRA_ID, '2026-12-21'], [FIXTURE_IDS[1], '2026-12-21'], [FIXTURE_IDS[2], '2026-11-13'],
+    ]);
 
-    expect((await manager.getOverview({ q: 'SABA' })).data.items.map((i) => i.id)).toEqual([
-      '13f-0001062993-25-009540',
-      '13d-0001062993-25-005057',
-    ]);
-    expect((await manager.getOverview({ q: 'plrx' })).data.items).toHaveLength(1);
-    expect((await manager.getOverview({ q: '0001679273' })).data.items).toHaveLength(2);
-    expect((await manager.getOverview({ pillar: 'form4', status: 'withheld' })).data.items.map((i) => i.id)).toEqual([
-      'form4-0001679273-25-000002',
-    ]);
+    expect((await manager.getOverview({ q: 'LANTERN' })).data.items.map((i) => i.id)).toEqual([FIXTURE_IDS[0], EXTRA_ID, FIXTURE_IDS[2]]);
+    expect((await manager.getOverview({ q: 'fxhr' })).data.items).toHaveLength(3);
+    expect((await manager.getOverview({ q: '0009990002' })).data.items.map((i) => i.id)).toEqual([EXTRA_ID]);
+    expect((await manager.getOverview({ pillar: 'form4', status: 'withheld' })).data.items.map((i) => i.id)).toEqual([FIXTURE_IDS[1]]);
     const none = await manager.getOverview({ q: 'no such issuer' });
     expect(none.data.items).toEqual([]);
-    expect(none.data.summary.totalItems).toBe(6);
+    expect(none.data.summary.totalItems).toBe(4);
   });
 
   it('5. --from-manifest replays the exact inputs and refuses a mutated input', async () => {
     const dataDir = await makeDataDir();
     const releasesDir = releasesDirFor(dataDir);
-    const profile = 'anthropic:claude-sonnet-5-5-20260929';
-    await mkdir(join(dataDir, 'cache', 'extractions'), { recursive: true });
+    const profile = fixture.activeAiProfile;
     await writeFile(join(dataDir, 'raw', 'company_tickers-0001.json'), '{"0":{"cik_str":1746473,"ticker":"PLRX"}}');
-    await writeFile(
-      join(dataDir, 'cache', 'extractions', 'mistras-anthropic.json'),
-      JSON.stringify({
-        itemId: '13d-0000950170-25-036701',
-        aiProfile: profile,
-        status: 'verified',
-        headline: 'Mill Road Capital III amended its Schedule 13D on Mistras Group',
-        withheldReason: null,
-      }),
-    );
-
     const release1 = await buildRelease({ dataDir, releaseId: 'rel-1', activeAiProfile: profile });
-    expect(release1.inputs.map((i) => [i.path, i.kind])).toEqual([
-      ['cache/extractions/mistras-anthropic.json', 'extraction'],
-      ['raw/company_tickers-0001.json', 'raw'],
-      ['raw/overview-items.json', 'raw'],
-    ]);
-    expect(release1.stats).toEqual({ watchlistCount: 5, withheldCount: 1, filingCount: 6 });
+    // Of the two saved summaries, only the one of the current evidence is part of the release.
+    const [stale, summary] = [...releaseFiles().keys()].filter((path) => path.startsWith('cache/extractions/'));
+    const kinds = new Map<string, string>(release1.inputs.map((i) => [i.path, i.kind]));
+    expect([kinds.get(summary!), kinds.get(stale!), kinds.get('raw/company_tickers-0001.json')]).toEqual(['extraction', undefined, 'raw']);
+    expect(release1.inputs).toHaveLength(releaseFiles().size);
+    expect(release1.stats).toEqual({ watchlistCount: 1, withheldCount: 0, filingCount: 3 });
 
     const manager = startManager(releasesDir);
     await manager.start();
     const original = await manager.getOverview();
 
-    // New inputs arrive after release 1: another model's sidecar and a new raw file.
-    await writeFile(
-      join(dataDir, 'cache', 'extractions', 'mistras-openai.json'),
-      JSON.stringify({ itemId: '13d-0000950170-25-036701', aiProfile: 'openai:gpt-6.2-sol', headline: 'different model' }),
-    );
-    await writeFile(join(dataDir, 'raw', 'overview-items-late.json'), JSON.stringify([EXTRA_ITEM]));
+    // New inputs arrive after release 1: another model's summary and a new raw file.
+    const otherModel = { ...(releaseFiles().get(summary!) as object), aiProfile: 'openai:gpt-6.2-sol' };
+    await writeFile(join(dataDir, 'cache', 'extractions', `${'b'.repeat(64)}.json`), JSON.stringify(otherModel));
+    await writeFile(join(dataDir, 'raw', '13d', 'campaign-extra.json'), EXTRA_BUNDLE);
 
     const release1Manifest = join(releasesDir, 'rel-1', MANIFEST_FILE);
     const replay = await buildRelease({ dataDir, releaseId: 'rel-replay', fromManifestPath: release1Manifest, activeAiProfile: 'ignored' });
@@ -434,10 +417,21 @@ describe('Phase 0 publication', () => {
     expect(replayed.data).toEqual(original.data);
     expect((await manager.getOverview({ releaseId: 'rel-1' })).data).toEqual(original.data);
 
+    // An older release may list a file of saved overview entries. It is not rebuilt without them.
+    const saved = { path: 'raw/overview-items.json', kind: 'raw' as const, sha256: createHash('sha256').update('[]').digest('hex'), bytes: 2 };
+    await writeFile(join(dataDir, saved.path), '[]');
+    const olderManifest = join(dataDir, 'older-manifest.json');
+    await writeFile(olderManifest, JSON.stringify({ ...JSON.parse(await readFile(release1Manifest, 'utf8')), inputs: [...release1.inputs, saved] }));
+    await expect(buildRelease({ dataDir, releaseId: 'rel-older', fromManifestPath: olderManifest })).rejects.toThrow(
+      `${saved.path}: saved overview entries are no longer read`,
+    );
+    expect(await currentReleaseId(releasesDir)).toBe('rel-replay');
+
     // Flip one byte (same size) in a raw input listed in the manifest.
-    const rawPath = join(dataDir, 'raw', 'overview-items.json');
+    const rawInput = [...releaseFiles().keys()].find((path) => path.startsWith('raw/13d/'))!;
+    const rawPath = join(dataDir, rawInput);
     const bytes = await readFile(rawPath);
-    const at = bytes.indexOf('PLRX');
+    const at = bytes.indexOf('FXHR');
     bytes[at] = 'Q'.charCodeAt(0);
     await writeFile(rawPath, bytes);
 
@@ -445,13 +439,14 @@ describe('Phase 0 publication', () => {
       (error: unknown) => error,
     );
     expect(tampered).toBeInstanceOf(ManifestVerificationError);
-    expect((tampered as ManifestVerificationError).problems).toEqual([expect.stringMatching(/^raw\/overview-items\.json: sha256 /)]);
+    expect((tampered as ManifestVerificationError).problems).toEqual([expect.stringContaining(`${rawInput}: sha256 `)]);
     expect(existsSync(join(releasesDir, 'rel-tampered'))).toBe(false);
     expect(await currentReleaseId(releasesDir)).toBe('rel-replay');
 
     const cli = await spawnTs(BUILD_CLI, ['--data-dir', dataDir, '--from-manifest', release1Manifest, '--release-id', 'rel-cli']).exited;
     expect(cli.code).toBe(3);
-    expect(cli.stderr).toMatch(/Manifest verification failed.*raw\/overview-items\.json: sha256/);
+    expect(cli.stderr).toContain('Manifest verification failed');
+    expect(cli.stderr).toContain(`${rawInput}: sha256`);
     expect(existsSync(join(releasesDir, 'rel-cli'))).toBe(false);
 
     await rm(join(dataDir, 'raw', 'company_tickers-0001.json'));

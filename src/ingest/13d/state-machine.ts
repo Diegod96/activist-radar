@@ -2,7 +2,7 @@
  * Deterministic Schedule 13D amendment state machine.
  *
  * Classifies each `SCHEDULE 13D/A` Item 4 into one of four branches, then replays a campaign's
- * filings in acceptance order to build the permanent paragraph History and the
+ * filings in order to build the permanent paragraph History and the
  * `currentActiveEvidence` subset that extraction and the UI may treat as current. Pure: no I/O,
  * no clocks, no LLM. `supersededByAccession` is write-once.
  */
@@ -34,6 +34,9 @@ import {
   VERIFIER_VERSION,
   tryParsePinnedAiProfile,
 } from '../../shared/ai-profile.ts';
+import { alike, copiesDisagree, type Readings } from '../copies.ts';
+import { isCampaignAmendment } from './amendment.ts';
+import { splitItem4Paragraphs } from './xml-parser.ts';
 
 export const PRE_XML_LEGACY_BADGE = 'Pre-XML Legacy Base — Incremental Only';
 
@@ -260,11 +263,11 @@ export interface ReconstructFilingInput {
   filingDate: string;
   /** Private issuer identity evidence from the structured XML. */
   issuerCusipHash?: string;
-  /** ISO date-time with offset; the primary replay ordering key. */
+  /** ISO date-time with offset. Midnight UTC of `filingDate` stands for a time that is not known. */
   edgarAcceptanceTime: string;
   previouslyFiledFlag: boolean;
   item4Text: string;
-  /** Item 4 paragraphs in reading order. When empty, `item4Text` is split on blank lines. */
+  /** Not evidence: paragraphs come from `item4Text`. The sample filings leave out its opening "Item 4 is hereby amended ...:" here, and then it is not cited. */
   item4Blocks: ReadonlyArray<string>;
   reportingPersons: ReadonlyArray<ReportingPerson>;
   exhibits: ReadonlyArray<FilingExhibit>;
@@ -279,9 +282,9 @@ export interface ReconstructCampaignInput {
   issuerName: string;
   leadReportingGroupKey: string;
   leadActivistName: string;
-  /** Whether the lead group previously reported on Schedule 13G for this issuer. Default false. */
-  has13gSwitch?: boolean;
   filings: ReadonlyArray<ReconstructFilingInput>;
+  /** Set when copies of a filing disagree: this campaign with each choice of them. `filings` is one of these. */
+  copies?: Readings<ReconstructFilingInput>;
 }
 
 type ReconstructedCampaign = CampaignDetail;
@@ -301,24 +304,106 @@ interface MachineState {
   hasPartialRestatementSinceBaseline: boolean;
 }
 
-/** Sorts filings by (edgarAcceptanceTime ASC, amendmentNo ASC, accession ASC). */
-export function sortCampaignFilings<T extends Pick<ReconstructFilingInput, 'edgarAcceptanceTime' | 'amendmentNo' | 'accession'>>(
-  filings: ReadonlyArray<T>,
-): T[] {
-  return [...filings].sort((a, b) => {
-    const byTime = acceptanceMillis(a.edgarAcceptanceTime) - acceptanceMillis(b.edgarAcceptanceTime);
-    if (byTime !== 0) return byTime;
-    if (a.amendmentNo !== b.amendmentNo) return a.amendmentNo - b.amendmentNo;
-    return compareStrings(a.accession, b.accession);
-  });
+/** Where a filing falls in its campaign. */
+interface CampaignPosition {
+  accession: string;
+  filingDate: string;
+  amendment: boolean;
+  /** 0 for an initial, and for an amendment that gives no number. */
+  amendmentNo: number;
+  /** When the SEC accepted it, or null when only its date is known. */
+  acceptedAt: number | null;
+}
+type Positioned = Pick<ReconstructFilingInput, 'accession' | 'formType' | 'amendmentNo' | 'filingDate' | 'edgarAcceptanceTime'>;
+
+/** The SEC's own time, or null for the midnight that the parser fills in. A real acceptance keeps its offset or its other date. */
+export const campaignAcceptedAt = ({ filingDate, edgarAcceptanceTime }: Pick<Positioned, 'filingDate' | 'edgarAcceptanceTime'>): string | null =>
+  (edgarAcceptanceTime === `${filingDate}T00:00:00Z` ? null : edgarAcceptanceTime);
+
+function positionOf(filing: Positioned): CampaignPosition {
+  const { accession, filingDate, amendmentNo } = filing;
+  const accepted = campaignAcceptedAt(filing);
+  return { accession, filingDate, amendment: isCampaignAmendment(filing), amendmentNo, acceptedAt: accepted === null ? null : acceptanceMillis(accepted) };
 }
 
-/** Replays a campaign's filings into History, current evidence and per-filing transitions. */
+/** The order to list filings in where nothing proves one: by date, an initial first, then by number, time and accession. */
+function compareCampaignPositions(a: CampaignPosition, b: CampaignPosition): number {
+  return compareStrings(a.filingDate, b.filingDate) || Number(a.amendment) - Number(b.amendment) || a.amendmentNo - b.amendmentNo
+    || (a.acceptedAt ?? 0) - (b.acceptedAt ?? 0) || compareStrings(a.accession, b.accession);
+}
+
+/**
+ * The filings in order, and those whose place among the others of their day is not proven. Filing dates and exact times
+ * count first, and an amendment from the first day comes after the only initial it can amend. Numbers then order the
+ * amendments that are known to belong to the same initial, unless they run backwards there, because then one of them is
+ * wrong. Facts that contradict each other prove nothing, nor does a day with a time from before an earlier day or, for an
+ * amendment, from before the first initial.
+ */
+function orderCampaignPositions(positions: ReadonlyArray<CampaignPosition>): { ordered: CampaignPosition[]; unproven: Set<CampaignPosition> } {
+  const listed = [...positions].sort(compareCampaignPositions);
+  const firstDate = listed[0]?.filingDate;
+  const initials = listed.filter(({ amendment }) => !amendment);
+  const opening = initials.filter(({ filingDate }) => filingDate === firstDate);
+  const timed = (a: CampaignPosition, b: CampaignPosition): boolean => a.acceptedAt !== null && b.acceptedAt !== null && a.acceptedAt < b.acceptedAt;
+  const known = (a: CampaignPosition, b: CampaignPosition): boolean => (a.filingDate !== b.filingDate ? a.filingDate < b.filingDate
+    : timed(a, b) || (b.amendment && opening.includes(a) && opening.every((initial) => initial === a || timed(b, initial))));
+
+  // The amendments between the same two initials. One that may be on either side of an initial is in no part.
+  const parts = new Map<string, CampaignPosition[]>();
+  for (const position of listed) {
+    if (!position.amendment || position.amendmentNo === 0 || initials.some((initial) => known(initial, position) === known(position, initial))) continue;
+    const part = String(initials.filter((initial) => known(initial, position)).length);
+    parts.set(part, [...(parts.get(part) ?? []), position]);
+  }
+  const partOf = new Map([...parts.values()].filter((part) => !part.some((a) => part.some((b) => known(a, b) && a.amendmentNo > b.amendmentNo)))
+    .flatMap((part) => part.map((position) => [position, part] as const)));
+
+  const ordered: CampaignPosition[] = [];
+  const unproven = new Set<CampaignPosition>();
+  for (const date of new Set(listed.map(({ filingDate }) => filingDate))) {
+    const day = listed.filter(({ filingDate }) => filingDate === date);
+    const earlier = new Map(day.map((b) => [b, new Set(day.filter((a) => known(a, b)
+      || (partOf.has(a) && partOf.get(a) === partOf.get(b) && a.amendmentNo < b.amendmentNo)))]));
+    // What comes before an earlier filing comes before the later one too.
+    for (const via of day) for (const before of earlier.values()) if (before.has(via)) for (const a of earlier.get(via)!) before.add(a);
+    const before = listed.filter(({ filingDate }) => filingDate < date);
+    const backwards = day.some((b) => before.some((a) => timed(b, a)))
+      || (day.includes(opening[0]!) && day.some((b) => b.amendment && opening.every((initial) => timed(b, initial))));
+    for (const a of day) if (backwards || day.some((b) => a !== b && earlier.get(a)!.has(b) === earlier.get(b)!.has(a))) unproven.add(a);
+    ordered.push(...day.sort((a, b) => earlier.get(a)!.size - earlier.get(b)!.size));
+  }
+  return { ordered, unproven };
+}
+
+export function sortCampaignFilings<T extends Positioned>(filings: ReadonlyArray<T>): T[] {
+  const byPosition = new Map(filings.map((filing) => [positionOf(filing), filing]));
+  return orderCampaignPositions([...byPosition.keys()]).ordered.map((position) => byPosition.get(position)!);
+}
+
+/**
+ * Replays a campaign's filings into History, current evidence and per-filing transitions. When copies of a filing disagree
+ * it does so with each choice of them. What is current is certain only if every one gives the same, and else nothing is.
+ */
 export function reconstructCampaign(input: ReconstructCampaignInput): ReconstructedCampaign {
+  const { copies } = input;
+  if (!copies) return CampaignDetailSchema.parse(replayCampaign(input));
+  const claims = copies.readings.map((filings) => (filings.length === 0 ? null : currentClaims(replayCampaign({ ...input, filings }))));
+  return CampaignDetailSchema.parse(replayCampaign(input, !copies.complete || !alike(claims)));
+}
+
+/** What a campaign says about now. Its counts also cover filings that no longer matter. */
+function currentClaims({ campaign: { filingCount: _filings, exhibitCount: _exhibits, ...campaign }, filings, currentActiveEvidence }: ReturnType<typeof replayCampaign>) {
+  const { accession, reportingPersons } = filings.at(-1)!;
+  return [campaign, accession, reportingPersons, currentActiveEvidence];
+}
+
+function replayCampaign(input: ReconstructCampaignInput, inDoubt = false) {
   if (input.filings.length === 0) {
     throw new Error(`reconstructCampaign: campaign ${input.campaignKey} has no filings`);
   }
   const filings = sortCampaignFilings(input.filings);
+  const unproven = new Set([...orderCampaignPositions(filings.map(positionOf)).unproven].map(({ accession }) => accession));
+  const disputed = input.copies?.disputed ?? [];
   const history: CampaignParagraph[] = [];
   const transitions: AmendmentTransition[] = [];
   const outFilings: CampaignFiling[] = [];
@@ -330,7 +415,7 @@ export function reconstructCampaign(input: ReconstructCampaignInput): Reconstruc
   };
 
   filings.forEach((filing, index) => {
-    const isAmendment = filing.formType === 'SCHEDULE 13D/A' || filing.amendmentNo >= 1;
+    const isAmendment = isCampaignAmendment(filing);
     const isFirst = index === 0;
     // A campaign that opens on an amendment has no known base: treat the prior state as uncertain.
     const before: CampaignUncertaintyState = isFirst && isAmendment ? 'uncertain_amendment_target' : state.uncertainty;
@@ -345,7 +430,16 @@ export function reconstructCampaign(input: ReconstructCampaignInput): Reconstruc
     let target: string | null = null;
     let newState: ParagraphEvidenceState;
 
-    if (!isAmendment) {
+    if (unproven.has(filing.accession) || (inDoubt && index === filings.length - 1)) {
+      // Any of that day's filings may have replaced the others, so neither they nor anything before them is current.
+      branch = isAmendment ? 'indeterminate' : 'initial';
+      reason = inDoubt ? 'What is current depends on a filing whose copies disagree; failing closed.'
+        : 'The order of this filing and another one is not proven; failing closed.';
+      demoteActive(history);
+      setUncertain(state);
+      newState = 'uncertain_current_state';
+      if (isFirst && isAmendment) state.preXmlLegacyBase = true;
+    } else if (!isAmendment) {
       branch = 'initial';
       reason = isFirst
         ? 'Initial Schedule 13D establishes the full current state.'
@@ -407,6 +501,8 @@ export function reconstructCampaign(input: ReconstructCampaignInput): Reconstruc
       }
     }
 
+    if (disputed.includes(filing.accession) || (inDoubt && index === filings.length - 1)) reason = `${reason} ${copiesDisagree(disputed)}`;
+
     for (const paragraph of newParagraphs) {
       paragraph.state = newState;
       history.push(paragraph);
@@ -445,7 +541,7 @@ export function reconstructCampaign(input: ReconstructCampaignInput): Reconstruc
   const latest = filings[filings.length - 1]!;
   const allExhibits = filings.flatMap((f) => f.exhibits);
 
-  return CampaignDetailSchema.parse({
+  return {
     campaign: {
       campaignKey: input.campaignKey,
       issuerCik: input.issuerCik,
@@ -459,7 +555,7 @@ export function reconstructCampaign(input: ReconstructCampaignInput): Reconstruc
       latestAcceptanceTime: latest.edgarAcceptanceTime,
       filingCount: filings.length,
       exhibitCount: allExhibits.length,
-      has13gSwitch: (input.has13gSwitch ?? false) || filings.some((f) => f.previouslyFiledFlag),
+      has13gSwitch: filings.some((f) => f.previouslyFiledFlag),
       preXmlLegacyBase: state.preXmlLegacyBase,
       uncertaintyState: state.uncertainty,
       extractionScope: state.scope,
@@ -471,7 +567,7 @@ export function reconstructCampaign(input: ReconstructCampaignInput): Reconstruc
     currentActiveEvidence,
     historyParagraphs: history,
     transitions,
-  });
+  };
 }
 
 /**
@@ -618,7 +714,7 @@ function buildFilingParagraphs(campaignKey: string, filing: ReconstructFilingInp
         blockIndex: block.blockIndex,
         sourceKind,
         text: block.text,
-        textSha256: block.sha256,
+        textSha256: sha256String(block.text),
         state: 'active',
         supersededByAccession: null,
         parseQuality: block.parseQuality,
@@ -629,9 +725,10 @@ function buildFilingParagraphs(campaignKey: string, filing: ReconstructFilingInp
   return [...item4, ...blocks];
 }
 
-function splitItem4(filing: ReconstructFilingInput): string[] {
-  const source = filing.item4Blocks.length > 0 ? filing.item4Blocks : filing.item4Text.split(/\n\s*\n/);
-  return source.map((text) => text.trim()).filter((text) => text.length > 0);
+function splitItem4({ accession, item4Text, item4Blocks }: ReconstructFilingInput): string[] {
+  const paragraphs = splitItem4Paragraphs(item4Text, accession).map(({ text }) => text);
+  const body = paragraphs.slice(1);
+  return /^Item 4 .*\bhereby\b.*:$/.test(paragraphs[0] ?? '') && canonicalJson(body) === canonicalJson(item4Blocks) ? body : paragraphs;
 }
 
 function exhibitWarnings(

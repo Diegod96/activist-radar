@@ -1,11 +1,16 @@
 import cytoscape, { type Core, type ElementDefinition, type StylesheetJson } from 'cytoscape';
 import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
-import type { Form13fManagerSummary, Form13fOverlapEdgeSummary } from '../shared/contracts.ts';
-import { formatPercent, shortManagerName } from './format.ts';
+import { flushSync } from 'react-dom';
+import type { Form13fManagerSummary } from '../shared/contracts.ts';
+import type { OverlapRow } from './api/client.ts';
+import { formatCount, formatWeight, shortManagerName, plural } from './format.ts';
+
+/** Buttons listed before the rest is asked for. */
+const FIRST_PAIRS = 100;
 
 interface OverlapGraphProps {
-  /** The exact edges shown in the ranked overlap table. */
-  edges: Form13fOverlapEdgeSummary[];
+  /** Every edge the ranked overlap table can show. */
+  edges: OverlapRow[];
   /** The manager cohort for the same quarter, used for node labels and metadata. */
   managers: Form13fManagerSummary[];
   selectedEdgeId: string | undefined;
@@ -37,7 +42,7 @@ interface OverlapGraphEdge {
  * one graph edge per table edge, in table order. Nothing is recomputed: weights are the stored overlap %.
  */
 export function buildOverlapElements(
-  edges: readonly Form13fOverlapEdgeSummary[],
+  edges: readonly Omit<OverlapRow, 'topHoldings'>[],
   managers: readonly Form13fManagerSummary[],
 ): { nodes: OverlapGraphNode[]; links: OverlapGraphEdge[] } {
   const byCik = new Map(managers.map((manager) => [manager.managerCik, manager]));
@@ -75,7 +80,7 @@ export function buildOverlapElements(
       id: edge.edgeId,
       source: edge.managerACik,
       target: edge.managerBCik,
-      label: formatPercent(edge.overlapPct),
+      label: formatWeight(edge.overlapPct),
       weight: edge.overlapPct,
       pairLabel: `${shortManagerName(edge.managerAName)} ↔ ${shortManagerName(edge.managerBName)}`,
     }),
@@ -90,7 +95,7 @@ const ACCENT = '#0f766e';
 const ACCENT_LIGHT = '#bcdcd6';
 const PAPER = '#ffffff';
 const WITHHELD = '#b45309';
-const FONT = 'Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+const FONT = 'ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
 const FIT_PADDING = 44;
 
 const NODE_MIN = 18;
@@ -121,7 +126,7 @@ const STYLE: StylesheetJson = [
       label: 'data(label)',
       color: INK,
       'font-family': FONT,
-      'font-size': 11.5,
+      'font-size': 12,
       'font-weight': 600,
       'text-valign': 'bottom',
       'text-margin-y': 7,
@@ -144,7 +149,7 @@ const STYLE: StylesheetJson = [
       'curve-style': 'bezier',
       label: 'data(label)',
       'font-family': FONT,
-      'font-size': 10.5,
+      'font-size': 12,
       'font-weight': 600,
       color: INK_3,
       'text-background-color': PAPER,
@@ -198,11 +203,13 @@ export default function OverlapGraph({
   const containerRef = useRef<HTMLDivElement>(null);
   const cyRef = useRef<Core | null>(null);
   const [canvasReady, setCanvasReady] = useState<boolean | null>(null);
+  const pairsRef = useRef<HTMLUListElement>(null);
+  const [allPairs, setAllPairs] = useState(false);
 
   const handlers = useRef({ onSelectEdge, onSelectManager });
   handlers.current = { onSelectEdge, onSelectManager };
 
-  const elementsKey = JSON.stringify([nodes, links]);
+  const elementsKey = useMemo(() => JSON.stringify([nodes, links]), [nodes, links]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -298,7 +305,7 @@ export default function OverlapGraph({
               <span className="overlap-graph__key-line" /> Thicker, darker line: higher overlap
             </span>
             <span className="overlap-graph__key-item">
-              <span className="overlap-graph__key-node" /> Larger circle: more positions (N)
+              <span className="overlap-graph__key-node" /> Larger circle: more positions
             </span>
           </p>
         )}
@@ -313,8 +320,8 @@ export default function OverlapGraph({
         <div className="overlap-graph__legend">
           <div className="overlap-graph__group">
             <h3>Pairs ({links.length})</h3>
-            <ul>
-              {links.map((link) => (
+            <ul ref={pairsRef}>
+              {(allPairs ? links : links.slice(0, FIRST_PAIRS)).map((link) => (
                 <li key={link.id}>
                   <button
                     type="button"
@@ -330,6 +337,15 @@ export default function OverlapGraph({
                 </li>
               ))}
             </ul>
+            {!allPairs && links.length > FIRST_PAIRS && (
+              <button type="button" className="link-button" onClick={() => {
+                // The button goes away, so move focus to the first new pair.
+                flushSync(() => setAllPairs(true));
+                pairsRef.current?.querySelectorAll('button')[FIRST_PAIRS]?.focus({ preventScroll: true });
+              }}>
+                Show all {formatCount(links.length)} pairs
+              </button>
+            )}
           </div>
           <div className="overlap-graph__group">
             <h3>Managers ({nodes.length})</h3>
@@ -347,7 +363,7 @@ export default function OverlapGraph({
                   >
                     <span>{node.label}</span>
                     <span className="subtle tabular">
-                      {node.positionCountN === null ? 'Withheld' : `N=${node.positionCountN}`}
+                      {node.positionCountN === null ? 'Withheld' : plural(node.positionCountN, 'position', 'positions')}
                     </span>
                   </button>
                 </li>

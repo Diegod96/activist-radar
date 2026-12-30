@@ -13,6 +13,7 @@ import { Form13fBundleInputSchema, SeedActivistsConfigSchema, type ReleaseManife
 import {
   DEFAULT_INGEST_LIMIT,
   DEFAULT_SEED_FILE,
+  acquireSecLock,
   ingest13dFilings,
   ingest13fFilings,
   ingestForm4Filings,
@@ -190,6 +191,8 @@ export function requireLiveInputs(
 type ValidationScope = NonNullable<ReturnType<typeof validationScope>>;
 
 async function run(scope: ValidationScope, seeds: SeedActivistsConfig, client: ReturnType<typeof boundedSecClient>): Promise<boolean> {
+  // Where a refresh keeps its lock. Everything else goes to a directory of its own.
+  const lock = await acquireSecLock(process.env.ACTIVIST_DATA_DIR || 'data');
   const dataDir = await mkdtemp(join(tmpdir(), 'activist-radar-sec-'));
   const { fetcher } = client;
   const { userAgent } = fetcher;
@@ -269,6 +272,8 @@ async function run(scope: ValidationScope, seeds: SeedActivistsConfig, client: R
       return false;
     }
 
+    // Nothing is sent from here on.
+    await lock.release();
     const snapshot = await check('snapshot build', async () => {
       // Newer builders use sourceMode to attest provenance. The verifier also checks the
       // generated inputs so its evidence check works on builders predating this field.
@@ -302,6 +307,7 @@ async function run(scope: ValidationScope, seeds: SeedActivistsConfig, client: R
       await manager.close();
     }
   } finally {
+    await lock.release();
     await rm(dataDir, { recursive: true, force: true });
   }
 }

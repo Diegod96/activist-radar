@@ -25,6 +25,7 @@ async function run(args: string[]): Promise<OperationsResult> {
         dataDir: values['data-dir'] ?? defaultDataDir,
         databaseUrl: process.env.DIRECT_URL?.trim() || process.env.DATABASE_URL?.trim() || undefined,
         maxAgeHours: maxAge === undefined ? undefined : Number(maxAge),
+        restoreId: process.env.ACTIVIST_RESTORE_ID?.trim() || undefined,
       });
     }
 

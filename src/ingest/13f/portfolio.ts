@@ -12,6 +12,7 @@
  * rank. Then deltas compare `q-1 → q` when both quarters are verified, and overlap edges join
  * verified managers on mapped, currently held securities.
  */
+import { COPIES_DISAGREE } from '../copies.ts';
 import {
   Form13fFilingAuditSchema,
   Form13fManagerSummarySchema,
@@ -67,6 +68,8 @@ export interface EvaluatedManagerQuarter {
   quarterLabel: Form13fQuarterLabel;
   coverageStatus: Form13fCoverageStatus;
   sequenceStatus: Form13fSequenceStatus;
+  /** Why the amendment chain was withheld. */
+  violation?: string | null;
   /** Chain-ordered (`0..m`) filing audits with both gate statuses. */
   filings: Form13fFilingAudit[];
   /**
@@ -455,7 +458,7 @@ function buildManagerSummary(current: EvaluatedPortfolio, prior: EvaluatedPortfo
     latestSourceUrl: current.latestSourceUrl,
     priorQuarterLabel: prior ? prior.input.quarterLabel : priorQuarter,
     priorStatus: prior ? prior.status : null,
-    withheldReason: current.status === 'verified' ? null : WITHHELD_REASONS[current.status],
+    withheldReason: current.status === 'verified' ? null : [WITHHELD_REASONS[current.status], ...(COPIES_DISAGREE.exec(mq.violation ?? '') ?? [])].join(' '),
   });
 }
 

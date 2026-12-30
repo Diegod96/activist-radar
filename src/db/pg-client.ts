@@ -203,7 +203,7 @@ interface PgliteRegistryEntry {
 }
 
 const pgliteRegistry = new Map<string, PgliteRegistryEntry>();
-const SCHEMA_MARKER = '.activist-radar-schema-v3';
+const SCHEMA_MARKER = '.activist-radar-schema-v6';
 let templateDirPromise: Promise<string> | null = null;
 
 /** Initializes one blank PGlite cluster + schema per process so fresh local dirs skip initdb. */

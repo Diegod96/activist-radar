@@ -18,7 +18,7 @@ export function FilterChipBar({ filters, onClear, emptyTitle }: {
         </button>
       ))}
       <button type="button" className="link-button" onClick={onClear}>
-        {emptyTitle ? 'Reset filters' : 'Clear all'}
+        Clear filters
       </button>
     </div>
   );

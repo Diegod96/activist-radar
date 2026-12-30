@@ -8,21 +8,23 @@ import { parseArgs } from 'node:util';
 import { buildRelease, CURRENT_POINTER_FILE, DatabaseCapacityError, isCampaign13dInput, isForm13fInput, isForm4Input, isValidReleaseId, readCurrentPointer, readReleaseManifest, releasesDirFor, type BuildReleaseOptions } from '../db/builder.ts';
 import { acquireBuildLock, BuildLockHeldError, BuildLockLostError, type BuildLockHandle } from '../db/lock.ts';
 import { openDatabase, RefreshDatabaseConfigError, resolveRefreshDatabaseUrl, type SqlExecutor } from '../db/pg-client.ts';
+import { PublicationError, releaseRef } from '../db/publication.ts';
 import { buildSeedActivistMap, FORM4_FORMS, FORM13F_FORMS, FORM13F_POST_2023_CUTOFF, form13fArchiveWindow, parseMasterIdx, SCHEDULE_13D_FORMS, type MasterIdxEntry } from '../sec/edgar-index.ts';
 import { SecHttpError, type SecFetcherOptions } from '../sec/fetcher.ts';
 import { SeedActivistsConfigSchema, type CurrentReleasePointer, type SeedActivistsConfig } from '../shared/contracts.ts';
 import { canonicalJson, sha256Buffer, sha256String } from '../shared/hash.ts';
-import { hydrateExtractionRetryCache, hydrateManifestInputs, R2ObjectStore, r2ConfigFromEnv, uploadExtractionRetryCache, uploadImmutableInputs, type R2SyncConfig } from '../storage/r2-sync.ts';
+import { hydrateExtractionRetryCache, hydrateManifestInputs, R2ObjectStore, r2ConfigFromEnv, uploadExtractionRetryCache, uploadImmutableInputs, uploadReleaseDocuments, type R2SyncConfig } from '../storage/r2-sync.ts';
+import { writeCandidate } from '../storage/publication-store.ts';
 import { disableLangSmithUnlessEnabled } from './env.ts';
 import { extractCampaigns, type ExtractCampaignsOptions } from './extract.ts';
-import { DEFAULT_SEED_FILE, ingest13dFilings, ingest13fFilings, ingestForm4Filings, resolveIncludeNonSeed, type FilingFailure, type Ingest13dOptions } from './ingest.ts';
+import { acquireSendingLock, DEFAULT_SEED_FILE, ingest13dFilings, ingest13fFilings, ingestForm4Filings, resolveIncludeNonSeed, type FilingFailure, type Ingest13dOptions } from './ingest.ts';
 import {
   archiveWindow, clearPoisonFilings, contiguousThroughQuarter, dateWindow, DEFAULT_RETAINED_13F_QUARTERS, isoDay,
   pruneCheckpointArchives, quarterNumber, quarterParts, readCheckpoint, readPoisonFilings, recordPoisonFailure,
   writeCheckpoint, writeCheckpointToDb, type ArchiveIngestMode, type Checkpoint, type DailySource, type PoisonFiling,
 } from './refresh-state.ts';
 import { runRefreshSchedule } from './refresh-schedule.ts';
-import { checkStatusPath, cleanAttempt, collectFiles, freezeParsedExhibits, linkFiles, markPublicationIntent, optional, promoteAttempt, writeStatus } from './refresh-files.ts';
+import { assertUnreservedWorkAllowed, checkStatusPath, cleanAttempt, collectFiles, freezeParsedExhibits, linkFiles, markPublicationIntent, optional, promoteAttempt, writeStatus } from './refresh-files.ts';
 import { IncompleteSecResponseError, RefreshFetcher } from './refresh-index.ts';
 import { archiveBundlePrefix, archiveCutoff, checkArchiveCoverage, DEFAULT_RETAINED_FORM4_DAYS, selectRefreshInputs, verifyRetainedManifest } from './refresh-inputs.ts';
 
@@ -32,9 +34,12 @@ export interface RefreshResult {
   status: 'success' | 'failed' | 'skipped';
   stage: Stage;
   completedAt: string;
+  /** The committed release, which a protected refresh does not change. */
   releaseId: string | null;
   error: string | null;
   warnings?: string[];
+  /** Finished and stored, but not published: once protection is on, only `pnpm publication publish` does that. */
+  prepared?: string;
 }
 
 const STAGE_ERRORS: Record<Stage, string> = {
@@ -306,6 +311,7 @@ export async function runRefresh(args: string[], runtime: RefreshRuntime = {}): 
   const refreshDir = join(releasesDir, '.refresh');
   const stageDir = join(refreshDir, 'attempt');
   let releaseId: string | null = null;
+  let prepared: string | null = null;
   let stage: Stage = 'lock';
   const warnings: string[] = [];
   const result = (status: RefreshResult['status'], error: string | null): RefreshResult => ({
@@ -315,18 +321,31 @@ export async function runRefresh(args: string[], runtime: RefreshRuntime = {}): 
     releaseId,
     error,
     ...(warnings.length > 0 ? { warnings: [...warnings] } : {}),
+    ...(prepared !== null ? { prepared } : {}),
   });
 
   let lock: BuildLockHandle;
   try {
     // An ephemeral runner starts with an empty disk, and the remote advisory lock needs no directory.
     await mkdir(refreshDir, { recursive: true });
-    lock = await acquireBuildLock(refreshDir, { databaseUrl, lockName: 'activist_radar:refresh' });
+    // A refresh with a transport of its own sends nothing to the SEC.
+    lock = runtime.sec?.fetchImpl ? await acquireBuildLock(refreshDir, { databaseUrl, lockName: 'activist_radar:refresh' })
+      : await acquireSendingLock(dataDir, databaseUrl);
   } catch (error) {
     releaseId = (await readPointer(releasesDir, databaseUrl).catch(() => null))?.releaseId ?? null;
     return error instanceof BuildLockHeldError
       ? result('skipped', 'The refresh lock is already held.')
       : result('failed', STAGE_ERRORS.lock);
+  }
+
+  // Before cleanup, and without recording a status: a refused run changes nothing.
+  let work: 'commit' | 'prepare';
+  try {
+    work = await assertUnreservedWorkAllowed(releasesDir, databaseUrl, { canPrepare: Boolean(databaseUrl && r2Store) });
+  } catch (error) {
+    await lock.release().catch(() => undefined);
+    return result('failed', error instanceof PublicationError ? error.message
+      : 'Could not check whether the database accepts a refresh. Check the connection and apply every migration.');
   }
 
   let outcome: RefreshResult;
@@ -420,6 +439,8 @@ export async function runRefresh(args: string[], runtime: RefreshRuntime = {}): 
     const poison = await withDb(readPoisonFilings);
     await mkdir(stageDir);
     const fetcher = new RefreshFetcher({ userAgent: env.SEC_USER_AGENT, ...runtime.sec,
+      // A clock of its own says nothing about requests that really go out.
+      now: runtime.sec?.fetchImpl && runtime.sec.now,
       fetchImpl: runtime.sec?.fetchImpl ?? ((input, init) => fetch(input, { ...init, signal: AbortSignal.timeout(180_000) })),
     });
 
@@ -535,7 +556,7 @@ export async function runRefresh(args: string[], runtime: RefreshRuntime = {}): 
     if (inputsChanged || newExtractions || schedule13d.length > 0 || ownership.length > 0 || canonicalJson(checkpoint) !== canonicalJson(previous)) {
       const nextId = `refresh-${randomUUID()}`;
       const sourceMode = activeManifest && activeManifest.sourceMode !== 'edgar_release' ? 'unknown' : 'edgar_release';
-      const options: BuildReleaseOptions = { dataDir, databaseUrl, activeAiProfile, releaseId: nextId, inputHashes, sourceMode,
+      const options: BuildReleaseOptions = { dataDir, databaseUrl, activeAiProfile, releaseId: nextId, inputHashes, sourceMode, refreshLock: lock,
         onLockAcquired: async () => {
           if ((await readPointer(releasesDir, databaseUrl))?.releaseId !== pointer?.releaseId) {
             throw new RefreshFailure('The current release changed during refresh. Retry the attempt.');
@@ -551,7 +572,6 @@ export async function runRefresh(args: string[], runtime: RefreshRuntime = {}): 
           }
         },
         onBeforeCommit: async (conn) => {
-          await lock.fence(conn);
           await writeCheckpointToDb(conn, nextId, checkpoint);
           // The committed row is authoritative. This copy only helps local inspection.
           try {
@@ -563,7 +583,27 @@ export async function runRefresh(args: string[], runtime: RefreshRuntime = {}): 
           await markPublicationIntent(stageDir, nextId);
         },
       };
-      releaseId = (await buildRelease(options)).releaseId;
+      if (work === 'prepare' && r2Store) {
+        // Its inputs are uploaded by then. The candidate comes last, so it never names a release that is not all there.
+        options.onPrepared = async (manifest) => {
+          const store = (step: () => Promise<unknown>) => r2Step('Could not store the prepared release in R2.', step);
+          await store(() => uploadReleaseDocuments(r2Store, { manifest, checkpoint }));
+          // Inside the fenced transaction: no other refresh can start before the object is written, also if the lock is lost meanwhile.
+          const db = await openDatabase({ databaseUrl, releasesDir });
+          try {
+            await db.withWriteTransaction(async (conn) => {
+              await lock.fence(conn);
+              await store(() => writeCandidate(r2Store, releaseRef({ manifest, checkpoint })));
+            });
+          } finally {
+            await db.close();
+          }
+        };
+        prepared = (await buildRelease(options)).releaseId;
+        console.warn(`[refresh] Release ${prepared} is prepared, not published. To show it to guests, run: pnpm publication publish --release ${prepared}`);
+      } else {
+        releaseId = (await buildRelease(options)).releaseId;
+      }
     }
     await cleanAttempt(stageDir, dataDir, databaseUrl).catch(() => undefined);
     stage = 'complete';

@@ -204,7 +204,8 @@ describe('13F issuer mapping from native ingest inputs', () => {
       expect(overlap.managers.map((row) => row.status)).toEqual(['verified', 'verified']);
       expect(overlap.edges).toHaveLength(1);
       const edge = overlap.edges[0]!;
-      expect(edge.sharedHoldings.map((row) => row.issuerCik).sort()).toEqual(ISSUERS.map((i) => i.cik));
+      const { sharedHoldings } = (await manager.getOverlapEdgeDetail(edge.edgeId))!.data.edge;
+      expect(sharedHoldings.map((row) => row.issuerCik).sort()).toEqual(ISSUERS.map((i) => i.cik));
       expect(edge.overlapPct).toBeCloseTo(secondClass ? 86.66666667 : 90, 6);
 
       const holdings = (await manager.getManagerHoldings(MANAGER_A))!.data;

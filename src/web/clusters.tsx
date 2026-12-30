@@ -1,5 +1,5 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { getRouteApi, useNavigate } from '@tanstack/react-router';
+import { useQuery } from '@tanstack/react-query';
+import { getRouteApi } from '@tanstack/react-router';
 import {
   createColumnHelper,
   useTable,
@@ -30,9 +30,11 @@ import type {
 } from '../shared/contracts.ts';
 import { fetchClusterDetail, fetchClusters, type ClustersResult } from './api/client.ts';
 import { DetailPanel, DrawerMessage } from './detail-panel.tsx';
-import { FilterGroup, PinnedSnapshot, ResultsMeta, SearchField } from './filters.tsx';
+import { FilterGroup, PinnedSnapshot, ResultsMeta, SearchField, NoReleaseCard, ReplacedCard, NO_FILINGS } from './filters.tsx';
+import { Icon } from './icons.tsx';
 import {
   CLUSTER_WINDOW_LABEL,
+  clusterWindowName,
   FORM4_PLAN_STATUS_LABEL,
   FORM4_RECONCILIATION_LABEL,
   FORM4_TRADE_STATUS_LABEL,
@@ -49,15 +51,18 @@ import {
   shortReleaseId,
   STATUS_LABEL,
 } from './format.ts';
-import { PivotIssuerButton, TickerPivotBar } from './pivot-bar.tsx';
-import { keepSnapshotData, usePinnedRelease, type WorkspaceSearch } from './state.ts';
+import { PivotIssuerButton, TickerPivotBar, tickerPivotQuery } from './pivot-bar.tsx';
+import { useSearchDraft, useSetSearch } from './search.ts';
+import { ServerError, snapshotQuery, useSnapshotList, type ViewLoader } from './snapshot.tsx';
+import { usePinnedRelease, type WorkspaceSearch } from './state.ts';
 import { EdgarLink } from './ui/edgar-link.tsx';
 import { FilterChipBar } from './ui/filter-chip-bar.tsx';
+import { LoadingTable } from './ui/loading-table.tsx';
 import { CompactBreakdown, StatCard, type BreakdownRow } from './ui/metrics.tsx';
-import { ARIA_SORT, features, SORT_INDICATOR } from './ui/sorted-table.ts';
+import { useNarrow } from './ui/use-narrow.ts';
+import { ARIA_SORT, features, SORT_INDICATOR, sortingFromSearch, sortingToSearch } from './ui/sorted-table.ts';
 
 const rootApi = getRouteApi('__root__');
-const SEARCH_DEBOUNCE_MS = 250;
 const DEFAULT_WINDOW: ClusterWindow = '14d';
 const WITHHELD = 'Withheld';
 
@@ -77,7 +82,7 @@ const WITHHELD_REASON_EXPLANATION: Record<Form4WithheldReason, string> = {
   unattributed_joint_filing:
     'A Form 4 was filed jointly by more than one reporting owner, and the filing does not show which officer made the purchase. Those shares are not credited to any officer.',
   withheld_ambiguous_amendment:
-    'A Form 4/A amendment changed earlier reported purchases, but it is unclear whether it adds new purchases or corrects ones already reported. The affected purchases are held back rather than risk counting them twice.',
+    'A Form 4/A amendment changed earlier reported purchases, but its wording or the order of the filings leaves it unclear how. The affected purchases are held back rather than risk counting them twice.',
 };
 
 type TradeTone = 'counted' | 'withheld' | 'excluded';
@@ -137,7 +142,7 @@ const columns = helper.columns([
   helper.display({
     id: 'source',
     header: () => <span className="visually-hidden">Source</span>,
-    cell: ({ row }) => <EdgarLink url={row.original.latestEdgarUrl} label="SEC EDGAR ↗" />,
+    cell: ({ row }) => <><EdgarLink url={row.original.latestEdgarUrl} label="SEC EDGAR ↗" /><Icon name="right" size={16} /></>,
   }),
 ]);
 
@@ -145,97 +150,94 @@ const columns = helper.columns([
 // Workspace
 // ---------------------------------------------------------------------------
 
+/** The ID of a cluster names its window. */
+const windowOf = (clusterId: string | undefined) => /^\d+:(7d|14d|30d):/.exec(clusterId ?? '')?.[1] as ClusterWindow | undefined;
+
+/** A link without a window in the address opens the window of its cluster. The default stays out of the address. */
+const withLinkedWindow = (search: WorkspaceSearch): WorkspaceSearch => {
+  const linked = search.window ? undefined : windowOf(search.cluster);
+  return linked && linked !== DEFAULT_WINDOW ? { ...search, window: linked } : search;
+};
+
+/** The audit is never of another window than the table behind it. */
+const auditedCluster = ({ cluster, window = DEFAULT_WINDOW }: WorkspaceSearch) => ((windowOf(cluster) ?? window) === window ? cluster : undefined);
+
+const clustersParams = (search: WorkspaceSearch, releaseId: string | undefined): ClustersQueryOptions => ({
+  releaseId,
+  window: search.window ?? DEFAULT_WINDOW,
+  q: search.q,
+  title: search.title,
+  status: search.status,
+  issuer: search.issuer,
+});
+
+const clustersQuery = (params: ClustersQueryOptions) =>
+  snapshotQuery<ClustersResult>(params.releaseId, ['clusters', params], (signal) => fetchClusters(params, signal));
+
+const clusterQuery = (clusterId: string, releaseId: string) =>
+  snapshotQuery(releaseId, ['cluster', clusterId, releaseId], (signal) => fetchClusterDetail(clusterId, { releaseId }, signal));
+
+export const loadClusters: ViewLoader = async (address, releaseId, read) => {
+  const search = withLinkedWindow(address);
+  const cluster = auditedCluster(search);
+  const [detail] = await Promise.all([
+    cluster && read(clusterQuery(cluster, releaseId)),
+    read(clustersQuery(clustersParams(search, releaseId))),
+    search.issuer && read(tickerPivotQuery(search.issuer, releaseId)),
+  ]);
+  return detail && detail.kind === 'ok' ? search : { ...search, cluster: undefined };
+};
+
 export function ClustersWorkspace(): ReactElement {
-  const search: WorkspaceSearch = rootApi.useSearch();
-  const navigate = useNavigate();
-  const queryClient = useQueryClient();
-  const { capturedReleaseId, setCapturedReleaseId } = usePinnedRelease();
-  const [sorting, setSorting] = useState<SortingState>(DEFAULT_SORTING);
+  const address: WorkspaceSearch = rootApi.useSearch();
+  const search = withLinkedWindow(address);
+  const selectedId = auditedCluster(search);
+  const { latest, withheld } = usePinnedRelease();
+  const { loading: isRefreshingLatest, load: refreshToLatest } = latest;
+  const sorting = sortingFromSearch(search, ['issuerName', 'distinctOfficerCount', 'totalUsd', 'totalShares', 'status', 'windowEndDate'], DEFAULT_SORTING);
+  const setSorting: Dispatch<SetStateAction<SortingState>> = (update) =>
+    setSearch(sortingToSearch(typeof update === 'function' ? update(sorting) : update, DEFAULT_SORTING));
 
-  const setSearch = (patch: Partial<WorkspaceSearch>) =>
-    void navigate({ to: '.', search: (prev: WorkspaceSearch) => ({ ...prev, ...patch }), replace: true, resetScroll: false });
+  const setSearch = useSetSearch();
 
-  // --- Search box: local draft, debounced into the URL ------------------------
-  const [draft, setDraft] = useState(search.q ?? '');
-  const pushedQ = useRef(search.q);
   useEffect(() => {
-    if (search.q !== pushedQ.current) {
-      pushedQ.current = search.q;
-      setDraft(search.q ?? '');
-    }
-  }, [search.q]);
-  useEffect(() => {
-    const next = draft.trim() === '' ? undefined : draft;
-    if (next === search.q) return;
-    const timer = setTimeout(() => {
-      pushedQ.current = next;
-      setSearch({ q: next });
-    }, SEARCH_DEBOUNCE_MS);
-    return () => clearTimeout(timer);
-  }, [draft, search.q]);
+    // From then on the address keeps it, also when the audit closes.
+    if (search.window !== address.window) setSearch({ window: search.window }, { replace: true });
+  }, [search.window, address.window]);
+
+  const { draft, type, clear } = useSearchDraft(search.q, setSearch);
 
   // --- Cluster list against the pinned snapshot -------------------------------
   const activeWindow = search.window ?? DEFAULT_WINDOW;
-  const urlReleaseId = search.releaseId;
-  const params: ClustersQueryOptions = {
-    releaseId: urlReleaseId ?? capturedReleaseId ?? undefined,
-    window: activeWindow,
-    q: search.q,
-    title: search.title,
-    status: search.status,
-    issuer: search.issuer,
-  };
-  const clusters = useQuery<ClustersResult>({
-    queryKey: ['clusters', params],
-    queryFn: ({ signal }) => fetchClusters(params, signal),
-    placeholderData: (previous) => keepSnapshotData(previous, params.releaseId),
-    refetchInterval: (query) => (query.state.data?.kind === 'no_release' ? 30_000 : false),
-  });
-  const result: ClustersResult | undefined = clusters.data;
+  const clusters = useSnapshotList((releaseId) => clustersQuery(clustersParams(search, releaseId)));
+  const { result } = clusters;
 
   const [lastRelease, setLastRelease] = useState<string>();
   useEffect(() => {
     if (result?.kind !== 'ok' || clusters.isPlaceholderData) return;
     setLastRelease(result.envelope.releaseId);
-    if (!urlReleaseId && capturedReleaseId === null) {
-      // Pin the first snapshot we read so later filters and drill-downs stay consistent.
-      queryClient.setQueryData(['clusters', { ...params, releaseId: result.envelope.releaseId }], result);
-      setCapturedReleaseId(result.envelope.releaseId);
-    }
-  }, [result, clusters.isPlaceholderData, urlReleaseId, capturedReleaseId]);
+  }, [result, clusters.isPlaceholderData]);
 
   const conflict = result?.kind === 'evicted' ? result.conflict : null;
   // The drawer belongs to the selected ID, but the list and totals must belong to the current filters.
   const envelope = result?.kind === 'ok' && !clusters.isPlaceholderData ? result.envelope : null;
-  const detailRelease = envelope?.releaseId ?? (lastRelease === params.releaseId ? lastRelease : undefined);
-
-  const isRefreshingLatest = !urlReleaseId && capturedReleaseId === null && clusters.isFetching;
-
-  const refreshToLatest = () => {
-    if (isRefreshingLatest) return;
-    queryClient.removeQueries({
-      queryKey: ['clusters'],
-      predicate: (query) => (query.queryKey[1] as ClustersQueryOptions | undefined)?.releaseId === undefined,
-    });
-    setCapturedReleaseId(null);
-    if (urlReleaseId) setSearch({ releaseId: undefined });
-    void queryClient.invalidateQueries({ queryKey: ['release', 'current'] });
-  };
+  const detailRelease = envelope?.releaseId ?? (lastRelease === latest.shown ? lastRelease : undefined);
 
   const filters = [
-    { label: 'Search', value: search.q && `“${search.q}”`, remove: () => { setDraft(''); setSearch({ q: undefined }); } },
+    { label: 'Search', value: search.q && `“${search.q}”`, remove: () => { clear(); setSearch({ q: undefined }); } },
     { label: 'Status', value: search.status && STATUS_LABEL[search.status], remove: () => setSearch({ status: undefined }) },
     { label: 'Officer title', value: search.title, remove: () => setSearch({ title: undefined }) },
   ];
   const hasFilters = filters.some(({ value }) => value);
   const resetFilters = () => {
-    setDraft('');
-    pushedQ.current = undefined;
+    clear();
     setSearch({ q: undefined, status: undefined, title: undefined });
   };
 
   // --- Render ------------------------------------------------------------------
-  if (result?.kind === 'no_release') return <NoReleaseCard />;
+  const narrow = useNarrow();
+
+  if (withheld || result?.kind === 'no_release') return <NoReleaseCard />;
 
   const rows = envelope?.data.clusters ?? EMPTY_CLUSTERS;
   const titles = result?.kind === 'ok' ? result.envelope.data.availableTitles : [];
@@ -245,7 +247,7 @@ export function ClustersWorkspace(): ReactElement {
     <div className="workspace clusters">
       <div className="workspace__primary">
         <section className="page-heading">
-          <h1>Form 4 Officer Purchase Clusters</h1>
+          <h1>Form 4 officer purchase clusters</h1>
           <p>
             Reported officer purchases (no plan indicated). SEC Transaction Code P includes private purchases;
             open-market executions verified in filing footnotes are badged separately.
@@ -256,39 +258,23 @@ export function ClustersWorkspace(): ReactElement {
           <TickerPivotBar
             issuerCik={search.issuer}
             activePillar="form4"
-            releaseId={envelope?.releaseId ?? params.releaseId}
+            releaseId={envelope?.releaseId ?? latest.shown}
             returnTo={search.returnTo}
             onClear={() => setSearch({ issuer: undefined, returnTo: undefined, cluster: undefined })}
           />
         )}
 
-        {conflict && (
-          <div className="banner banner--warning" role="alert" data-testid="banner-release-expired">
-            <div>
-              <strong>This snapshot has been replaced.</strong>{' '}
-              Snapshot {shortReleaseId(conflict.requestedReleaseId)} is no longer
-              available
-              {conflict.currentReleaseId ? (
-                <>
-                  ; the latest is {shortReleaseId(conflict.currentReleaseId)}
-                </>
-              ) : null}
-              . Your search, filters and selected cluster are kept.
-            </div>
-            <button type="button" className="button button--primary" disabled={isRefreshingLatest} onClick={refreshToLatest}>
-              {isRefreshingLatest ? 'Loading latest…' : 'Load latest snapshot'}
-            </button>
-          </div>
-        )}
+        {conflict && <ReplacedCard loading={isRefreshingLatest} onLoad={refreshToLatest} />}
 
-        {envelope && <ClusterKpis filtered={hasFilters || Boolean(search.issuer)} data={envelope.data} onSelect={(cluster) => setSearch({ cluster })} />}
+        {!narrow && (envelope ? <ClusterKpis filtered={hasFilters || Boolean(search.issuer)} data={envelope.data} onSelect={(cluster) => setSearch({ cluster })} />
+          : (clusters.isPending || clusters.isPlaceholderData) && <div className="cluster-summary loading-summary" aria-hidden="true" />)}
 
         <div className="toolbar" role="search">
           <SearchField
             label="Search clusters"
             placeholder="Issuer, ticker, CIK or officer title"
             value={draft}
-            onChange={setDraft}
+            onChange={type}
           />
           <FilterGroup
             label="Purchase window"
@@ -304,24 +290,22 @@ export function ClustersWorkspace(): ReactElement {
             value={search.status}
             onChange={(value) => setSearch({ status: value })}
           />
-          {titleOptions.length > 0 && (
-            <label className="filter-field">
-              <span className="field-label">Officer title</span>
-              <select
-                className="filter-select"
-                value={search.title ?? ''}
-                onChange={(event) => setSearch({ title: event.target.value === '' ? undefined : event.target.value })}
-              >
-                <option value="">All officer titles</option>
-                {titleOptions.map((title) => (
-                  <option key={title} value={title}>
-                    {title}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-          <PinnedSnapshot onReturn={refreshToLatest} />
+          <label className="filter-field">
+            <span className="field-label">Officer title</span>
+            <select
+              className="filter-select"
+              value={search.title ?? ''}
+              onChange={(event) => setSearch({ title: event.target.value === '' ? undefined : event.target.value })}
+            >
+              <option value="">All officer titles</option>
+              {titleOptions.map((title) => (
+                <option key={title} value={title}>
+                  {title}
+                </option>
+              ))}
+            </select>
+          </label>
+          {!conflict && <PinnedSnapshot />}
         </div>
 
         {hasFilters && rows.length > 0 && <FilterChipBar filters={filters} onClear={resetFilters} />}
@@ -332,14 +316,14 @@ export function ClustersWorkspace(): ReactElement {
               builtAt={envelope.builtAt}
               updating={clusters.isFetching}
             >
-              {plural(rows.length, 'cluster', 'clusters')} shown · {CLUSTER_WINDOW_LABEL[envelope.data.window]} window
+              {plural(rows.length, 'cluster', 'clusters')} shown, {clusterWindowName(envelope.data.window)}
             </ResultsMeta>
             {rows.length > 0 ? (
               <ClusterTable
                 clusters={rows}
                 sorting={sorting}
                 onSortingChange={setSorting}
-                selectedId={search.cluster}
+                selectedId={selectedId}
                 onSelect={(clusterId) => setSearch({ cluster: clusterId })}
               />
             ) : hasFilters ? (
@@ -366,33 +350,21 @@ export function ClustersWorkspace(): ReactElement {
         ) : clusters.isError ? (
           <div className="empty-card" role="alert">
             <h2>Clusters could not be loaded</h2>
-            <p>{clusters.error.message}</p>
-            <button type="button" className="button" onClick={() => void clusters.refetch()}>
-              Try again
-            </button>
+            <ServerError retry={() => void clusters.refetch()} />
           </div>
-        ) : conflict ? (
-          <div className="empty-card" data-testid="empty-release-expired">
-            <h2>Snapshot no longer available</h2>
-            <p>
-              Snapshot {shortReleaseId(conflict.requestedReleaseId)} is no longer retained.
-              Load the latest snapshot to view current clusters with your filters kept.
-            </p>
-            <button type="button" className="button button--primary" disabled={isRefreshingLatest} onClick={refreshToLatest}>
-              {isRefreshingLatest ? 'Loading latest…' : 'Load latest snapshot'}
-            </button>
-          </div>
-        ) : clusters.isPending || clusters.isPlaceholderData ? (
-          <div className="empty-card empty-card--loading" role="status" aria-busy="true">
-            Loading clusters…
-          </div>
+        ) : conflict ? null : clusters.isPending || clusters.isPlaceholderData ? (
+          <>
+            <div className="results-meta" aria-hidden="true">&nbsp;</div>
+            <LoadingTable label="Loading clusters…" columns={['Issuer', 'Officers', 'Total value', 'Shares', 'Plan & verification', 'Window']} />
+          </>
         ) : null}
+        {narrow && envelope && <ClusterKpis filtered={hasFilters || Boolean(search.issuer)} data={envelope.data} onSelect={(cluster) => setSearch({ cluster })} />}
       </div>
 
-      {detailRelease && search.cluster && (
+      {detailRelease && selectedId && (
         <ClusterAuditDrawer
-          key={search.cluster}
-          clusterId={search.cluster}
+          key={selectedId}
+          clusterId={selectedId}
           releaseId={detailRelease}
           isRefreshingLatest={isRefreshingLatest}
           onLoadLatest={refreshToLatest}
@@ -451,21 +423,23 @@ function ClusterKpis({ data, filtered, onSelect }: { filtered: boolean; data: Cl
     const value = verified.slice(rows.length).reduce((sum, cluster) => sum + cluster.totalUsd, 0);
     rows.push({ id: 'other', label: 'Other verified clusters', value, display: formatUsd(value) });
   }
-  const windowLabel = CLUSTER_WINDOW_LABEL[data.window];
   const single = data.clusters.length === 1 ? data.clusters[0] : undefined;
-  const scope = single ? `${windowLabel} · ${formatDateRange(single.windowStartDate, single.windowEndDate)}` : windowLabel;
+  const scope = single ? `${clusterWindowName(data.window)}, ${formatDateRange(single.windowStartDate, single.windowEndDate)}` : clusterWindowName(data.window);
   const withheld = data.clusters.length - verified.length;
   return (
     <section className="cluster-summary" aria-label="Cluster summary">
       <CompactBreakdown
         title={filtered ? 'Matching purchase value' : 'Reported value'}
         total={verified.length ? formatUsd(total) : 'No verified value'}
-        caption={`${scope} · ${plural(verified.length, 'verified cluster', 'verified clusters')} · ${formatCount(withheld)} withheld`}
+        caption={`${scope}: ${plural(verified.length, 'verified cluster', 'verified clusters')}, ${formatCount(withheld)} withheld`}
         rows={rows}
       />
       <details className="cluster-comparison">
-        <summary>All issuers · {windowLabel} · {summary.verifiedClusters ? formatUsd(summary.totalUsd) : 'No verified value'}</summary>
-        <p className="subtle">Unfiltered window. Value includes verified clusters only. Officers count once per verified cluster.</p>
+        <summary>Totals for all issuers</summary>
+        <p className="subtle">
+          Unfiltered {clusterWindowName(data.window)}. Verified value: {summary.verifiedClusters ? formatUsd(summary.totalUsd) : 'none'}.
+          Value includes verified clusters only. Officers count once per verified cluster.
+        </p>
         <dl className="kpis">
           <StatCard label="Clusters" value={formatCount(summary.totalClusters)} />
           <StatCard label="Officer counts summed" value={formatCount(summary.totalOfficers)} />
@@ -485,14 +459,14 @@ function ClusterKpis({ data, filtered, onSelect }: { filtered: boolean; data: Cl
 function IssuerCell({ cluster }: { cluster: Form4ClusterSummary }) {
   return (
     <>
-      <div className="issuer">{cluster.issuerName}</div>
+      <div className="issuer result-name">{cluster.issuerName}</div>
       <div className="subtle mono">
-        {cluster.ticker ? `${cluster.ticker} · ` : ''}CIK {cluster.issuerCik}{' '}
+        {cluster.ticker ? `${cluster.ticker}, ` : ''}CIK {cluster.issuerCik}{' '}
         <PivotIssuerButton pathname="/clusters" issuerCik={cluster.issuerCik} label={cluster.ticker ?? cluster.issuerName} />
       </div>
       {cluster.officerTitles.length > 0 && (
         <div className="officer-titles subtle" data-testid="cluster-officer-titles">
-          {cluster.officerTitles.join(' · ')}
+          {cluster.officerTitles.join(', ')}
         </div>
       )}
     </>
@@ -661,27 +635,6 @@ function ClusterTable({
   );
 }
 
-function NoReleaseCard() {
-  return (
-    <div className="onboarding" data-testid="empty-no-release">
-      <h1>No filing snapshot has been published yet</h1>
-      <p>
-        Officer purchase clusters are read from a published snapshot of SEC Form 4 filings. Once one is built,
-        clusters, the officers behind them and every underlying trade will appear here automatically.
-      </p>
-      <ol>
-        <li>
-          Collect filings with <code>pnpm ingest</code>.
-        </li>
-        <li>
-          Publish a snapshot with <code>pnpm build</code>.
-        </li>
-      </ol>
-      <p className="subtle">This page checks for a new snapshot every 30 seconds.</p>
-    </div>
-  );
-}
-
 // ---------------------------------------------------------------------------
 // Audit drawer
 // ---------------------------------------------------------------------------
@@ -699,10 +652,7 @@ function ClusterAuditDrawer({
   onLoadLatest: () => void;
   onClose: () => void;
 }) {
-  const detail = useQuery({
-    queryKey: ['cluster', clusterId, releaseId],
-    queryFn: ({ signal }) => fetchClusterDetail(clusterId, { releaseId }, signal),
-  });
+  const detail = useQuery(clusterQuery(clusterId, releaseId));
   const result = detail.data;
 
   let body: ReactElement;
@@ -716,26 +666,23 @@ function ClusterAuditDrawer({
     );
   } else if (result?.kind === 'evicted') {
     body = (
-      <DrawerMessage title="Snapshot no longer available">
-        <p>The snapshot this cluster was read from has been replaced. Load the latest snapshot to continue.</p>
+      <DrawerMessage title="This version of the data is no longer available">
+        <p>Your search and filters are kept.</p>
         <button type="button" className="button button--primary" disabled={isRefreshingLatest} onClick={onLoadLatest}>
-          {isRefreshingLatest ? 'Loading latest…' : 'Load latest snapshot'}
+          {isRefreshingLatest ? 'Loading latest…' : 'Load latest data'}
         </button>
       </DrawerMessage>
     );
   } else if (result?.kind === 'no_release') {
     body = (
-      <DrawerMessage title="No snapshot published">
-        <p>{result.message}</p>
+      <DrawerMessage title={NO_FILINGS}>
+        <p>This page checks again every 30 seconds.</p>
       </DrawerMessage>
     );
   } else if (detail.isError) {
     body = (
       <DrawerMessage title="This cluster could not be loaded">
-        <p>{detail.error.message}</p>
-        <button type="button" className="button" onClick={() => void detail.refetch()}>
-          Try again
-        </button>
+        <ServerError retry={() => void detail.refetch()} />
       </DrawerMessage>
     );
   } else {
@@ -748,14 +695,15 @@ function ClusterAuditDrawer({
 
   return (
     <DetailPanel
-      label="Cluster audit"
+      label="Form 4 cluster"
+      subject={detail.data?.kind === 'ok' ? detail.data.envelope.data.cluster.issuerName : undefined}
       closeLabel="Close cluster audit"
       testId="cluster-audit-drawer"
       contentClassName="cluster-drawer"
       onClose={onClose}
       wide
     >
-      <PinnedSnapshot onReturn={onLoadLatest} />
+      <PinnedSnapshot />
       {body}
     </DetailPanel>
   );
@@ -784,10 +732,9 @@ function ClusterDetailBody({ detail }: { detail: Form4ClusterDetail }) {
     <>
       <header className="cluster-drawer__header">
         <div>
-          <div className="drawer__eyebrow">Form 4 purchase cluster</div>
           <h2>{cluster.issuerName}</h2>
           <div className="subtle mono">
-            {cluster.ticker ? `${cluster.ticker} · ` : ''}CIK {cluster.issuerCik}
+            {cluster.ticker ? `${cluster.ticker}, ` : ''}CIK {cluster.issuerCik}
           </div>
         </div>
       </header>
@@ -796,7 +743,7 @@ function ClusterDetailBody({ detail }: { detail: Form4ClusterDetail }) {
         <div>
           <span className="subtle">Window </span>
           <span className="tabular">{formatDateRange(cluster.windowStartDate, cluster.windowEndDate)}</span>
-          <span className="subtle"> · {CLUSTER_WINDOW_LABEL[cluster.window]}</span>
+          <span className="subtle">, {clusterWindowName(cluster.window)}</span>
         </div>
         <div>
           <span className="subtle">{dateOnly ? 'Filing date only' : 'As of SEC acceptance'} </span>
@@ -867,7 +814,7 @@ function OfficerList({ officers }: { officers: ClusterOfficerSummary[] }) {
                   <div className="officer-list__name">{officer.officerName}</div>
                   <div className="subtle">
                     {formatRelationships(officer.officerRelationships)}
-                    {officer.officerTitle ? ` · ${officer.officerTitle}` : ''}
+                    {officer.officerTitle ? `, ${officer.officerTitle}` : ''}
                   </div>
                 </div>
                 <EdgarLink url={officer.latestEdgarUrl} label="SEC EDGAR ↗" />
@@ -960,15 +907,15 @@ function TradeRow({ trade }: { trade: Form4AttributedTrade }) {
       <td data-label="Trade" className="nowrap">
         <div className="tabular">{formatFiledDate(trade.transDate)}</div>
         <div className="subtle">
-          Form <span>{trade.formType}</span> · filed {formatFiledDate(trade.filingDate)}
+          Form <span>{trade.formType}</span>, filed {formatFiledDate(trade.filingDate)}
         </div>
       </td>
       <td data-label="Officer">
-        <div>{trade.officerName ?? (trade.isJointFiling ? 'Joint filing — not attributed' : 'Not attributed')}</div>
+        <div>{trade.officerName ?? (trade.isJointFiling ? 'Joint filing: buyer not clear' : 'Not attributed')}</div>
         {(trade.officerRelationships.length > 0 || trade.officerTitle) && (
           <div className="subtle">
             {formatRelationships(trade.officerRelationships)}
-            {trade.officerRelationships.length > 0 && trade.officerTitle ? ' · ' : ''}
+            {trade.officerRelationships.length > 0 && trade.officerTitle ? ', ' : ''}
             {trade.officerTitle}
           </div>
         )}
@@ -978,14 +925,16 @@ function TradeRow({ trade }: { trade: Form4AttributedTrade }) {
       <td data-label="Value" className="num tabular">{formatUsd(trade.totalUsd)}</td>
       <td data-label="Status" className="audit-trades-table__status">
         <div className="cell-badges cell-badges--flush">
-          <NoPlanBadge status={trade.planStatus} />
-          <span
-            className={`badge badge--trade badge--trade-${tone}`}
-            data-testid="badge-trade-status"
-            data-trade-status={trade.tradeStatus}
-          >
-            {FORM4_TRADE_STATUS_LABEL[trade.tradeStatus]}
-          </span>
+          {trade.planStatus !== 'no_plan_indicated' && <NoPlanBadge status={trade.planStatus} />}
+          {trade.tradeStatus !== 'attributed' && (
+            <span
+              className={`badge badge--trade badge--trade-${tone}`}
+              data-testid="badge-trade-status"
+              data-trade-status={trade.tradeStatus}
+            >
+              {FORM4_TRADE_STATUS_LABEL[trade.tradeStatus]}
+            </span>
+          )}
           {trade.footnoteVerifiedOpenMarket && <OpenMarketBadge />}
         </div>
         <p className="trade-note">{trade.statusReason}</p>

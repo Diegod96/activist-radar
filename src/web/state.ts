@@ -1,4 +1,4 @@
-import { createContext, useContext } from 'react';
+import { createContext, useContext, type RefObject } from 'react';
 // Types only: a value import would put zod and every schema in the initial bundle.
 import type {
   CampaignExtractionStatus,
@@ -18,6 +18,9 @@ export type ExhibitWarningFilter = 'true' | 'false';
 
 export type DetailTab = 'diff' | 'evidence' | 'filings' | 'exhibits';
 export type DiffMode = 'words' | 'lines';
+export type SortColumn =
+  | 'pair' | 'overlapPct' | 'sharedHoldingCount'
+  | 'issuerName' | 'distinctOfficerCount' | 'totalUsd' | 'totalShares' | 'status' | 'windowEndDate';
 
 export interface WorkspaceSearch {
   q?: string;
@@ -55,6 +58,11 @@ export interface WorkspaceSearch {
   manager?: string;
   /** /overlap, /clusters and /campaigns: cross-pillar issuer filter (10-digit CIK). */
   issuer?: string;
+  /** /overlap and /clusters: sorted column and direction; absent means the page's own order. */
+  sort?: SortColumn;
+  dir?: 'asc' | 'desc';
+  /** /overlap only: the graph is hidden. */
+  hideGraph?: true;
   /** Internal path to return to after a cross-pillar pivot, e.g. `/overlap?quarter=2026Q3`. */
   returnTo?: string;
 }
@@ -74,6 +82,11 @@ const asThesis = oneOf<CampaignExtractionStatus>({
   withheld_extraction_failed: true,
   withheld_input_too_large: true,
   skipped_empty_scope: true,
+});
+
+const asSort = oneOf<SortColumn>({
+  pair: true, overlapPct: true, sharedHoldingCount: true,
+  issuerName: true, distinctOfficerCount: true, totalUsd: true, totalShares: true, status: true, windowEndDate: true,
 });
 
 function asText(value: unknown): string | undefined {
@@ -148,6 +161,9 @@ export function validateWorkspaceSearch(raw: Record<string, unknown>): Workspace
     edge: asText(raw.edge),
     manager: asCik(raw.manager),
     issuer: asCik(raw.issuer),
+    sort: asSort(raw.sort),
+    dir: raw.dir === 'asc' || raw.dir === 'desc' ? raw.dir : undefined,
+    hideGraph: asBoolean(raw.hideGraph) || undefined,
     returnTo: asInternalPath(raw.returnTo),
   };
 }
@@ -156,24 +172,36 @@ export function validateWorkspaceSearch(raw: Record<string, unknown>): Workspace
 // Pinned snapshot: the release captured on first load, shared across tabs
 // ---------------------------------------------------------------------------
 
+/** The snapshot on screen against the one the server serves. */
+export interface LatestSnapshot {
+  shown: string | undefined;
+  current: string | undefined;
+  /**
+   * The verified latest snapshot is not the one on screen, or is the same one served again at a later
+   * sequence, and the user has not dismissed that yet.
+   */
+  changed: boolean;
+  loading: boolean;
+  loadFailed: boolean;
+  /** Times the snapshot on screen was loaded again under the same ID. */
+  reloads: number;
+  /** Moves the whole screen to the latest snapshot at once, or leaves it as it is. */
+  load: () => void;
+  dismiss: () => void;
+}
+
 interface PinnedRelease {
+  latest: LatestSnapshot;
+  /** The server says that nothing may be read, and no snapshot is on screen yet. Views show no answer, not even a good one. */
+  withheld: boolean;
   sourceMode: SnapshotSourceMode | undefined;
   filingCoverage: FilingCoverage | null;
-  capturedReleaseId: string | null;
   setCapturedReleaseId: (releaseId: string | null) => void;
+  /** The latest 13F quarter the reader last saw on /overlap. The address does not name it, so a pair of it looks like a link. */
+  latestQuarter: RefObject<string | undefined>;
 }
 
 export const PinnedReleaseContext = createContext<PinnedRelease | null>(null);
-
-/** Preserve filter results only when the requested release is already known and unchanged. */
-export function keepSnapshotData<T extends { kind: 'ok'; envelope: { releaseId: string } } | { kind: 'no_release' | 'evicted' }>(
-  previous: T | undefined,
-  releaseId: string | undefined,
-): T | undefined {
-  // Keep expired-release recovery controls while the unpinned request runs.
-  if (previous?.kind === 'evicted' && releaseId === undefined) return previous;
-  return previous?.kind === 'ok' && previous.envelope.releaseId === releaseId ? previous : undefined;
-}
 
 export function usePinnedRelease(): PinnedRelease {
   const value = useContext(PinnedReleaseContext);

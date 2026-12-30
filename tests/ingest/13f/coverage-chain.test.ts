@@ -5,8 +5,8 @@ import {
   type Form13fFilingRawInput,
 } from '../../../src/shared/contracts.ts';
 import {
-  filterPost2023Filings,
   reconcileManagerQuarterChain,
+  scope13fFilings,
   transitionCoverageStatus,
 } from '../../../src/ingest/13f/coverage-chain.ts';
 
@@ -164,15 +164,14 @@ describe('reconcileManagerQuarterChain', () => {
   });
 });
 
-describe('filterPost2023Filings', () => {
+describe('scope13fFilings', () => {
   it('keeps only filings with period and filing date on or after 2023-01-03', () => {
     const pre = filing(0, { periodOfReport: '2022-12-31', filingDate: '2023-02-14' });
     const preFiled = filing(1, { periodOfReport: '2023-03-31', filingDate: '2023-01-02' });
     const post = filing(2, { periodOfReport: '2023-03-31', filingDate: '2023-05-15' });
     const boundary = filing(3, { periodOfReport: '2023-01-03', filingDate: '2023-01-03' });
-    const result = filterPost2023Filings([pre, preFiled, post, boundary]);
+    const result = scope13fFilings([pre, preFiled, post, boundary]);
     expect(result.included).toEqual([post, boundary]);
     expect(result.excluded).toEqual([pre, preFiled]);
-    expect(result.excludedCount).toBe(2);
   });
 });

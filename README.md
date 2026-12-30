@@ -84,9 +84,11 @@ Open [the local demo](http://127.0.0.1:4173/) and select **Guided tour** for thr
 
 For the full application, start with [the configuration template](.env.example) and [the refresh guide](docs/refresh.md). Use separate read and publish connections for hosted Postgres. SEC requests require a configured `SEC_USER_AGENT` with contact information. Keep credentials and contact details out of Git.
 
+If the app says "No filings are available right now", the server is not serving a snapshot. On a new database, collect filings with `pnpm ingest`, then publish a snapshot with `pnpm build`.
+
 Check the target database before running `pnpm refresh`, which publishes to the configured database. With a local snapshot in place, `pnpm dev` starts Hono on port 3001 and Vite on port 5173. Run `pnpm typecheck && pnpm test` for offline checks and `pnpm build:web` for the hosted web bundle.
 
-See [SEC validation](docs/sec-validation.md), [refresh monitoring and rollback](docs/operations.md), [provider evaluation](docs/ai-evaluation.md) and [release verification](docs/release.md).
+See [SEC validation](docs/sec-validation.md), [refresh monitoring and rollback](docs/operations.md), [protected publication](docs/publication.md), [provider evaluation](docs/ai-evaluation.md) and [release verification](docs/release.md).
 
 ## Data and limitations
 

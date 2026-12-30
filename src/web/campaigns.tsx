@@ -1,6 +1,6 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { getRouteApi, useNavigate } from '@tanstack/react-router';
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { getRouteApi } from '@tanstack/react-router';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode } from 'react';
 import type {
   ApiEnvelope,
   CampaignDetail,
@@ -17,7 +17,8 @@ import type {
 } from '../shared/contracts.ts';
 import { fetchCampaignDetail, fetchCampaigns, type CampaignsResult } from './api/client.ts';
 import { DetailPanel } from './detail-panel.tsx';
-import { FilterSelect, PinnedSnapshot, ResultsMeta, SearchField } from './filters.tsx';
+import { FilterGroup, FilterSelect, PinnedSnapshot, ResultsMeta, SearchField, NoReleaseCard, ReplacedCard, NO_FILINGS } from './filters.tsx';
+import { Icon } from './icons.tsx';
 import { Item4DiffView, diffSelection } from './diff-view.tsx';
 import {
   ACTION_STANCE_LABEL,
@@ -44,14 +45,17 @@ import {
   UNCERTAINTY_LABEL,
   plural,
 } from './format.ts';
-import { PivotIssuerButton, TickerPivotBar } from './pivot-bar.tsx';
-import { keepSnapshotData, usePinnedRelease, type DetailTab, type ExhibitWarningFilter, type WorkspaceSearch } from './state.ts';
+import { PivotIssuerButton, TickerPivotBar, tickerPivotQuery } from './pivot-bar.tsx';
+import { useSearchDraft, useSetSearch } from './search.ts';
+import { ServerError, snapshotQuery, useSnapshotList, type ViewLoader } from './snapshot.tsx';
+import { usePinnedRelease, type DetailTab, type ExhibitWarningFilter, type WorkspaceSearch } from './state.ts';
 import { EdgarLink } from './ui/edgar-link.tsx';
 import { FilterChipBar } from './ui/filter-chip-bar.tsx';
+import { LoadingTable } from './ui/loading-table.tsx';
 import { StatCard } from './ui/metrics.tsx';
+import { ParagraphText } from './ui/paragraph-text.tsx';
 
 const rootApi = getRouteApi('__root__');
-const SEARCH_DEBOUNCE_MS = 250;
 
 const UNCERTAINTY_OPTIONS: { value: CampaignUncertaintyState | undefined; label: string }[] = [
   { value: undefined, label: 'All' },
@@ -87,135 +91,106 @@ const THESIS_OPTIONS: { value: CampaignExtractionStatus | undefined; label: stri
   })),
 ];
 
-/** Filings in disclosure order: SEC acceptance instant, then amendment number, then accession. */
-function sortFilings(filings: readonly CampaignFiling[]): CampaignFiling[] {
-  return [...filings].sort((a, b) => {
-    const ta = Date.parse(a.edgarAcceptanceTime);
-    const tb = Date.parse(b.edgarAcceptanceTime);
-    const byTime = Number.isNaN(ta) || Number.isNaN(tb) ? a.edgarAcceptanceTime.localeCompare(b.edgarAcceptanceTime) : ta - tb;
-    return byTime || a.amendmentNo - b.amendmentNo || a.accession.localeCompare(b.accession);
-  });
-}
+const COLUMNS = ['Latest filed', 'Issuer', 'Lead activist', 'Filings', 'Evidence scope', 'Exhibits', 'Thesis'];
 
 // ---------------------------------------------------------------------------
 // Workspace
 // ---------------------------------------------------------------------------
 
-function useCampaignSearch() {
-  const navigate = useNavigate();
-  return (patch: Partial<WorkspaceSearch>) =>
-    void navigate({
-      to: '.',
-      search: (prev: WorkspaceSearch) => {
-        if ('campaign' in patch && patch.campaign !== prev.campaign) {
-          const { tab, citation, base, compare, mode, ...filters } = prev;
-          return { ...filters, ...patch };
-        }
-        return { ...prev, ...patch };
-      },
-      replace: true,
-      resetScroll: false,
-    });
+const campaignsParams = (search: WorkspaceSearch, releaseId: string | undefined): CampaignsQueryOptions => ({
+  releaseId,
+  q: search.q,
+  uncertaintyState: search.uncertainty,
+  hasExhibitWarning: search.exhibitWarning,
+  extractionStatus: search.thesis,
+  issuer: search.issuer,
+});
+
+const campaignsQuery = (params: CampaignsQueryOptions) =>
+  snapshotQuery<CampaignsResult>(params.releaseId, ['campaigns', params], (signal) => fetchCampaigns(params, signal));
+
+const campaignQuery = (campaignKey: string, releaseId: string) =>
+  snapshotQuery(releaseId, ['campaign', campaignKey, releaseId], (signal) => fetchCampaignDetail(campaignKey, { releaseId }, signal));
+
+/** The campaign whose thesis is summarized under the list: the chosen one if it has a verified thesis, or the first that does. */
+function previewCampaign(rows: CampaignsListData['campaigns'], chosenKey: string | undefined) {
+  const verified = rows.filter((row) => row.extractionStatus === 'citations_valid' && row.catalystCount > 0);
+  return verified.find((row) => row.campaignKey === chosenKey) ?? verified[0];
 }
+
+/** Drops a citation or a comparison that this version of the campaign no longer has. */
+function keepSelections(search: WorkspaceSearch, { extraction, filings, historyParagraphs, currentActiveEvidence }: CampaignDetail): WorkspaceSearch {
+  const has = (accession?: string) => filings.some((filing) => filing.accession === accession);
+  const cited = extraction.catalysts.some(({ paragraphIds }) => paragraphIds.includes(search.citation!))
+    && [...historyParagraphs, ...currentActiveEvidence].some(({ id }) => id === search.citation);
+  const next = { ...search };
+  if (!cited) delete next.citation;
+  if (!has(search.base) || !has(search.compare)) {
+    delete next.base;
+    delete next.compare;
+  }
+  return Object.keys(next).length === Object.keys(search).length ? search : next;
+}
+
+export const loadCampaigns: ViewLoader = async (search, releaseId, read) => {
+  const [list, detail] = await Promise.all([
+    read(campaignsQuery(campaignsParams(search, releaseId))),
+    search.campaign && read(campaignQuery(search.campaign, releaseId)),
+    search.issuer && read(tickerPivotQuery(search.issuer, releaseId)),
+  ]);
+  const next = !detail ? search : detail.kind === 'not_found' ? { ...search, campaign: undefined } : keepSelections(search, detail.envelope.data);
+  const preview = previewCampaign(list.envelope.data.campaigns, next.campaign);
+  if (preview && preview.campaignKey !== next.campaign) await read(campaignQuery(preview.campaignKey, releaseId));
+  return next;
+};
 
 export function CampaignsWorkspace(): ReactElement {
   const search: WorkspaceSearch = rootApi.useSearch();
-  const setSearch = useCampaignSearch();
-  const queryClient = useQueryClient();
-  const { capturedReleaseId, setCapturedReleaseId } = usePinnedRelease();
+  const setSearch = useSetSearch();
+  const { latest, withheld } = usePinnedRelease();
+  const { loading: isRefreshingLatest, load: refreshToLatest } = latest;
 
-  // --- Search box: local draft, debounced into the URL ------------------------
-  const [draft, setDraft] = useState(search.q ?? '');
-  const [highlightedKey, setHighlightedKey] = useState<string>();
-  const pushedQ = useRef(search.q);
-  useEffect(() => {
-    if (search.q !== pushedQ.current) {
-      pushedQ.current = search.q;
-      setDraft(search.q ?? '');
-    }
-  }, [search.q]);
-  useEffect(() => {
-    const next = draft.trim() === '' ? undefined : draft;
-    if (next === search.q) return;
-    const timer = setTimeout(() => {
-      pushedQ.current = next;
-      setSearch({ q: next });
-    }, SEARCH_DEBOUNCE_MS);
-    return () => clearTimeout(timer);
-  }, [draft, search.q]);
+  const [highlighted, setHighlighted] = useState<{ releaseId: string | undefined; campaignKey: string }>();
+  const { draft, type, clear } = useSearchDraft(search.q, setSearch);
 
   // --- Campaign list against the pinned snapshot ------------------------------
-  const urlReleaseId = search.releaseId;
-  const params: CampaignsQueryOptions = {
-    releaseId: urlReleaseId ?? capturedReleaseId ?? undefined,
-    q: search.q,
-    uncertaintyState: search.uncertainty,
-    hasExhibitWarning: search.exhibitWarning,
-    extractionStatus: search.thesis,
-    issuer: search.issuer,
-  };
-  const campaigns = useQuery<CampaignsResult>({
-    queryKey: ['campaigns', params],
-    queryFn: ({ signal }) => fetchCampaigns(params, signal),
-    placeholderData: (previous) => keepSnapshotData(previous, params.releaseId),
-    refetchInterval: (query) => (query.state.data?.kind === 'no_release' ? 30_000 : false),
-  });
-  const result: CampaignsResult | undefined = campaigns.data;
+  const campaigns = useSnapshotList((releaseId) => campaignsQuery(campaignsParams(search, releaseId)));
+  const { result } = campaigns;
 
   const [lastOk, setLastOk] = useState<ApiEnvelope<CampaignsListData> | null>(null);
   useEffect(() => {
     if (result?.kind !== 'ok' || campaigns.isPlaceholderData) return;
     setLastOk(result.envelope);
-    if (!urlReleaseId && capturedReleaseId === null) {
-      // Pin the first snapshot we read so later filters and drill-downs stay consistent.
-      queryClient.setQueryData(['campaigns', { ...params, releaseId: result.envelope.releaseId }], result);
-      setCapturedReleaseId(result.envelope.releaseId);
-    }
-  }, [result, campaigns.isPlaceholderData, urlReleaseId, capturedReleaseId]);
+  }, [result, campaigns.isPlaceholderData]);
 
   const conflict = result?.kind === 'evicted' ? result.conflict : null;
   const envelope = result?.kind === 'ok'
     ? result.envelope
-    : conflict && lastOk?.releaseId === params.releaseId && params.releaseId === conflict.requestedReleaseId ? lastOk : null;
-
-  const isRefreshingLatest = !urlReleaseId && capturedReleaseId === null && campaigns.isFetching;
-
-  const refreshToLatest = () => {
-    if (isRefreshingLatest) return;
-    queryClient.removeQueries({
-      queryKey: ['campaigns'],
-      predicate: (query) => (query.queryKey[1] as CampaignsQueryOptions | undefined)?.releaseId === undefined,
-    });
-    setCapturedReleaseId(null);
-    if (urlReleaseId) setSearch({ releaseId: undefined });
-    void queryClient.invalidateQueries({ queryKey: ['release', 'current'] });
-  };
+    : conflict && lastOk?.releaseId === latest.shown && latest.shown === conflict.requestedReleaseId ? lastOk : null;
 
   const filters = [
-    { label: 'Search', value: search.q && `“${search.q}”`, remove: () => { setDraft(''); setSearch({ q: undefined }); } },
+    { label: 'Search', value: search.q && `“${search.q}”`, remove: () => { clear(); setSearch({ q: undefined }); } },
     { label: 'Evidence scope', value: search.uncertainty && scopeLabel(search.uncertainty), remove: () => setSearch({ uncertainty: undefined }) },
     { label: 'Exhibits', value: search.exhibitWarning && EXHIBIT_WARNING_LABEL[search.exhibitWarning], remove: () => setSearch({ exhibitWarning: undefined }) },
     { label: 'Thesis', value: search.thesis && THESIS_FILTER_LABEL[search.thesis], remove: () => setSearch({ thesis: undefined }) },
   ];
   const hasFilters = filters.some(({ value }) => value);
   const resetFilters = () => {
-    setDraft('');
-    pushedQ.current = undefined;
+    clear();
     setSearch({ q: undefined, uncertainty: undefined, exhibitWarning: undefined, thesis: undefined });
   };
 
   // --- Render ------------------------------------------------------------------
-  if (result?.kind === 'no_release') return <NoReleaseCard />;
+  if (withheld || result?.kind === 'no_release') return <NoReleaseCard />;
 
   const rows = envelope?.data.campaigns ?? [];
-  const verified = rows.filter((row) => row.extractionStatus === 'citations_valid' && row.catalystCount > 0);
-  const preview = verified.find((row) => row.campaignKey === (search.campaign ?? highlightedKey)) ?? verified[0];
+  const preview = previewCampaign(rows, search.campaign ?? (highlighted?.releaseId === latest.shown ? highlighted?.campaignKey : undefined));
 
   return (
     <div className="workspace campaigns">
       <div className="workspace__primary">
         <section className="page-heading">
-          <h1>13D Campaigns</h1>
+          <h1>13D campaigns</h1>
           <p>
             Track activist stakes, changes in purpose and evidence across Schedule 13D amendments.
           </p>
@@ -225,47 +200,31 @@ export function CampaignsWorkspace(): ReactElement {
           <TickerPivotBar
             issuerCik={search.issuer}
             activePillar="13d"
-            releaseId={envelope?.releaseId ?? params.releaseId}
+            releaseId={envelope?.releaseId ?? latest.shown}
             returnTo={search.returnTo}
             onClear={() => setSearch({ issuer: undefined, returnTo: undefined, campaign: undefined })}
           />
         )}
 
-        {conflict && (
-          <div className="banner banner--warning" role="alert" data-testid="banner-release-expired">
-            <div>
-              <strong>This snapshot has been replaced.</strong>{' '}
-              Snapshot {shortReleaseId(conflict.requestedReleaseId)} is no longer
-              available
-              {conflict.currentReleaseId ? (
-                <>
-                  ; the latest is {shortReleaseId(conflict.currentReleaseId)}
-                </>
-              ) : null}
-              . Your search, filters and selected campaign are kept.
-            </div>
-            <button type="button" className="button button--primary" disabled={isRefreshingLatest} onClick={refreshToLatest}>
-              {isRefreshingLatest ? 'Loading latest…' : 'Load latest snapshot'}
-            </button>
-          </div>
-        )}
+        {conflict && <ReplacedCard loading={isRefreshingLatest} onLoad={refreshToLatest} />}
 
-        {envelope && <CampaignKpis summary={envelope.data.summary} />}
+        {envelope ? <CampaignKpis summary={envelope.data.summary} />
+          : campaigns.isPending && <details className="campaign-summary" aria-hidden="true"><summary>&nbsp;</summary></details>}
 
         <div className="toolbar" role="search">
           <SearchField
             label="Search campaigns"
             placeholder="Issuer, ticker, CIK or activist"
             value={draft}
-            onChange={setDraft}
+            onChange={type}
           />
-          <FilterSelect
+          <FilterGroup
             label="Evidence scope"
             options={UNCERTAINTY_OPTIONS}
             value={search.uncertainty}
             onChange={(value) => setSearch({ uncertainty: value })}
           />
-          <FilterSelect
+          <FilterGroup
             label="Exhibit warnings"
             options={EXHIBIT_WARNING_OPTIONS}
             value={search.exhibitWarning}
@@ -277,7 +236,7 @@ export function CampaignsWorkspace(): ReactElement {
             value={search.thesis}
             onChange={(value) => setSearch({ thesis: value })}
           />
-          <PinnedSnapshot onReturn={refreshToLatest} />
+          {!conflict && <PinnedSnapshot />}
         </div>
 
         {hasFilters && rows.length > 0 && <FilterChipBar filters={filters} onClear={resetFilters} />}
@@ -293,9 +252,9 @@ export function CampaignsWorkspace(): ReactElement {
             {rows.length > 0 ? (
               <CampaignTable
                 campaigns={rows}
-                selectedKey={search.campaign ?? preview?.campaignKey}
+                selectedKey={search.campaign}
                 onSelect={(campaignKey) => {
-                  setHighlightedKey(campaignKey);
+                  setHighlighted({ releaseId: latest.shown, campaignKey });
                   setSearch({ campaign: campaignKey });
                 }}
               />
@@ -322,32 +281,21 @@ export function CampaignsWorkspace(): ReactElement {
         ) : campaigns.isError ? (
           <div className="empty-card" role="alert">
             <h2>Campaigns could not be loaded</h2>
-            <p>{campaigns.error.message}</p>
-            <button type="button" className="button" onClick={() => void campaigns.refetch()}>
-              Try again
-            </button>
+            <ServerError retry={() => void campaigns.refetch()} />
           </div>
-        ) : conflict ? (
-          <div className="empty-card" data-testid="empty-release-expired">
-            <h2>Snapshot no longer available</h2>
-            <p>
-              Snapshot {shortReleaseId(conflict.requestedReleaseId)} is no longer retained.
-              Load the latest snapshot to view current campaigns with your filters kept.
-            </p>
-            <button type="button" className="button button--primary" disabled={isRefreshingLatest} onClick={refreshToLatest}>
-              {isRefreshingLatest ? 'Loading latest…' : 'Load latest snapshot'}
-            </button>
-          </div>
-        ) : campaigns.isPending ? (
-          <div className="empty-card empty-card--loading" role="status" aria-busy="true">
-            Loading campaigns…
-          </div>
+        ) : conflict ? null : campaigns.isPending ? (
+          <>
+            <div className="results-meta" aria-hidden="true">&nbsp;</div>
+            <LoadingTable label="Loading campaigns…" columns={COLUMNS} />
+          </>
         ) : null}
 
         {preview && envelope && !conflict && (
           <ThesisPreview
             campaignKey={preview.campaignKey}
             releaseId={envelope.releaseId}
+            label={search.campaign || highlighted ? undefined
+              : preview === rows[0] ? 'Latest campaign' : 'Latest campaign with a verified thesis'}
             onOpen={() => setSearch({ campaign: preview.campaignKey })}
           />
         )}
@@ -444,7 +392,7 @@ function CampaignKpis({ summary }: { summary: CampaignsListData['summary'] }) {
   return (
     <details className="campaign-summary">
       <summary>
-        All issuers in this snapshot · {plural(summary.totalCampaigns, 'campaign', 'campaigns')} · {formatCount(summary.withExhibitWarningsCount)} with exhibit warnings
+        All issuers: {plural(summary.totalCampaigns, 'campaign', 'campaigns')}, {formatCount(summary.withExhibitWarningsCount)} with exhibit warnings
       </summary>
       <dl className="kpis" aria-label="Campaign summary">
         {cells.map((cell) => (
@@ -512,9 +460,9 @@ function CampaignTable({
               >
                 <td data-label="Latest filed" className="tabular nowrap">{formatFiledDate(campaign.latestFilingDate)}</td>
                 <td>
-                  <div className="issuer">{campaign.issuerName}</div>
+                  <div className="issuer result-name">{campaign.issuerName}</div>
                   <div className="subtle mono">
-                    {campaign.ticker ? `${campaign.ticker} · ` : ''}CIK {campaign.issuerCik}{' '}
+                    {campaign.ticker ? `${campaign.ticker}, ` : ''}CIK {campaign.issuerCik}{' '}
                     <PivotIssuerButton
                       pathname="/campaigns"
                       issuerCik={campaign.issuerCik}
@@ -527,8 +475,7 @@ function CampaignTable({
                   <div className="nowrap">
                     <span>{formatFormLabel(campaign.latestFormType, campaign.latestAmendmentNo)}</span>
                     <span className="subtle">
-                      {' '}
-                      · {plural(campaign.filingCount, 'filing', 'filings')}
+                      , {plural(campaign.filingCount, 'filing', 'filings')}
                     </span>
                   </div>
                   {campaign.has13gSwitch && (
@@ -561,6 +508,7 @@ function CampaignTable({
                 </td>
                 <td className="nowrap">
                   <EdgarLink url={campaign.latestEdgarUrl} label="SEC EDGAR ↗" />
+                  <Icon name="right" size={16} />
                 </td>
               </tr>
             );
@@ -571,45 +519,18 @@ function CampaignTable({
   );
 }
 
-function NoReleaseCard() {
-  return (
-    <div className="onboarding" data-testid="empty-no-release">
-      <h1>No filing snapshot has been published yet</h1>
-      <p>
-        13D campaigns are read from a published snapshot of SEC filings. Once one is built, campaigns, amendment
-        changes and ownership will appear here automatically.
-      </p>
-      <ol>
-        <li>
-          Collect filings with <code>pnpm ingest</code>.
-        </li>
-        <li>
-          Publish a snapshot with <code>pnpm build</code>.
-        </li>
-      </ol>
-      <p className="subtle">This page checks for a new snapshot every 30 seconds.</p>
-    </div>
-  );
-}
-
 // ---------------------------------------------------------------------------
 // Campaign detail
 // ---------------------------------------------------------------------------
 
-function useCampaignDetail(campaignKey: string, releaseId: string) {
-  return useQuery({
-    queryKey: ['campaign', campaignKey, releaseId],
-    queryFn: ({ signal }) => fetchCampaignDetail(campaignKey, { releaseId }, signal),
-  });
-}
-
-function ThesisPreview({ campaignKey, releaseId, onOpen }: {
+function ThesisPreview({ campaignKey, releaseId, label, onOpen }: {
   campaignKey: string;
   releaseId: string;
+  label: string | undefined;
   onOpen: () => void;
 }) {
   const { sourceMode } = usePinnedRelease();
-  const { data } = useCampaignDetail(campaignKey, releaseId);
+  const { data } = useQuery(campaignQuery(campaignKey, releaseId));
   if (data?.kind !== 'ok') return null;
   const { campaign, extraction, currentActiveEvidence, historyParagraphs } = data.envelope.data;
   const lead = extraction.catalysts[0];
@@ -618,6 +539,7 @@ function ThesisPreview({ campaignKey, releaseId, onOpen }: {
   const paragraph = currentActiveEvidence.find((p) => p.id === citation) ?? historyParagraphs.find((p) => p.id === citation);
   return (
     <section className="thesis-preview" aria-label="Thesis preview">
+      {label && <p className="subtle thesis-preview__label">{label}</p>}
       <div className="thesis-panel__head">
         <h2>{shortManagerName(campaign.leadActivistName)}’s thesis for {campaign.issuerName}</h2>
         {sourceMode === 'sample_fixtures' && <span className="subtle">Sample thesis</span>}
@@ -629,7 +551,7 @@ function ThesisPreview({ campaignKey, releaseId, onOpen }: {
       <footer>
         {citation && <span className="subtle">{formatParagraphCitation(paragraph, citation)}</span>}
         <button type="button" className="button" onClick={onOpen}>
-          {campaign.filingCount > 1 ? 'Compare amendments' : 'View campaign'} →
+          {campaign.filingCount > 1 ? 'Compare amendments' : 'View campaign'}
         </button>
       </footer>
     </section>
@@ -649,7 +571,7 @@ function CampaignDetailPanel({
   onLoadLatest: () => void;
   onClose: () => void;
 }) {
-  const detail = useCampaignDetail(campaignKey, releaseId);
+  const detail = useQuery(campaignQuery(campaignKey, releaseId));
   const result = detail.data;
 
   let body: ReactElement;
@@ -663,26 +585,23 @@ function CampaignDetailPanel({
     );
   } else if (result?.kind === 'evicted') {
     body = (
-      <DetailMessage title="Snapshot no longer available">
-        <p>The snapshot this campaign was read from has been replaced. Load the latest snapshot to continue.</p>
+      <DetailMessage title="This version of the data is no longer available">
+        <p>Your search and filters are kept.</p>
         <button type="button" className="button button--primary" disabled={isRefreshingLatest} onClick={onLoadLatest}>
-          {isRefreshingLatest ? 'Loading latest…' : 'Load latest snapshot'}
+          {isRefreshingLatest ? 'Loading latest…' : 'Load latest data'}
         </button>
       </DetailMessage>
     );
   } else if (result?.kind === 'no_release') {
     body = (
-      <DetailMessage title="No snapshot published">
-        <p>{result.message}</p>
+      <DetailMessage title={NO_FILINGS}>
+        <p>This page checks again every 30 seconds.</p>
       </DetailMessage>
     );
   } else if (detail.isError) {
     body = (
       <DetailMessage title="This campaign could not be loaded">
-        <p>{detail.error.message}</p>
-        <button type="button" className="button" onClick={() => void detail.refetch()}>
-          Try again
-        </button>
+        <ServerError retry={() => void detail.refetch()} />
       </DetailMessage>
     );
   } else {
@@ -695,14 +614,15 @@ function CampaignDetailPanel({
 
   return (
     <DetailPanel
-      label="Campaign detail"
+      label="13D campaign"
+      subject={result?.kind === 'ok' ? result.envelope.data.campaign.issuerName : undefined}
       closeLabel="Close campaign detail"
       testId="campaign-detail"
       contentClassName="campaign-detail"
       onClose={onClose}
       wide
     >
-      <PinnedSnapshot onReturn={onLoadLatest} />
+      <PinnedSnapshot />
       {body}
     </DetailPanel>
   );
@@ -724,10 +644,13 @@ type InspectParagraph = (paragraphId: string, trigger: HTMLButtonElement) => voi
 
 function CampaignDetailBody({ detail }: { detail: CampaignDetail }) {
   const { campaign } = detail;
-  const filings = useMemo(() => sortFilings(detail.filings), [detail.filings]);
+  // In the release's own order, which the evidence was built from.
+  const { filings } = detail;
   const exhibitCount = filings.reduce((total, filing) => total + filing.exhibits.length, 0);
   const search = rootApi.useSearch();
-  const setSearch = useCampaignSearch();
+  // Everything chosen inside the open panel replaces, so one Back closes it.
+  const changeSearch = useSetSearch();
+  const setSearch = (patch: Partial<WorkspaceSearch>) => changeSearch(patch, { replace: true });
   const tab = search.tab ?? 'diff';
   const setTab = (tab: DetailTab) => setSearch({ tab });
   const comparison = diffSelection(filings, search, setSearch);
@@ -769,7 +692,7 @@ function CampaignDetailBody({ detail }: { detail: CampaignDetail }) {
     { id: 'diff', label: 'Item 4 changes' },
     {
       id: 'evidence',
-      label: `Evidence (${formatCount(detail.currentActiveEvidence.length)} current · ${formatCount(detail.historyParagraphs.length)} history)`,
+      label: `Evidence (${formatCount(detail.currentActiveEvidence.length)} current, ${formatCount(detail.historyParagraphs.length)} history)`,
     },
     { id: 'filings', label: `Filings & ownership (${formatCount(filings.length)})` },
     { id: 'exhibits', label: `Exhibits (${formatCount(exhibitCount)})` },
@@ -788,10 +711,9 @@ function CampaignDetailBody({ detail }: { detail: CampaignDetail }) {
     <>
       <header className="campaign-detail__header">
         <div>
-          <div className="drawer__eyebrow">Schedule 13D campaign</div>
           <h2>{campaign.issuerName}</h2>
           <div className="campaign-detail__ids subtle mono">
-            {campaign.ticker ? `${campaign.ticker} · ` : ''}CIK {campaign.issuerCik}
+            {campaign.ticker ? `${campaign.ticker}, ` : ''}CIK {campaign.issuerCik}
           </div>
           <div className="campaign-detail__activist">
             Lead activist: <strong>{campaign.leadActivistName}</strong>
@@ -857,6 +779,7 @@ function UncertaintyCallout({ campaign, filings }: { campaign: CampaignSummary; 
     .find(
       (filing) =>
         filing.classificationBranch === 'indeterminate' ||
+        filing.classificationBranch === 'initial' ||
         (filing.classificationBranch === 'partial_restatement' && filing.resolvedTargetParagraphId === null),
     );
   return (
@@ -865,8 +788,8 @@ function UncertaintyCallout({ campaign, filings }: { campaign: CampaignSummary; 
       <ul>
         {trigger && (
           <li>
-            {formatFormLabel(trigger.formType, trigger.amendmentNo)}, filed {formatFiledDate(trigger.filingDate)}, changed
-            earlier disclosure text, but the paragraph it replaced could not be identified with certainty.
+            {formatFormLabel(trigger.formType, trigger.amendmentNo)}, filed {formatFiledDate(trigger.filingDate)}, leaves it
+            unclear which disclosure text still applies. The reason is under Filings &amp; ownership.
           </li>
         )}
         {campaign.preXmlLegacyBase && (
@@ -876,12 +799,12 @@ function UncertaintyCallout({ campaign, filings }: { campaign: CampaignSummary; 
           </li>
         )}
         {!trigger && !campaign.preXmlLegacyBase && (
-          <li>An earlier amendment's target paragraph could not be determined with certainty.</li>
+          <li>An earlier filing leaves it unclear which disclosure text still applies.</li>
         )}
       </ul>
       <p>
-        Until the filer submits a full restatement, Current Active Evidence shows only paragraphs verified as new
-        additions. Earlier paragraphs are preserved in Permanent History and marked as unverified prior state.
+        Until the filer submits a full restatement, Current active evidence shows only paragraphs verified as new
+        additions. Earlier paragraphs are preserved in Permanent history and marked as unverified prior state.
       </p>
     </div>
   );
@@ -949,7 +872,7 @@ function ThesisPanel({ detail, onInspect }: { detail: CampaignDetail; onInspect:
         {status === 'citations_valid' && (
           <span className="thesis-panel__meta subtle">
             {catalystCountLabel(extraction.catalysts.length)}
-            {extraction.extractedAt && <> · Extracted {formatDateTime(extraction.extractedAt)}</>}
+            {extraction.extractedAt && <>, extracted {formatDateTime(extraction.extractedAt)}</>}
           </span>
         )}
       </div>
@@ -997,7 +920,7 @@ function CatalystCard({
                 </button>
               ) : (
                 <span className="citation-chip__label" title={`Citation ${paragraphId}`}>
-                  {label} · Text unavailable
+                  {label}, text unavailable
                 </span>
               )}
               {paragraph?.edgarUrl && <EdgarLink url={paragraph.edgarUrl} label="SEC EDGAR ↗" />}
@@ -1045,11 +968,11 @@ function EvidenceScope({
   return (
     <div className="evidence-scope" data-testid="evidence-scope-section">
       <section className="evidence-scope__panel" data-testid="current-evidence" aria-labelledby="current-evidence-title">
-        <h3 id="current-evidence-title">Current Active Evidence ({formatCount(current.length)})</h3>
+        <h3 id="current-evidence-title">Current active evidence ({formatCount(current.length)})</h3>
         {uncertain && (
           <p className="evidence-scope__note">
-            Showing verified incremental additions only — unverified prior base paragraphs are separated into Permanent
-            History.
+            Showing verified incremental additions only. Unverified prior base paragraphs are separated into Permanent
+            history.
           </p>
         )}
         {current.length > 0 ? (
@@ -1069,7 +992,7 @@ function EvidenceScope({
         )}
       </section>
       <section className="evidence-scope__panel" data-testid="permanent-history" aria-labelledby="permanent-history-title">
-        <h3 id="permanent-history-title">Permanent History ({formatCount(history.length)})</h3>
+        <h3 id="permanent-history-title">Permanent history ({formatCount(history.length)})</h3>
         <p className="evidence-scope__note evidence-scope__note--plain">
           Every paragraph ever disclosed in this campaign, oldest first. Nothing is deleted when an amendment replaces it.
         </p>
@@ -1136,7 +1059,7 @@ function ParagraphCard({
         )}
         {!isCleanExhibitQuality(paragraph.parseQuality) && <ExhibitQualityBadge quality={paragraph.parseQuality} />}
       </div>
-      <p id={quoteId} className="paragraph__text">{paragraph.text}</p>
+      <ParagraphText id={quoteId} text={paragraph.text} />
       {paragraph.edgarUrl && <EdgarLink url={paragraph.edgarUrl} label="Source on SEC EDGAR ↗" />}
       {anchor && origin && (
         <button
@@ -1181,7 +1104,10 @@ function FilingTimeline({ filings }: { filings: CampaignFiling[] }) {
             </div>
             <div>
               <dt>Accepted by SEC</dt>
-              <dd className="tabular">{formatDateTime(filing.edgarAcceptanceTime)}</dd>
+              <dd className="tabular">
+                {/* What the parser fills in when the filing gives no time. */}
+                {filing.edgarAcceptanceTime === `${filing.filingDate}T00:00:00Z` ? 'Time not known' : formatDateTime(filing.edgarAcceptanceTime)}
+              </dd>
             </div>
             <div>
               <dt>Accession</dt>

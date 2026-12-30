@@ -3,6 +3,7 @@
  * React UI. Runtime-agnostic: no Node or DOM imports, so both tsconfig projects can use it.
  */
 import { z } from 'zod';
+import type { GuestRelease } from './publication.ts';
 
 const Sha256Schema = z.string().regex(/^[0-9a-f]{64}$/, 'expected lowercase hex SHA-256');
 const IsoDateTimeSchema = z.iso.datetime({ offset: true });
@@ -30,7 +31,7 @@ const FilingDateRangeSchema = z.object({ earliest: z.iso.date(), latest: z.iso.d
   ({ earliest, latest }) => earliest <= latest,
   { message: 'Latest filing date must be on or after the earliest filing date' },
 );
-const FilingCoverageSchema = z.object({
+export const FilingCoverageSchema = z.object({
   schedule13d: FilingDateRangeSchema.nullable(),
   form4: FilingDateRangeSchema.nullable(),
   form13f: FilingDateRangeSchema.nullable(),
@@ -61,13 +62,6 @@ export type ReleaseManifest = z.infer<typeof ReleaseManifestSchema>;
 export interface SnapshotMetadata {
   sourceMode: SnapshotSourceMode;
   filingCoverage: FilingCoverage | null;
-}
-
-export function snapshotMetadata(manifest: Pick<ReleaseManifest, 'sourceMode' | 'filingCoverage'>): SnapshotMetadata {
-  return {
-    sourceMode: manifest.sourceMode ?? 'unknown',
-    filingCoverage: manifest.filingCoverage ?? null,
-  };
 }
 
 /** Contents of data/releases/current.json. */
@@ -138,10 +132,9 @@ export interface ApiEnvelope<T> {
   data: T;
 }
 
-/** HTTP 409 body: a `?releaseId=` drill-down asked for a release that was pruned. */
+/** HTTP 409 body: `?releaseId=` asked for a release that guests may not read. It names only the one they may. */
 export const ReleaseConflictResponseSchema = z.object({
   error: z.literal('release_evicted'),
-  requestedReleaseId: z.string().min(1),
   currentReleaseId: z.string().min(1).nullable(),
   message: z.string(),
 });
@@ -1110,6 +1103,27 @@ export const Form13fOverlapEdgeSummarySchema = z.object({
 });
 export type Form13fOverlapEdgeSummary = z.infer<typeof Form13fOverlapEdgeSummarySchema>;
 
+/**
+ * One pair in the overlap list. The list grows with the square of the managers, so it holds only what a row shows:
+ * the pair's own request has every shared holding, and `pairManagers` has what the pairs of one manager have in common.
+ */
+export const OverlapPairSchema = Form13fOverlapEdgeSummarySchema.pick({
+  edgeId: true, managerACik: true, managerBCik: true, overlapPct: true, sharedHoldingCount: true,
+}).extend({
+  /** The holdings that count most toward the overlap. */
+  topHoldings: z.array(Form13fSharedHoldingSchema.pick({ issuerCik: true, ticker: true, issuerName: true, minWeightPct: true })).max(2),
+});
+export type OverlapPair = z.infer<typeof OverlapPairSchema>;
+
+export const OverlapPairManagerSchema = z.object({
+  managerCik: CikSchema,
+  managerName: z.string().min(1),
+  denominatorUsd: NonNegativeNumberSchema,
+  positionCountN: NonNegativeIntSchema,
+  sourceUrl: z.url(),
+});
+export type OverlapPairManager = z.infer<typeof OverlapPairManagerSchema>;
+
 export const OverlapListDataSchema = z.object({
   quarter: Form13fQuarterLabelSchema.nullable(),
   availableQuarters: z.array(Form13fQuarterLabelSchema),
@@ -1121,10 +1135,34 @@ export const OverlapListDataSchema = z.object({
     maxOverlapPct: PercentSchema.nullable(),
     uniqueSharedSecurities: NonNegativeIntSchema,
   }),
-  edges: z.array(Form13fOverlapEdgeSummarySchema),
+  edges: z.array(OverlapPairSchema),
+  /** Every manager named by `edges`, by CIK. `managers` cannot serve for this: a search or an issuer narrows it on its own. */
+  pairManagers: z.array(OverlapPairManagerSchema),
   managers: z.array(Form13fManagerSummarySchema),
 });
 export type OverlapListData = z.infer<typeof OverlapListDataSchema>;
+
+/** Shortens full pairs, in their order, to what the overlap list carries. */
+export function toOverlapPairs(edges: readonly Form13fOverlapEdgeSummary[]): Pick<OverlapListData, 'edges' | 'pairManagers'> {
+  const managers = new Map<string, OverlapPairManager>();
+  for (const e of edges) {
+    managers.set(e.managerACik, {
+      managerCik: e.managerACik, managerName: e.managerAName, denominatorUsd: e.managerADenominatorUsd,
+      positionCountN: e.managerAPositionCountN, sourceUrl: e.managerASourceUrl,
+    });
+    managers.set(e.managerBCik, {
+      managerCik: e.managerBCik, managerName: e.managerBName, denominatorUsd: e.managerBDenominatorUsd,
+      positionCountN: e.managerBPositionCountN, sourceUrl: e.managerBSourceUrl,
+    });
+  }
+  return {
+    edges: edges.map((e) => ({
+      edgeId: e.edgeId, managerACik: e.managerACik, managerBCik: e.managerBCik, overlapPct: e.overlapPct, sharedHoldingCount: e.sharedHoldingCount,
+      topHoldings: e.sharedHoldings.slice(0, 2).map(({ issuerCik, ticker, issuerName, minWeightPct }) => ({ issuerCik, ticker, issuerName, minWeightPct })),
+    })),
+    pairManagers: [...managers.values()].sort((a, b) => (a.managerCik < b.managerCik ? -1 : 1)),
+  };
+}
 
 export const OverlapEdgeDetailSchema = z.object({
   edge: Form13fOverlapEdgeSummarySchema,
@@ -1226,17 +1264,11 @@ export type TickerNotFoundResponse = z.infer<typeof TickerNotFoundResponseSchema
 // Snapshot reader (implemented by the server's SnapshotManager, consumed by createApp)
 // ---------------------------------------------------------------------------
 
-export interface SnapshotHandleInfo {
-  releaseId: string;
-  builtAt: string;
-  manifest: ReleaseManifest;
-}
-
 export interface SnapshotReaderInterface {
-  /** The current release, or null when nothing has been published. */
-  getCurrentInfo(): Promise<SnapshotHandleInfo | null> | SnapshotHandleInfo | null;
-  /** Metadata for a release the reader still serves. */
-  getReleaseInfo(releaseId: string): Promise<SnapshotHandleInfo | null> | SnapshotHandleInfo | null;
+  /** The current release, or null when none may be read. Only guest-safe fields: the manifest never leaves the server. */
+  getCurrentInfo(): Promise<GuestRelease | null> | GuestRelease | null;
+  /** The same fields for a release the reader still serves. */
+  getReleaseInfo(releaseId: string): Promise<GuestRelease | null> | GuestRelease | null;
   /**
    * Reads the overview from the current release, or from `options.releaseId` while retained.
    * @throws NoReleasePublishedError when no release exists.

@@ -252,7 +252,9 @@ async function acquireFileLock(releasesDir: string, file: string): Promise<Build
   return {
     lockPath,
     // The lockfile lives as long as this process, so it cannot be lost while a commit is running.
-    async fence() {},
+    async fence() {
+      if (released) throw new BuildLockLostError(lockPath);
+    },
     async release() {
       if (released) return;
       released = true;

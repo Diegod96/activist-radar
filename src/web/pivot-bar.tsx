@@ -2,8 +2,10 @@ import { useQuery } from '@tanstack/react-query';
 import { defaultParseSearch, defaultStringifySearch, getRouteApi, Link, useNavigate } from '@tanstack/react-router';
 import type { MouseEvent, ReactElement } from 'react';
 import type { Pillar } from '../shared/contracts.ts';
+import { NO_FILINGS } from './filters.tsx';
 import { fetchTickerPivot, type TickerPivotResult } from './api/client.ts';
-import { formatCount } from './format.ts';
+import { formatCount, formatQuarterLabel } from './format.ts';
+import { snapshotQuery } from './snapshot.tsx';
 import { asInternalPath, usePinnedRelease, validateWorkspaceSearch, type WorkspaceSearch } from './state.ts';
 
 const rootApi = getRouteApi('__root__');
@@ -13,9 +15,9 @@ type PillarPath = Exclude<AppPath, '/'>;
 
 const PATH_LABEL: Record<AppPath, string> = {
   '/': 'Overview',
-  '/campaigns': '13D Campaigns',
-  '/clusters': 'Form 4 Clusters',
-  '/overlap': '13F Overlap',
+  '/campaigns': '13D campaigns',
+  '/clusters': 'Form 4 clusters',
+  '/overlap': '13F overlap',
 };
 
 const PILLAR_PATH: Record<Pillar, PillarPath> = { '13f': '/overlap', form4: '/clusters', '13d': '/campaigns' };
@@ -63,12 +65,11 @@ export function pivotSearch(
 export function useIssuerPivot(pathname: PillarPath, keep: (search: WorkspaceSearch) => WorkspaceSearch = () => ({})) {
   const search: WorkspaceSearch = rootApi.useSearch();
   const navigate = useNavigate();
-  const { capturedReleaseId } = usePinnedRelease();
+  const { shown } = usePinnedRelease().latest;
   return (issuerCik: string) => {
-    const releaseId = search.releaseId ?? capturedReleaseId ?? undefined;
     void navigate({
       to: pathname,
-      search: { ...keep(search), ...pivotSearch(pathname, search, issuerCik, releaseId) },
+      search: { ...keep(search), ...pivotSearch(pathname, search, issuerCik, shown) },
       resetScroll: false,
     });
   };
@@ -80,7 +81,7 @@ export function PivotIssuerButton({
   issuerCik,
   label,
   keep,
-  children = 'Pivot',
+  children = 'See all filings',
 }: {
   pathname: PillarPath;
   issuerCik: string;
@@ -96,8 +97,8 @@ export function PivotIssuerButton({
       className="pivot-button"
       data-testid="pivot-issuer"
       data-issuer-cik={issuerCik}
-      aria-label={`Pivot ${label} across 13F, Form 4 and 13D`}
-      title="Pivot across 13F, Form 4 and 13D"
+      aria-label={`See all filings for ${label}`}
+      title="13F, Form 4 and 13D filings for this issuer"
       onClick={(event: MouseEvent) => {
         event.stopPropagation();
         pivot(issuerCik);
@@ -112,23 +113,33 @@ export function PivotIssuerButton({
 // Ticker pivot bar
 // ---------------------------------------------------------------------------
 
+/** Without a quarter, the 13F holders are those of the latest one in which the issuer was held. */
+export const tickerPivotQuery = (issuerCik: string, releaseId: string | undefined, quarter?: string) => snapshotQuery<TickerPivotResult>(
+  releaseId,
+  ['ticker-pivot', issuerCik, releaseId ?? null, quarter ?? null],
+  (signal) => fetchTickerPivot(issuerCik, { releaseId, quarter }, signal),
+);
+
 export function TickerPivotBar({
   issuerCik,
   activePillar,
   releaseId,
+  quarter,
   returnTo,
   onClear,
 }: {
   issuerCik: string;
   activePillar: Pillar;
   releaseId: string | undefined;
+  /** /overlap only: the 13F quarter on screen, or null while it is not known yet. */
+  quarter?: string | null;
   returnTo: string | undefined;
   onClear: () => void;
 }): ReactElement {
+  const search: WorkspaceSearch = rootApi.useSearch();
   const pivot = useQuery({
-    queryKey: ['ticker-pivot', issuerCik, releaseId ?? null],
-    queryFn: ({ signal }) => fetchTickerPivot(issuerCik, { releaseId }, signal),
-    enabled: releaseId !== undefined,
+    ...tickerPivotQuery(issuerCik, releaseId, quarter ?? undefined),
+    enabled: releaseId !== undefined && quarter !== null,
   });
   const result: TickerPivotResult | undefined = pivot.data;
   const data = result?.kind === 'ok' ? result.envelope.data : null;
@@ -143,18 +154,21 @@ export function TickerPivotBar({
       : null;
 
   const linkSearch: WorkspaceSearch = { issuer: issuerCik, releaseId, returnTo };
+  // The link opens the quarter that was counted. On /overlap that is the one in the address, or none for the latest.
+  const linkQuarter = activePillar === '13f' ? search.quarter : data?.f13Holders[0]?.quarterLabel;
   const back = parseReturnTo(returnTo);
 
   const pillars: { pillar: Pillar; label: (count: string) => string }[] = [
     {
       pillar: '13f',
-      label: (count) => `13F Overlap (${count} ${counts?.['13f'] === 1 ? 'holder' : 'holders'})`,
+      // The count covers every position, also while the page shows common stock only.
+      label: (count) => `13F overlap (${count} ${counts?.['13f'] === 1 ? 'holder' : 'holders'}${activePillar === '13f' && search.commonStockOnly ? ' of any security type' : ''})`,
     },
-    { pillar: 'form4', label: (count) => `Form 4 Clusters (${count} across all windows)` },
-    { pillar: '13d', label: (count) => `13D Campaigns (${count})` },
+    { pillar: 'form4', label: (count) => `Form 4 clusters (${count} across all windows)` },
+    { pillar: '13d', label: (count) => `13D campaigns (${count})` },
   ];
 
-  const identity = [data?.ticker, data?.issuerName, `CIK ${issuerCik}`].filter(Boolean).join(' · ');
+  const identity = [data?.ticker, data?.issuerName, `CIK ${issuerCik}`].filter(Boolean).join(', ');
 
   return (
     <section className="pivot-bar" aria-label="Issuer pivot" data-testid="ticker-pivot-bar" data-issuer-cik={issuerCik}>
@@ -177,7 +191,7 @@ export function TickerPivotBar({
           Clear issuer
         </button>
       </div>
-      <nav className="pivot-bar__links" aria-label="Pivot this issuer across pillars">
+      <nav className="pivot-bar__links" aria-label="This issuer across filing types">
         {pillars.map(({ pillar, label }) => {
           const active = pillar === activePillar;
           const count = counts ? formatCount(counts[pillar]) : pivot.isPending ? '…' : 'unavailable';
@@ -185,7 +199,7 @@ export function TickerPivotBar({
             <Link
               key={pillar}
               to={PILLAR_PATH[pillar]}
-              search={linkSearch}
+              search={pillar === '13f' ? { ...linkSearch, quarter: linkQuarter } : linkSearch}
               className={`pivot-bar__link${active ? ' pivot-bar__link--active' : ''}`}
               aria-current={active ? 'page' : undefined}
               data-testid={`pivot-link-${pillar}`}
@@ -196,12 +210,16 @@ export function TickerPivotBar({
         })}
       </nav>
       {result?.kind === 'not_found' && (
-        <p className="pivot-bar__note subtle">This issuer has no 13F, Form 4 or 13D records in this snapshot.</p>
+        <p className="pivot-bar__note subtle">
+          {quarter
+            ? `This issuer has no 13F records for ${formatQuarterLabel(quarter)}, and no Form 4 or 13D records in this snapshot.`
+            : 'This issuer has no 13F, Form 4 or 13D records in this snapshot.'}
+        </p>
       )}
       {result?.kind === 'evicted' && (
         <p className="pivot-bar__note subtle">This snapshot has been replaced; record counts are unavailable.</p>
       )}
-      {result?.kind === 'no_release' && <p className="pivot-bar__note subtle">{result.message}</p>}
+      {result?.kind === 'no_release' && <p className="pivot-bar__note subtle">{NO_FILINGS}.</p>}
       {pivot.isError && <p className="pivot-bar__note subtle">Record counts could not be loaded.</p>}
     </section>
   );

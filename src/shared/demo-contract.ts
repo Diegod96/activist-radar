@@ -5,6 +5,7 @@
 import { z } from 'zod';
 import {
   CampaignDetailSchema,
+  CampaignExtractionSchema,
   CampaignsListDataSchema,
   ClusterWindowSchema,
   ClustersListDataSchema,
@@ -13,11 +14,9 @@ import {
   OverlapEdgeDetailSchema,
   OverlapListDataSchema,
   OverviewDataSchema,
-  ReleaseManifestSchema,
-  snapshotMetadata,
-  SnapshotSourceModeSchema,
   TickerPivotDataSchema,
 } from './contracts.ts';
+import { GuestReleaseSchema } from './publication.ts';
 
 const DemoTourTargetsSchema = z.object({
   overlap: z.object({ quarter: z.string(), edgeId: z.string(), label: z.string() }),
@@ -26,18 +25,22 @@ const DemoTourTargetsSchema = z.object({
 }).partial();
 export type DemoTourTargets = z.infer<typeof DemoTourTargetsSchema>;
 
-export const DemoSnapshotPayloadSchema = z.object({
-  formatVersion: z.literal(1),
-  sourceMode: SnapshotSourceModeSchema,
-  releaseId: z.string(),
-  builtAt: z.string(),
-  manifest: ReleaseManifestSchema,
+/** The shared schema also describes stored extractions, which name the model and its private cached input. */
+const DemoCampaignDetailSchema = CampaignDetailSchema.extend({
+  extraction: CampaignExtractionSchema.extend({ cacheKey: z.null(), aiProfile: z.null(), provider: z.null(), modelId: z.null() }),
+});
+
+/** Published as a static file, so it is strict: a private field cannot slip through. */
+export const DemoSnapshotPayloadSchema = z.strictObject({
+  /** Version 1 files could hold the release manifest and extraction metadata. They are refused, not converted. */
+  formatVersion: z.literal(2),
+  ...GuestReleaseSchema.shape,
   tour: DemoTourTargetsSchema,
   /** Unfiltered overview (summary always covers the whole release). */
   overview: OverviewDataSchema,
   /** Unfiltered campaigns list. */
   campaigns: CampaignsListDataSchema,
-  campaignDetails: z.record(z.string(), CampaignDetailSchema),
+  campaignDetails: z.record(z.string(), DemoCampaignDetailSchema),
   /** Unfiltered list per window, for all three windows. */
   clustersByWindow: z.record(ClusterWindowSchema, ClustersListDataSchema),
   clusterDetails: z.record(z.string(), Form4ClusterDetailSchema),
@@ -51,9 +54,7 @@ export const DemoSnapshotPayloadSchema = z.object({
   tickerPivots: z.record(z.string(), TickerPivotDataSchema),
   /** Newest first, as returned by the snapshot reader. */
   availableQuarters: z.array(z.string()),
-}).refine((payload) => payload.releaseId === payload.manifest.releaseId && payload.builtAt === payload.manifest.builtAt, {
-  message: 'Demo release identity must match its manifest',
-}).transform((payload) => ({ ...payload, sourceMode: snapshotMetadata(payload.manifest).sourceMode }));
+});
 export type DemoSnapshotPayload = z.infer<typeof DemoSnapshotPayloadSchema>;
 
 const flag = (commonStockOnly: boolean | undefined) => (commonStockOnly ? '1' : '0');

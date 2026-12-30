@@ -33,7 +33,7 @@ function computeItem4Diff(base: string, compare: string, mode: DiffMode): { chan
 }
 
 function filingOptionLabel(filing: CampaignFiling): string {
-  return `${formatFormLabel(filing.formType, filing.amendmentNo)} · filed ${formatFiledDate(filing.filingDate)}`;
+  return `${formatFormLabel(filing.formType, filing.amendmentNo)}, filed ${formatFiledDate(filing.filingDate)}`;
 }
 
 function plural(count: number, unit: string): string {
@@ -81,8 +81,14 @@ export function Item4DiffView({ filings, selection, update }: {
     branch: AMENDMENT_BRANCH_LABEL[filing.classificationBranch],
     delta: index === 0 ? undefined : computeItem4Diff(filings[index - 1]!.item4Text, filing.item4Text, 'words').summary,
   })), [filings]);
+  const base = filings[selection.base] ?? filings[0];
+  const compare = filings[selection.compare] ?? filings.at(-1);
+  const comparison = useMemo(
+    () => base && compare && computeItem4Diff(base.item4Text, compare.item4Text, selection.mode),
+    [base?.item4Text, compare?.item4Text, selection.mode],
+  );
 
-  if (filings.length === 0) {
+  if (!base || !compare || !comparison) {
     return (
       <div className="diff-view" data-testid="item4-diff">
         <p className="diff-view__empty">No Item 4 purpose disclosure in this campaign.</p>
@@ -106,10 +112,8 @@ export function Item4DiffView({ filings, selection, update }: {
     );
   }
 
-  const base = filings[selection.base] ?? filings[0]!;
-  const compare = filings[selection.compare] ?? filings[filings.length - 1]!;
   const sameFiling = base.accession === compare.accession;
-  const { changes, summary } = computeItem4Diff(base.item4Text, compare.item4Text, selection.mode);
+  const { changes, summary } = comparison;
   const unit = selection.mode === 'words' ? 'word' : 'line';
   const unchanged = summary.added === 0 && summary.removed === 0;
 
@@ -121,29 +125,35 @@ export function Item4DiffView({ filings, selection, update }: {
         onSelect={(index) => update({ base: index - 1, compare: index })}
       />
       <div className="diff-view__controls">
-        <label className="select-field">
-          <span>Base filing</span>
-          <select value={selection.base} onChange={(event) => update({ base: Number(event.target.value) })}>
-            {filings.map((filing, index) => (
-              <option key={filing.accession} value={index}>
-                {filingOptionLabel(filing)}
-              </option>
-            ))}
-          </select>
-        </label>
+        <div className="diff-view__pick">
+          <label className="select-field">
+            <span>From</span>
+            <select value={selection.base} onChange={(event) => update({ base: Number(event.target.value) })}>
+              {filings.map((filing, index) => (
+                <option key={filing.accession} value={index}>
+                  {filingOptionLabel(filing)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <EdgarLink url={base.edgarUrl} label="SEC EDGAR ↗" />
+        </div>
         <span className="diff-view__arrow" aria-hidden="true">
           →
         </span>
-        <label className="select-field">
-          <span>Compare filing</span>
-          <select value={selection.compare} onChange={(event) => update({ compare: Number(event.target.value) })}>
-            {filings.map((filing, index) => (
-              <option key={filing.accession} value={index}>
-                {filingOptionLabel(filing)}
-              </option>
-            ))}
-          </select>
-        </label>
+        <div className="diff-view__pick">
+          <label className="select-field">
+            <span>To</span>
+            <select value={selection.compare} onChange={(event) => update({ compare: Number(event.target.value) })}>
+              {filings.map((filing, index) => (
+                <option key={filing.accession} value={index}>
+                  {filingOptionLabel(filing)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <EdgarLink url={compare.edgarUrl} label="SEC EDGAR ↗" />
+        </div>
         <div className="filter-group" role="group" aria-label="Comparison detail">
           <button
             type="button"
@@ -151,7 +161,7 @@ export function Item4DiffView({ filings, selection, update }: {
             aria-pressed={selection.mode === 'words'}
             onClick={() => update({ mode: 'words' })}
           >
-            Word diff
+            By word
           </button>
           <button
             type="button"
@@ -159,25 +169,12 @@ export function Item4DiffView({ filings, selection, update }: {
             aria-pressed={selection.mode === 'lines'}
             onClick={() => update({ mode: 'lines' })}
           >
-            Line diff
+            By line
           </button>
         </div>
       </div>
 
       <div className="diff-view__meta">
-        <div className="diff-view__filings">
-          <span>
-            Base: {formatFormLabel(base.formType, base.amendmentNo)}{' '}
-            <EdgarLink url={base.edgarUrl} label="SEC EDGAR ↗" />
-          </span>
-          <span>
-            Compare: {formatFormLabel(compare.formType, compare.amendmentNo)}{' '}
-            <span className={`badge badge--branch badge--branch-${compare.classificationBranch}`}>
-              {AMENDMENT_BRANCH_LABEL[compare.classificationBranch]}
-            </span>{' '}
-            <EdgarLink url={compare.edgarUrl} label="SEC EDGAR ↗" />
-          </span>
-        </div>
         <div className="diff-view__summary tabular" data-testid="diff-summary" aria-live="polite">
           {sameFiling ? (
             'Choose two different filings to compare.'

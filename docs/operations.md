@@ -16,16 +16,19 @@ The monitor prints one JSON line with `status`, `stage`, `completedAt`, `release
 
 | Result | Exit | Operator action |
 | --- | --- | --- |
-| `healthy` | `0` | The last refresh is recent and its release matches the `activist_radar.release_pointer` row and the active Postgres/PGlite `activist_radar.releases` metadata row (and database size is within limits). |
+| `healthy` | `0` | The last refresh is recent and its release matches the `activist_radar.release_pointer` row and the active Postgres/PGlite `activist_radar.releases` metadata row (and database size is within limits). Guests can read a current release. |
 | `missing` | `1` | Confirm that the scheduler ran and that the job and monitor use the same database. The monitor needs `DIRECT_URL` or `DATABASE_URL` in its environment, otherwise it reads local PGlite. Check `activist_radar.refresh_status` / `refresh-status.json` or `activist_radar.release_pointer` as indicated by `stage`. |
+| `missing` at `guests` | `1` | Guests cannot read any release, however recent the refresh is. `pnpm publication show-state` says why and what to do: see [publication.md](publication.md). Once protection is on, the monitor also needs `ACTIVIST_RESTORE_ID` with the value the site uses, and reports this result without it. |
 | `failed` | `1` | Inspect the refresh job exit and logs for the reported stage. Resolve the cause before retrying. |
 | `stale` | `1` | Check the job schedule and the last completion time. Then run a refresh. |
-| `invalid` | `1` | Check the status record, clock, pointer, release metadata, or database size named by the diagnostic. A release mismatch can follow a rollback, manual build, unfinished refresh, or failure to write the new status. Check the refresh job result as well as the record. |
+| `invalid` | `1` | Check the status record, clock, pointer, release metadata, database size or missing right named by the diagnostic. A release mismatch can follow a rollback, manual build, unfinished refresh, or failure to write the new status. Check the refresh job result as well as the record. |
 | `invalid` at `arguments` | `2` | Correct the monitor command or its freshness threshold. |
 
 Configure the job runner to alert on nonzero exits from both the refresh command and `check`. The refresh exit catches a status write failure immediately. The monitor can catch a mismatch after publication or a status record that becomes stale. The monitor measures refresh completion age, while the snapshot's build time and filing coverage describe the published data.
 
 ## Restore the retained prior snapshot
+
+Only while protection is off. Once it is on, use [`pnpm publication go-back`](publication.md#go-back-or-withdraw), because these steps are refused then. `pnpm publication show-state` says which it is.
 
 1. Pause scheduled refreshes and let any active run finish. Inspect the current pointer in the database.
 

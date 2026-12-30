@@ -5,6 +5,8 @@
  * inventory (or verifies a prior manifest's inventory byte-for-byte), writes a new release
  * into `activist_radar.*` inside one Postgres transaction, atomically swaps
  * `activist_radar.release_pointer`, then prunes old releases to current + 1 prior.
+ * Once a baseline is admitted, it swaps `committed_pointer` instead, which only commits a private candidate under the caller's reservation, and
+ * nothing is pruned until `pruneUnprotectedReleases` runs after that publication is settled.
  * A local `manifest.json` is also written under `releases/<releaseId>/` for `--from-manifest`
  * replay. No LLM calls happen here: extraction sidecars are read as data.
  */
@@ -18,7 +20,6 @@ import {
   CurrentReleasePointerSchema,
   Form13fBundleInputSchema,
   Form4FilingInputSchema,
-  EvidenceStatusSchema,
   ExhibitBlockSchema,
   FilingExhibitSchema,
   OverviewItemSchema,
@@ -48,7 +49,11 @@ import {
   type SnapshotSourceMode,
 } from '../shared/contracts.ts';
 import { canonicalJson, sha256Buffer, sha256File } from '../shared/hash.ts';
-import { deriveParserConfigDigest, reconstructCampaignAndCacheKey, type ReconstructCampaignInput } from '../ingest/13d/state-machine.ts';
+import type { PendingPublication, PublicationIntent, ReleaseRef } from '../shared/publication.ts';
+import { isCampaignAmendment } from '../ingest/13d/amendment.ts';
+import { computeCampaignKey } from '../sec/edgar-index.ts';
+import { alike, COPIES_DISAGREE, groupBy, mergeCopies, mergeTimedCopies, readingsByPlace } from '../ingest/copies.ts';
+import { campaignAcceptedAt, deriveParserConfigDigest, reconstructCampaignAndCacheKey, type ReconstructCampaignInput } from '../ingest/13d/state-machine.ts';
 import { CLUSTER_WINDOWS, buildForm4Clusters, type Form4ClusterBuild } from '../ingest/form4/clusters.ts';
 import { verifyThesisExtraction } from '../ai/schemas.ts';
 import {
@@ -58,22 +63,25 @@ import {
   VERIFIER_VERSION,
   tryParsePinnedAiProfile,
 } from '../shared/ai-profile.ts';
+import { mergeForm4Copies } from '../ingest/form4/reconciler.ts';
 import { parseForm13fBundle } from '../ingest/13f/bundle-codec.ts';
 import { managerQuarterKey, run13fPipeline, type Computed13fCohort, type Evaluate13fBundleOptions } from '../ingest/13f/index.ts';
 import { parseCompanyTickersJson, type CompanyTickerEntry } from '../ingest/13f/bulk-tsv-parser.ts';
 import { form4PriceTrades } from '../ingest/13f/form4-price-anchors.ts';
 import { acquireBuildLock, acquireInputCommitLock, BuildLockHeldError, type BuildLockHandle } from './lock.ts';
 import { getDatabaseSizeBytes, isHostedSupabaseUrl, openDatabase, PGLITE_DIR_NAME, type SqlExecutor } from './pg-client.ts';
+import { claimReservation, PublicationError, withPublicationLocks, type PublicationTarget } from './publication.ts';
 import { assertNoSampleInputs, assertNotSampleForm4Filing, filingDateRange, SAMPLE_INPUTS_DIR } from './snapshot-provenance.ts';
 
 export const SCHEMA_VERSION = 'phase4.0';
 const RELEASES_DIR_NAME = 'releases';
 export const CURRENT_POINTER_FILE = 'current.json';
 export const MANIFEST_FILE = 'manifest.json';
-/** Releases retained after a publish: current + 1 prior. */
-const RETAINED_RELEASE_COUNT = 2;
 const MB = 1024 * 1024;
-/** Leaves room under Supabase Free's 500 MB cap for the third release held until pruning. */
+/**
+ * Leaves room under Supabase Free's 500 MB cap for the third release held until pruning. A protected build does not prune,
+ * so run `pruneUnprotectedReleases` before each proposal, or releases add up until this limit refuses the build.
+ */
 const DEFAULT_MAX_DATABASE_SIZE_BYTES = 420 * MB;
 const DATABASE_SIZE_WARN_BYTES = 350 * MB;
 
@@ -86,18 +94,6 @@ const INPUT_ROOTS: ReadonlyArray<{ dir: string; kind: ManifestInputKind }> = [
   { dir: 'cache/extractions', kind: 'extraction' },
   { dir: 'config', kind: 'config' },
 ];
-
-/**
- * Phase 0 extraction sidecar (`cache/extractions/*.json`). Written by `pnpm extract` for one
- * AI profile; the build applies its fields to the matching overview item as plain data.
- */
-const ExtractionSidecarSchema = z.object({
-  itemId: z.string().min(1),
-  aiProfile: z.string().min(1),
-  status: EvidenceStatusSchema.optional(),
-  headline: z.string().optional(),
-  withheldReason: z.string().nullable().optional(),
-});
 
 const IsoDateSchema = z.iso.date();
 const IsoDateTimeSchema = z.iso.datetime({ offset: true });
@@ -127,7 +123,6 @@ export const RawCampaignInputSchema = z.object({
   issuerName: z.string().min(1),
   leadReportingGroupKey: z.string().min(1),
   leadActivistName: z.string().min(1),
-  has13gSwitch: z.boolean().optional(),
   filings: z.array(RawCampaignFilingSchema).min(1),
 });
 
@@ -147,6 +142,14 @@ export interface BuildReleaseOptions {
   onLockAcquired?: () => Promise<void> | void;
   /** Runs inside the publish transaction; writes through `conn` commit atomically with the pointer. */
   onBeforeCommit?: (conn: SqlExecutor) => Promise<void> | void;
+  /** Stops before the database: hands over the finished manifest and commits nothing, so it needs no reservation. */
+  onPrepared?: (manifest: ReleaseManifest) => Promise<void> | void;
+  /** The reservation this build commits, exactly as the caller reserved it. Required once a baseline is admitted, refused before. */
+  reservation?: Pick<PendingPublication, 'intentSha256' | 'sequence'>;
+  /** For `rebuildFromJournal`: writes the rows and moves no pointer, so nobody can read them. Refused once there is a pointer. */
+  rowsOnly?: boolean;
+  /** The refresh lock, when the caller already holds it. The caller releases it. Without it, a reserved build takes its own. */
+  refreshLock?: BuildLockHandle;
   /** Refuse to publish when the database is already larger than this. Default: 420 MB on hosted Supabase, else no limit. */
   maxDatabaseSizeBytes?: number;
 }
@@ -185,18 +188,22 @@ export function canOpenDb(releasesDir: string, options?: DbLocationOptions): boo
   return Boolean(options?.databaseUrl?.trim()) || hasLocalPglite(releasesDir);
 }
 
-async function readPointerFromDb(conn: SqlExecutor): Promise<CurrentReleasePointer | null> {
-  const rows = await conn.query<{
+/**
+ * The committed pair. `committed_pointer` has it once a baseline is admitted, and `release_pointer` until then. One statement
+ * each, so that a role with access to only the older table can still read it there.
+ */
+export async function readCommittedPointer(conn: SqlExecutor): Promise<CurrentReleasePointer | null> {
+  const read = async (table: 'release_pointer' | 'committed_pointer') => (await conn.query<{
     current_release_id: string;
     previous_release_id: string | null;
     built_at: string;
   }>(`
     SELECT p.current_release_id, p.previous_release_id, r.built_at
-    FROM activist_radar.release_pointer p
+    FROM activist_radar.${table} p
     JOIN activist_radar.releases r ON r.release_id = p.current_release_id
     WHERE p.id = TRUE
-  `);
-  const row = rows[0];
+  `))[0];
+  const row = await read('release_pointer') ?? await read('committed_pointer');
   if (!row) return null;
   return CurrentReleasePointerSchema.parse({
     releaseId: row.current_release_id,
@@ -213,7 +220,7 @@ export async function readCurrentPointer(
   if (!canOpenDb(releasesDir, options)) return null;
   const db = await openDatabase({ databaseUrl: options?.databaseUrl, releasesDir });
   try {
-    return await db.withConnection((conn) => readPointerFromDb(conn));
+    return await db.withConnection((conn) => readCommittedPointer(conn));
   } finally {
     await db.close();
   }
@@ -258,6 +265,15 @@ export async function buildRelease(options: BuildReleaseOptions): Promise<Releas
   }
   if (options.fromManifestPath && options.inputHashes) throw new Error('Cannot combine manifest replay and input hashes');
   const releasesDir = releasesDirFor(dataDir);
+  // Always refresh, then build. The database refuses a protected build without a reservation, so none runs on one lock.
+  if (options.reservation && !options.refreshLock) {
+    const refreshLock = await acquireBuildLock(join(releasesDir, '.refresh'), { databaseUrl: options.databaseUrl, lockName: 'activist_radar:refresh' });
+    try {
+      return await buildRelease({ ...options, refreshLock });
+    } finally {
+      await refreshLock.release();
+    }
+  }
   const lock = await acquireBuildLock(releasesDir, { databaseUrl: options.databaseUrl });
   try {
     await options.onLockAcquired?.();
@@ -287,10 +303,14 @@ function deriveFilingAnalytics(selection: InputSelection, sourceMode: SnapshotSo
   const form4 = buildForm4Clusters(form4Filings);
   const mappingInputs: Evaluate13fBundleOptions = {
     companyTickers: mergeCompanyTickers(selection.inputs, selection.contents),
-    form4Issuers: form4Filings,
+    form4Issuers: [...groupBy(form4Filings, ({ accession }) => accession).values()].flatMap((copies) => {
+      const named = copies.map(({ issuerCik, issuerName, ticker, filingDate }) => ({ issuerCik, issuerName, ticker, filingDate }));
+      return named.map((issuer) => ({ ...issuer, disputed: !alike(named) }));
+    }),
     form4PriceTrades: form4PriceTrades(form4Filings),
     issuerCusips: campaignInputs.flatMap((campaign) => campaign.filings.flatMap((filing) =>
-      filing.issuerCusipHash === undefined ? [] : [{
+      filing.issuerCusipHash === undefined || !(campaign.copies?.readings ?? []).every((reading) => reading.some((copy) =>
+        copy.accession === filing.accession && copy.issuerCusipHash === filing.issuerCusipHash && copy.filingDate === filing.filingDate)) ? [] : [{
         cusipHash: filing.issuerCusipHash,
         issuerCik: campaign.issuerCik,
         issuerName: campaign.issuerName,
@@ -310,7 +330,7 @@ async function hasExistingReleases(releasesDir: string, options?: DbLocationOpti
   const db = await openDatabase({ databaseUrl: options?.databaseUrl, releasesDir });
   try {
     return await db.withConnection(async (conn) => {
-      const pointer = await readPointerFromDb(conn);
+      const pointer = await readCommittedPointer(conn);
       if (pointer) return true;
       const rows = await conn.query<{ release_id: string }>('SELECT release_id FROM activist_radar.releases LIMIT 1');
       return rows.length > 0;
@@ -428,24 +448,65 @@ async function assertDatabaseCapacity(conn: SqlExecutor, maxBytes: number): Prom
 }
 
 /**
- * A lost build lock rolls the transaction back and keeps the current release. Once the transaction has
+ * No baseline is admitted and writes are not frozen, so the unprotected flow applies. Calls no protocol function: a role that
+ * could write before the protocol existed may read this row, but not those.
+ */
+export async function isUnprotected(conn: SqlExecutor): Promise<boolean> {
+  return (await conn.query("SELECT 1 FROM activist_radar.publication_control WHERE id AND mode = 'legacy' AND frozen_reason IS NULL")).length === 1;
+}
+
+/**
+ * Reads whether a job may commit, before it writes a row or downloads an object. The pointer trigger still decides at commit.
+ * - `legacy`: no baseline is admitted and the job names no reservation, so the unprotected flow applies.
+ * - `target`: what the job reserved, or null when that reservation is missing, altered, replaced, expired, overtaken by policy, frozen,
+ *   or not in the ledger as it is in the slot.
+ * - `intact`: the stored rows still have the reserved digests. SQL hashes the raw JSON, so keys that Zod would drop count too.
+ * - `used`: the release ID was published before.
+ */
+export async function checkReservation(
+  conn: SqlExecutor, operation: PublicationIntent['operation'], releaseId: string, reservation: BuildReleaseOptions['reservation'],
+): Promise<{ legacy: boolean; target: ReleaseRef | null; intact: boolean; used: boolean }> {
+  if (!reservation) {
+    const [row] = await conn.query('SELECT 1 FROM activist_radar.release_reservations WHERE release_id = $1', [releaseId]);
+    return { legacy: await isUnprotected(conn), target: null, intact: false, used: row !== undefined };
+  }
+  const [row] = await conn.query<{ target: ReleaseRef | null; intact: boolean | null; used: boolean }>(`
+    SELECT r.target, r.intact,
+      EXISTS (SELECT 1 FROM activist_radar.release_reservations WHERE release_id = $4) AS used
+    FROM activist_radar.publication_control c LEFT JOIN LATERAL (
+      SELECT s.intent_text::JSONB -> 'target' AS target, s.intent_text::JSONB -> 'target' = activist_radar.release_ref($4) AS intact
+      FROM activist_radar.publication_slot s
+      WHERE c.mode = 'served' AND c.frozen_reason IS NULL AND s.state = 'reserved' AND NOT s.abandoning
+        AND s.intent_sha256 = $1 AND s.sequence = $2::INTEGER AND activist_radar.sha256_text(s.intent_text) = s.intent_sha256
+        AND s.intent_text::JSONB ->> 'operation' = $3 AND s.intent_text::JSONB #>> '{target,releaseId}' = $4
+        AND (s.intent_text::JSONB ->> 'expiresAt')::TIMESTAMPTZ > clock_timestamp()
+        AND (s.intent_text::JSONB ->> 'policyRevision')::INTEGER = activist_radar.policy_revision()
+        AND EXISTS (SELECT 1 FROM activist_radar.publication_reservations l WHERE l.sequence = s.sequence AND l.state = 'reserved'
+          AND l.intent_text = s.intent_text AND l.intent_sha256 = s.intent_sha256)
+    ) r ON TRUE WHERE c.id`,
+    [reservation.intentSha256, reservation.sequence, operation, releaseId]);
+  return { legacy: false, target: row?.target ?? null, intact: row?.intact === true, used: row?.used === true };
+}
+
+/**
+ * A lost lock rolls the transaction back and keeps the current release. Once the transaction has
  * committed the release is published, so losing the lock after that does not fail the build.
  */
 async function publishRelease(
   releasesDir: string,
   lock: BuildLockHandle,
-  options: Pick<BuildReleaseOptions, 'builtAt' | 'releaseId' | 'onBeforeCommit' | 'databaseUrl' | 'maxDatabaseSizeBytes'>,
+  options: Pick<BuildReleaseOptions, 'builtAt' | 'releaseId' | 'onBeforeCommit' | 'onPrepared' | 'reservation' | 'rowsOnly' | 'refreshLock' | 'databaseUrl' | 'maxDatabaseSizeBytes'>,
   selection: InputSelection,
   sourceMode: SnapshotSourceMode,
   commitPointer: (publish: () => Promise<void>) => Promise<void> = (publish) => publish(),
 ): Promise<ReleaseManifest> {
   const builtAt = options.builtAt ?? new Date().toISOString();
   const { campaigns, form4, form13f, form4Filings, form13fInput } = deriveFilingAnalytics(selection, sourceMode);
-  const items = deriveOverviewItems(selection, campaigns, form4, form13f);
+  const items = deriveOverviewItems(campaigns, form4, form13f);
   const filingCoverage = {
-    schedule13d: filingDateRange(campaigns.flatMap(({ filings }) => filings)) ?? overviewFilingDateRange(items, '13d'),
-    form4: filingDateRange(form4Filings) ?? overviewFilingDateRange(items, 'form4'),
-    form13f: filingDateRange(form13fInput.filings) ?? overviewFilingDateRange(items, '13f'),
+    schedule13d: filingDateRange(campaigns.flatMap(({ filings }) => filings)),
+    form4: filingDateRange(form4Filings),
+    form13f: filingDateRange(form13fInput.filings),
   };
 
   const releaseId = options.releaseId ?? defaultReleaseId(builtAt, selection);
@@ -461,19 +522,25 @@ async function publishRelease(
     watchlistCountMode: 'issuers',
     stats,
   });
+  if (options.onPrepared) {
+    await options.onPrepared(manifest);
+    return manifest;
+  }
 
   const maxDatabaseSizeBytes = options.maxDatabaseSizeBytes
     ?? (isHostedSupabaseUrl(options.databaseUrl) ? DEFAULT_MAX_DATABASE_SIZE_BYTES : undefined);
   const db = await openDatabase({ databaseUrl: options.databaseUrl, releasesDir });
   let previousReleaseId: string | null = null;
+  let protectedMode = false;
+  let staleDirs: string[] = [];
   try {
     await db.withWriteTransaction(async (conn) => {
       if (maxDatabaseSizeBytes !== undefined) await assertDatabaseCapacity(conn, maxDatabaseSizeBytes);
-      const existing = await conn.query<{ release_id: string }>(
-        'SELECT release_id FROM activist_radar.release_reservations WHERE release_id = $1',
-        [releaseId],
-      );
-      if (existing.length > 0) {
+      // Before the rows are written: a rolled back release still takes up space until the next vacuum.
+      const { legacy, target, used } = await checkReservation(conn, 'publish', releaseId, options.reservation);
+      if (!legacy && !target) throw new PublicationError('blocked', `The reservation for ${releaseId} is missing, is not the one pending, or can no longer commit`);
+      protectedMode = !legacy;
+      if (used) {
         throw new Error(`Release ID ${JSON.stringify(releaseId)} has already been used and cannot be reused`);
       }
 
@@ -500,17 +567,24 @@ async function publishRelease(
         form13f,
       });
 
+      await options.refreshLock?.fence(conn);
       await options.onBeforeCommit?.(conn);
       await lock.fence(conn);
+      if (options.rowsOnly) {
+        if (await readCommittedPointer(conn)) throw new PublicationError('blocked', 'This database has a release already, so nothing is rebuilt in it');
+        return;
+      }
+      if (options.reservation) await claimReservation(conn, options.reservation);
 
-      const pointerRows = await conn.query<{ current_release_id: string }>(
-        'SELECT current_release_id FROM activist_radar.release_pointer WHERE id = TRUE FOR UPDATE',
+      const table = legacy ? 'release_pointer' : 'committed_pointer';
+      const [pointer] = await conn.query<{ current_release_id: string }>(
+        `SELECT current_release_id FROM activist_radar.${table} WHERE id = TRUE FOR UPDATE`,
       );
-      previousReleaseId = pointerRows[0]?.current_release_id ?? null;
+      previousReleaseId = pointer?.current_release_id ?? null;
 
       await commitPointer(async () => {
         await conn.query(
-          `INSERT INTO activist_radar.release_pointer (id, current_release_id, previous_release_id, updated_at)
+          `INSERT INTO activist_radar.${table} (id, current_release_id, previous_release_id, updated_at)
            VALUES (TRUE, $1, $2, now())
            ON CONFLICT (id) DO UPDATE SET
              current_release_id = EXCLUDED.current_release_id,
@@ -521,20 +595,16 @@ async function publishRelease(
       });
     });
 
-    await db
-      .withConnection(async (conn) => {
-        if (previousReleaseId && previousReleaseId !== releaseId) {
-          await conn.query(
-            'DELETE FROM activist_radar.releases WHERE release_id NOT IN ($1, $2)',
-            [releaseId, previousReleaseId],
-          );
-        } else {
-          await conn.query('DELETE FROM activist_radar.releases WHERE release_id <> $1', [releaseId]);
-        }
-      })
-      .catch((error: unknown) => {
+    if (!protectedMode && !options.rowsOnly) {
+      const keep = [releaseId, previousReleaseId ?? releaseId];
+      await db.withWriteTransaction(async (conn) => {
+        await lock.fence(conn);
+        if (await isUnprotected(conn)) staleDirs = (await deleteReleases(conn, releasesDir, keep)).dirs;
+      }).catch((error: unknown) => {
+        staleDirs = [];
         console.warn(`[build] pruning old releases failed: ${(error as Error).message}`);
       });
+    }
   } finally {
     await db.close();
   }
@@ -549,10 +619,35 @@ async function publishRelease(
     console.warn(`[build] writing the local manifest copy failed: ${(error as Error).message}`);
   }
 
-  await pruneReleases(releasesDir, [releaseId, previousReleaseId ?? undefined]).catch((error: unknown) => {
-    console.warn(`[build] pruning old release directories failed: ${(error as Error).message}`);
-  });
+  await removeReleaseDirs(releasesDir, staleDirs);
   return manifest;
+}
+
+/**
+ * Deletes every release that no pointer needs, from the database and then from disk. Run it after each publication is
+ * settled and before the next is proposed. It throws a `blocked` PublicationError, deleting nothing, while one is pending
+ * or writes are frozen. Publication history and denials stay. A directory that cannot be removed only warns, and the next
+ * call tries it again.
+ */
+export async function pruneUnprotectedReleases(target: PublicationTarget): Promise<{ removedDb: string[]; removedDisk: string[] }> {
+  const { releasesDir } = target;
+  const blocked = (reason: string) => new PublicationError('blocked', `${reason}, so nothing was pruned`);
+  // Opening an absent, empty or half-copied directory would create a blank database there.
+  if (!target.databaseUrl?.trim() && !existsSync(join(releasesDir, PGLITE_DIR_NAME, 'PG_VERSION'))) throw blocked('There is no complete local database');
+  return withPublicationLocks(target, async (transact) => {
+    const { ids, dirs } = await transact(async (conn) => {
+      // Locks no row, so an emergency denial never waits for this. Only a holder of the fenced locks changes what is read here.
+      const [state] = await conn.query<{ frozen_reason: string | null; pending: boolean; keep: string[] }>(`
+        SELECT frozen_reason, EXISTS (SELECT 1 FROM activist_radar.publication_slot) AS pending,
+          ARRAY(SELECT release_id FROM activist_radar.protected_releases) AS keep
+        FROM activist_radar.publication_control WHERE id`);
+      if (!state || state.frozen_reason !== null) throw blocked('Publication writes are frozen');
+      if (state.pending) throw blocked('A publication is pending');
+      if (state.keep.length === 0) throw blocked('No release is committed');
+      return deleteReleases(conn, releasesDir, state.keep);
+    });
+    return { removedDb: ids, removedDisk: await removeReleaseDirs(releasesDir, dirs) };
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -564,10 +659,6 @@ interface InputSelection {
   inputs: ManifestInput[];
   /** Bytes of the inputs the build parses, keyed by manifest path, hashed from these exact bytes. */
   contents: Map<string, Buffer>;
-}
-
-function isOverviewItemsInput(input: Pick<ManifestInput, 'path' | 'kind'>): boolean {
-  return (input.kind === 'raw' || input.kind === 'config') && /^overview-items.*\.json$/.test(basename(input.path));
 }
 
 /** Raw Schedule 13D campaign bundles parsed (and replay-verified) by the build. */
@@ -609,7 +700,6 @@ export function isForm13fInput(input: Pick<ManifestInput, 'path' | 'kind'>): boo
 function isParsedInput(input: Pick<ManifestInput, 'path' | 'kind'>): boolean {
   return (
     input.kind === 'extraction' ||
-    isOverviewItemsInput(input) ||
     isCampaign13dInput(input) ||
     isForm4Input(input) ||
     isForm13fInput(input) ||
@@ -639,24 +729,6 @@ export async function listFiles(root: string, relPrefix: string): Promise<string
   return out;
 }
 
-function profileFileToken(profile: string): string {
-  return profile.replace(/[^A-Za-z0-9._-]/g, '_');
-}
-
-/** True when the sidecar belongs to `profile`: its JSON says so, or (if unparseable) its filename does. */
-function sidecarMatchesProfile(path: string, data: Buffer, profile: string): boolean {
-  try {
-    const parsed: unknown = JSON.parse(data.toString('utf8'));
-    if (parsed && typeof parsed === 'object' && typeof (parsed as { aiProfile?: unknown }).aiProfile === 'string') {
-      return (parsed as { aiProfile: string }).aiProfile === profile;
-    }
-  } catch {
-    // fall through to the filename check
-  }
-  const name = basename(path);
-  return name.includes(profile) || name.includes(profileFileToken(profile));
-}
-
 /** `cache/extractions/<64-hex cacheKey>.json`: a Phase 2 content-addressed campaign extraction sidecar. */
 const CAMPAIGN_SIDECAR_PATH_RE = /^cache\/extractions\/([0-9a-f]{64})\.json$/;
 
@@ -664,8 +736,18 @@ export function campaignSidecarPath(cacheKey: string): string {
   return `cache/extractions/${cacheKey}.json`;
 }
 
-function isCampaignSidecarPath(path: string): boolean {
+export function isCampaignSidecarPath(path: string): boolean {
   return CAMPAIGN_SIDECAR_PATH_RE.test(path);
+}
+
+/**
+ * The first versions read entries of the overview, and changes to them, from files of their own. The overview comes from
+ * the filings now, so a build stops at such a file instead of leaving it out unseen.
+ */
+function savedOverviewProblems(inputs: ReadonlyArray<Pick<ManifestInput, 'path' | 'kind'>>): string[] {
+  return inputs
+    .filter(({ path, kind }) => (kind === 'extraction' ? !isCampaignSidecarPath(path) : /(^|\/)overview-items[^/]*\.json$/.test(path)))
+    .map(({ path }) => `${path}: saved overview entries are no longer read. See docs/snapshot-provenance.md.`);
 }
 
 async function discoverInputs(dataDir: string): Promise<Array<{ path: string; kind: ManifestInputKind }>> {
@@ -682,6 +764,8 @@ async function scanInputs(dataDir: string, activeAiProfile: string | null, input
   const discovered = await discoverInputs(dataDir);
   const candidates = inputHashes ? discovered.filter(({ path }) => inputHashes.has(path)) : discovered;
   if (inputHashes && candidates.length !== inputHashes.size) throw new Error('A selected build input is missing');
+  const problems = savedOverviewProblems(candidates);
+  if (problems.length > 0) throw new Error(problems.join('\n'));
   const scanned = new Map<string, ManifestInput>();
   const addInput = (candidate: Pick<ManifestInput, 'path' | 'kind'>, sha256: string, bytes: number) => {
     if (inputHashes && inputHashes.get(candidate.path) !== sha256) throw new Error('A selected build input changed');
@@ -714,10 +798,8 @@ async function scanInputs(dataDir: string, activeAiProfile: string | null, input
         .map(({ extractionCacheKey }) => campaignSidecarPath(extractionCacheKey)),
     );
     for (const candidate of extractionCandidates) {
-      const isCampaignSidecar = isCampaignSidecarPath(candidate.path);
-      if (isCampaignSidecar && !expectedSidecars.has(candidate.path)) continue;
+      if (!expectedSidecars.has(candidate.path)) continue;
       const data = await readFile(join(dataDir, ...candidate.path.split('/')));
-      if (!isCampaignSidecar && !sidecarMatchesProfile(candidate.path, data, activeAiProfile)) continue;
       contents.set(candidate.path, data);
       addInput(candidate, sha256Buffer(data), data.length);
     }
@@ -742,7 +824,7 @@ async function readManifestForReplay(manifestPath: string): Promise<ReleaseManif
 
 /** Verifies every manifest input (existence, size, SHA-256) before any SQL runs. */
 async function verifyManifestSelection(dataDir: string, manifestPath: string, manifest: ReleaseManifest): Promise<InputSelection> {
-  const problems: string[] = [];
+  const problems = savedOverviewProblems(manifest.inputs);
   for (const input of manifest.inputs) {
     if (!isSafeRelativePath(input.path)) {
       problems.push(`${input.path}: unsafe path`);
@@ -814,15 +896,6 @@ function compareItems(a: OverviewItem, b: OverviewItem): number {
   return comparePaths(a.id, b.id);
 }
 
-function overviewFilingDateRange(items: OverviewItem[], pillar: OverviewItem['pillar']) {
-  return filingDateRange(items.flatMap((item) => {
-    if (item.pillar !== pillar) return [];
-    if (IsoDateSchema.safeParse(item.filedAt).success) return [{ filingDate: item.filedAt }];
-    if (IsoDateTimeSchema.safeParse(item.filedAt).success) return [{ filingDate: item.filedAt.slice(0, 10) }];
-    return [];
-  }));
-}
-
 /** Exhibit qualities that keep a campaign's overview row withheld (nothing citable from them). */
 const BLOCKING_EXHIBIT_QUALITIES: ReadonlySet<ExhibitParseQuality> = new Set<ExhibitParseQuality>([
   'unresolved_scanned_page',
@@ -840,7 +913,7 @@ function compareCampaigns(a: CampaignDetail, b: CampaignDetail): number {
   return comparePaths(a.campaign.campaignKey, b.campaign.campaignKey);
 }
 
-export function compareFilingHealth(
+function compareFilingHealth(
   existing: ReconstructCampaignInput['filings'][number],
   candidate: ReconstructCampaignInput['filings'][number],
 ): number {
@@ -856,58 +929,60 @@ export function compareFilingHealth(
   );
 }
 
-/**
- * Unions every raw 13D campaign bundle into one input per campaign. Several bundles may carry
- * the same campaign (one per ingest run): their filings are unioned by accession. For a
- * repeated accession, cleaner exhibit parses beat degraded ones regardless of content-addressed
- * filename order, with later path order breaking ties; non-null descriptive fields (like
- * `ticker`) are never wiped by `null`.
- */
-function mergeCampaignInputs(selection: InputSelection): ReconstructCampaignInput[] {
-  const byKey = new Map<string, { campaign: ReconstructCampaignInput; filings: Map<string, ReconstructCampaignInput['filings'][number]> }>();
-  for (const input of selection.inputs) {
-    if (!isCampaign13dInput(input)) continue;
-    const data = selection.contents.get(input.path);
-    if (!data) throw new Error(`Build input ${input.path} was not loaded`);
-    for (const campaign of parseJsonInput(input.path, data, RawCampaignBundleSchema)) {
-      const entry = byKey.get(campaign.campaignKey);
-      const filings = entry?.filings ?? new Map();
-      for (const filing of campaign.filings) {
-        const prev = filings.get(filing.accession);
-        const chosen = !prev || compareFilingHealth(prev, filing) >= 0 ? filing : prev;
-        const issuerCusipHash = chosen.issuerCusipHash ?? prev?.issuerCusipHash ?? filing.issuerCusipHash;
-        filings.set(filing.accession, issuerCusipHash === undefined ? chosen : { ...chosen, issuerCusipHash });
-      }
-      const has13gSwitch = (entry?.campaign.has13gSwitch ?? false) || (campaign.has13gSwitch ?? false);
-      const ticker = campaign.ticker ?? entry?.campaign.ticker ?? null;
-      byKey.set(campaign.campaignKey, { campaign: { ...campaign, ticker, has13gSwitch }, filings });
-    }
-  }
-  return [...byKey.values()].map(({ campaign, filings }) => ({ ...campaign, filings: [...filings.values()] }));
+type CampaignFilingCopy = ReconstructCampaignInput['filings'][number] & { campaignKey: string };
+
+/** The best parsed exhibits, and everything else from every copy. Midnight and number 0 stand for a time and a number that are not known. */
+function mergeCampaignFiling(copies: ReadonlyArray<CampaignFilingCopy>): CampaignFilingCopy[] {
+  if (copies.length === 1) return [...copies];
+  const best = [...groupBy(copies, canonicalJson)].sort(([a], [b]) => comparePaths(a, b)).map(([, [copy]]) => copy!).reduce((prev, copy) => (compareFilingHealth(prev, copy) > 0 ? copy : prev));
+  return mergeCopies(copies.map((copy) => ({
+    ...copy, edgarAcceptanceTime: campaignAcceptedAt(copy), amendmentNo: (isCampaignAmendment(copy) && copy.amendmentNo) || null,
+    ...(compareFilingHealth(best, copy) !== 0 && { exhibits: best.exhibits, exhibitBlocks: best.exhibitBlocks }),
+  }) as CampaignFilingCopy)).map((copy) => ({ ...copy, edgarAcceptanceTime: copy.edgarAcceptanceTime ?? `${copy.filingDate}T00:00:00Z`, amendmentNo: copy.amendmentNo ?? 0 }));
 }
 
 /**
- * Unions every raw Form 4 bundle into one filing per accession, in path order. A daily XML copy
- * (exact acceptance time) beats a bulk TSV copy of the same accession; otherwise the later bundle
- * wins. A non-null `ticker` is never wiped by `null`.
+ * One input per campaign from the campaigns of every bundle, whose filings are united by accession. A filing whose copies
+ * disagree is listed once, in the first campaign that they name, and is in `copies` of each. The names are those of the
+ * run with the newest filing, because a run takes them from its own first filing.
  */
-function mergeForm4Filings(selection: InputSelection, sourceMode: SnapshotSourceMode): Form4FilingInput[] {
-  const byAccession = new Map<string, Form4FilingInput>();
-  for (const input of selection.inputs) {
-    if (!isForm4Input(input)) continue;
+export function mergeCampaigns(rows: ReadonlyArray<ReconstructCampaignInput>): ReconstructCampaignInput[] {
+  const campaigns = new Map<string, Omit<ReconstructCampaignInput, 'filings' | 'copies'>>();
+  const all: CampaignFilingCopy[] = [];
+  const age = ({ filings, issuerName, leadActivistName, ticker }: ReconstructCampaignInput) =>
+    canonicalJson([filings.map(({ filingDate }) => filingDate).sort(comparePaths).at(-1), issuerName, leadActivistName, ticker]);
+  for (const { filings, ...campaign } of [...rows].sort((a, b) => comparePaths(age(a), age(b)))) {
+    const campaignKey = computeCampaignKey(campaign.issuerCik, campaign.leadReportingGroupKey);
+    const known = campaigns.get(campaignKey);
+    campaigns.set(campaignKey, { ...campaign, campaignKey, ticker: campaign.ticker ?? known?.ticker ?? null });
+    all.push(...filings.map((filing) => ({ ...filing, campaignKey })));
+  }
+  const merged = [...groupBy(all, ({ accession }) => accession).values()].map(mergeCampaignFiling);
+  const listed = groupBy(merged.map((copies) => copies.toSorted((a, b) => comparePaths(a.campaignKey, b.campaignKey))[0]!), ({ campaignKey }) => campaignKey);
+  const places = readingsByPlace(merged.flat(), ({ accession }) => accession, ({ campaignKey }) => campaignKey);
+  return [...listed].map(([campaignKey, filings]) => {
+    const copies = places.get(campaignKey)!;
+    return { ...campaigns.get(campaignKey)!, filings, ...(copies.disputed.length > 0 && { copies }) };
+  });
+}
+
+function mergeCampaignInputs(selection: InputSelection): ReconstructCampaignInput[] {
+  return mergeCampaigns(selection.inputs.filter(isCampaign13dInput).flatMap((input) => {
     const data = selection.contents.get(input.path);
     if (!data) throw new Error(`Build input ${input.path} was not loaded`);
-    for (const filing of parseJsonInput(input.path, data, z.array(Form4FilingInputSchema))) {
-      if (sourceMode !== 'sample_fixtures') assertNotSampleForm4Filing(input.path, filing.accession);
-      const prev = byAccession.get(filing.accession);
-      if (prev && prev.sourceKind === 'daily_xml' && filing.sourceKind === 'bulk_tsv') {
-        if (prev.ticker === null && filing.ticker !== null) byAccession.set(filing.accession, { ...prev, ticker: filing.ticker });
-        continue;
-      }
-      byAccession.set(filing.accession, { ...filing, ticker: filing.ticker ?? prev?.ticker ?? null });
-    }
-  }
-  return [...byAccession.values()].sort((a, b) => comparePaths(a.accession, b.accession));
+    return parseJsonInput(input.path, data, RawCampaignBundleSchema);
+  }));
+}
+
+/** Every raw Form 4 bundle in path order, merged by accession. */
+function mergeForm4Filings(selection: InputSelection, sourceMode: SnapshotSourceMode): Form4FilingInput[] {
+  return mergeForm4Copies(selection.inputs.filter(isForm4Input).flatMap((input) => {
+    const data = selection.contents.get(input.path);
+    if (!data) throw new Error(`Build input ${input.path} was not loaded`);
+    const filings = parseJsonInput(input.path, data, z.array(Form4FilingInputSchema));
+    if (sourceMode !== 'sample_fixtures') for (const { accession } of filings) assertNotSampleForm4Filing(input.path, accession);
+    return filings;
+  }));
 }
 
 /** Stable identity of a price anchor (bundle copies of the same anchor collapse to one). */
@@ -946,9 +1021,14 @@ function mergeCompanyTickers(
   return [...byKey.keys()].sort(comparePaths).map((k) => byKey.get(k)!);
 }
 
+/** A bundle lists holdings by the archive's row numbers, which another archive may give differently. */
+const sortHoldings = (filing: Form13fFilingRawInput): Form13fFilingRawInput => ({
+  ...filing, holdings: [...groupBy(filing.holdings, (holding) => canonicalJson({ ...holding, infotableSk: null }))].sort(([a], [b]) => comparePaths(a, b)).flatMap(([, same]) => same),
+});
+
 /**
  * Unions every raw 13F bundle (path order) into one deterministic `Form13fBundleInput`:
- * filings by `accessionNumber` (later bundle wins), security mappings and split events by
+ * filings by `accessionNumber` (see `mergeTimedCopies`), security mappings and split events by
  * exact declaration so conflicts survive until security aliases resolve, and price anchors
  * preserving distinct same-day/same-price observations within a bundle while deduplicating
  * identical bundle copies. The valuation
@@ -958,7 +1038,7 @@ export function mergeForm13fBundles(
   inputs: ReadonlyArray<ManifestInput>,
   contents: ReadonlyMap<string, Buffer>,
 ): Form13fBundleInput {
-  const filings = new Map<string, Form13fFilingRawInput>();
+  const filings = new Map<string, Form13fFilingRawInput[]>();
   const mappings = new Map<string, Form13fSecurityMappingInput>();
   const splits = new Map<string, Form13fSplitEventInput>();
   const anchors = new Map<string, Form13fForm4PriceAnchorInput>();
@@ -967,7 +1047,7 @@ export function mergeForm13fBundles(
     const data = contents.get(input.path);
     if (!data) throw new Error(`Build input ${input.path} was not loaded`);
     const bundle = parseForm13fBundle(input.path, data);
-    for (const filing of bundle.filings) filings.set(filing.accessionNumber, filing);
+    for (const filing of bundle.filings) filings.set(filing.accessionNumber, [...(filings.get(filing.accessionNumber) ?? []), filing]);
     for (const m of bundle.securityMappings ?? []) {
       mappings.set(canonicalJson(m), m);
     }
@@ -984,7 +1064,7 @@ export function mergeForm13fBundles(
   const sortedValues = <T>(map: Map<string, T>) => [...map.keys()].sort(comparePaths).map((key) => map.get(key)!);
   return Form13fBundleInputSchema.parse({
     schemaVersion: '1',
-    filings: sortedValues(filings),
+    filings: sortedValues(filings).flatMap((copies) => mergeTimedCopies(copies.length === 1 ? copies : copies.map(sortHoldings))),
     securityMappings: sortedValues(mappings),
     splitEvents: sortedValues(splits),
     form4PriceAnchors: sortedValues(anchors),
@@ -1099,7 +1179,8 @@ function resolveCampaignExtraction(
 /** The overview row a built 13D campaign contributes to `/`. */
 function campaignOverviewItem(detail: CampaignDetail): OverviewItem {
   const c = detail.campaign;
-  const form = c.latestAmendmentNo > 0 ? `Schedule 13D/A Amendment No. ${c.latestAmendmentNo}` : 'an initial Schedule 13D';
+  const form = !isCampaignAmendment({ formType: c.latestFormType, amendmentNo: c.latestAmendmentNo }) ? 'an initial Schedule 13D'
+    : c.latestAmendmentNo > 0 ? `Schedule 13D/A Amendment No. ${c.latestAmendmentNo}` : 'Schedule 13D/A';
   const blockedExhibits = detail.filings
     .flatMap((f) => f.exhibits)
     .filter((e) => BLOCKING_EXHIBIT_QUALITIES.has(e.parseQuality)).length;
@@ -1108,7 +1189,8 @@ function campaignOverviewItem(detail: CampaignDetail): OverviewItem {
     reasons.push(
       c.preXmlLegacyBase
         ? 'No XML-era initial Schedule 13D or full restatement establishes the base Item 4, so only incremental amendment text is shown.'
-        : 'An amendment replaced Item 4 text without a resolvable target paragraph, so the current Item 4 state is uncertain and only verified incremental text is shown.',
+        : 'It is not certain which Item 4 text still applies, because of what an amendment says, the order of the filings, or copies of a filing that disagree, so only verified incremental text is shown.',
+      ...(COPIES_DISAGREE.exec(detail.filings.at(-1)!.classificationReason) ?? []),
     );
   }
   if (blockedExhibits > 0) {
@@ -1130,22 +1212,11 @@ function campaignOverviewItem(detail: CampaignDetail): OverviewItem {
   });
 }
 
-/** True when a legacy extraction input is an overview-item sidecar (has `itemId`). Invalid JSON is left to the schema parse. */
-function hasItemId(data: Buffer): boolean {
-  let raw: unknown;
-  try {
-    raw = JSON.parse(data.toString('utf8'));
-  } catch {
-    return true;
-  }
-  return raw !== null && typeof raw === 'object' && 'itemId' in raw;
-}
-
 const FORM4_WITHHELD_REASON_TEXT: Readonly<Record<Form4WithheldReason, string>> = {
   unattributed_joint_filing:
     'A joint Form 4 filing reports a purchase that its ownership columns and footnotes do not tie to a single officer, so it is not counted.',
   withheld_ambiguous_amendment:
-    'A Form 4/A amendment line has no explicit add or correct wording tying it to the original filing, so it is not merged.',
+    'It is not certain how a Form 4/A amendment changes the original filing, because of its wording, the order of the filings, an original that is missing or not the only one, or copies of a filing that disagree, so the purchases it affects are not counted.',
 };
 
 /** The overview row a built 14d Form 4 cluster contributes to `/`. */
@@ -1154,7 +1225,8 @@ function form4ClusterOverviewItem(detail: Form4ClusterDetail): OverviewItem {
   const verified = c.status === 'verified';
   const officers = `${c.distinctOfficerCount} officer${c.distinctOfficerCount === 1 ? '' : 's'}`;
   const usd = `$${Math.round(c.totalUsd).toLocaleString('en-US')}`;
-  const reasons = c.withheldReasons.map((reason) => FORM4_WITHHELD_REASON_TEXT[reason]);
+  const disagree = new Set(detail.trades.flatMap(({ statusReason }) => COPIES_DISAGREE.exec(statusReason) ?? []));
+  const reasons = [...c.withheldReasons.map((reason) => FORM4_WITHHELD_REASON_TEXT[reason]), ...disagree];
   return OverviewItemSchema.parse({
     id: `cluster-${c.clusterId}`,
     issuerCik: c.issuerCik,
@@ -1249,54 +1321,9 @@ function form13fOverviewItems(cohort: Computed13fCohort): OverviewItem[] {
   return items;
 }
 
-function deriveOverviewItems(
-  selection: InputSelection,
-  campaigns: ReadonlyArray<CampaignDetail>,
-  form4: Form4ClusterBuild,
-  form13f: Computed13fCohort,
-): OverviewItem[] {
-  const byId = new Map<string, OverviewItem>();
-  // Inputs are path-sorted, so a later file deterministically overrides an earlier one.
-  for (const input of selection.inputs) {
-    if (!isOverviewItemsInput(input)) continue;
-    const data = selection.contents.get(input.path);
-    if (!data) throw new Error(`Build input ${input.path} was not loaded`);
-    for (const item of parseJsonInput(input.path, data, z.array(OverviewItemSchema))) byId.set(item.id, item);
-  }
-  // Built campaigns surface on the Overview unless an overview-items file already curates that id.
-  for (const detail of campaigns) {
-    const item = campaignOverviewItem(detail);
-    if (!byId.has(item.id)) byId.set(item.id, item);
-  }
-  // The default 14d Form 4 clusters surface the same way.
-  for (const detail of form4.clustersByWindow['14d']) {
-    const item = form4ClusterOverviewItem(detail);
-    if (!byId.has(item.id)) byId.set(item.id, item);
-  }
-  // Latest-quarter 13F overlap edges and withheld managers surface the same way.
-  for (const item of form13fOverviewItems(form13f)) {
-    if (!byId.has(item.id)) byId.set(item.id, item);
-  }
-  for (const input of selection.inputs) {
-    // Phase 2 campaign sidecars are joined in deriveCampaigns; only Phase 0 item sidecars apply here.
-    if (input.kind !== 'extraction' || isCampaignSidecarPath(input.path)) continue;
-    const data = selection.contents.get(input.path);
-    if (!data) throw new Error(`Build input ${input.path} was not loaded`);
-    if (!hasItemId(data)) continue;
-    const sidecar = parseJsonInput(input.path, data, ExtractionSidecarSchema);
-    const item = byId.get(sidecar.itemId);
-    if (!item) continue;
-    const merged = OverviewItemSchema.safeParse({
-      ...item,
-      ...(sidecar.status !== undefined && { status: sidecar.status }),
-      ...(sidecar.headline !== undefined && { headline: sidecar.headline }),
-      ...(sidecar.withheldReason !== undefined && { withheldReason: sidecar.withheldReason }),
-    });
-    if (!merged.success) throw new Error(`Extraction sidecar ${input.path} produced an invalid item: ${merged.error.message}`);
-    byId.set(item.id, merged.data);
-  }
-  return [...byId.values()].sort(compareItems);
-}
+/** Built campaigns, the default 14d Form 4 clusters, latest-quarter 13F overlap edges and withheld managers. */
+const deriveOverviewItems = (campaigns: ReadonlyArray<CampaignDetail>, form4: Form4ClusterBuild, form13f: Computed13fCohort): OverviewItem[] =>
+  [...campaigns.map(campaignOverviewItem), ...form4.clustersByWindow['14d'].map(form4ClusterOverviewItem), ...form13fOverviewItems(form13f)].sort(compareItems);
 
 // ---------------------------------------------------------------------------
 // Postgres / PGlite batched release writer
@@ -1961,20 +1988,38 @@ async function writeFileAtomic(path: string, data: string): Promise<void> {
   await fsyncDir(dir);
 }
 
-/** Removes every local release directory except `keep` (current + previous current) and `pglite`. */
-async function pruneReleases(releasesDir: string, keep: Array<string | undefined>): Promise<void> {
-  const keepSet = new Set(keep.filter((id): id is string => id !== undefined).slice(0, RETAINED_RELEASE_COUNT));
+/**
+ * Deletes every release row except `keep`, and lists the directories to remove once that has committed. Call it in a fenced
+ * transaction, so a release that another process publishes later is never listed. A directory counts only when its name was
+ * once reserved as a release ID, so other directories stay.
+ */
+async function deleteReleases(conn: SqlExecutor, releasesDir: string, keep: string[]): Promise<{ ids: string[]; dirs: string[] }> {
+  const deleted = await conn.query<{ release_id: string }>(
+    'DELETE FROM activist_radar.releases WHERE release_id <> ALL($1::TEXT[]) RETURNING release_id', [keep]);
+  // The local copies are optional, so an unreadable directory must not undo the delete.
   const entries = await readdir(releasesDir, { withFileTypes: true }).catch((error: unknown) => {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
-    throw error;
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.warn(`[build] listing old release directories failed: ${(error as Error).message}`);
+    return [];
   });
-  for (const entry of entries) {
-    if (!entry.isDirectory() || entry.name.startsWith('.') || entry.name === PGLITE_DIR_NAME || keepSet.has(entry.name)) {
-      continue;
+  const names = entries.filter((entry) => entry.isDirectory() && entry.name !== PGLITE_DIR_NAME && !keep.includes(entry.name)).map((entry) => entry.name);
+  const known = names.length === 0 ? [] : await conn.query<{ release_id: string }>(
+    'SELECT release_id FROM activist_radar.release_reservations WHERE release_id = ANY($1::TEXT[])', [names]);
+  const sorted = (rows: Array<{ release_id: string }>) => rows.map((row) => row.release_id).sort();
+  return { ids: sorted(deleted), dirs: sorted(known).filter(isValidReleaseId) };
+}
+
+/** Returns the directories it removed, and warns about the rest. */
+async function removeReleaseDirs(releasesDir: string, releaseIds: string[]): Promise<string[]> {
+  const removed: string[] = [];
+  for (const releaseId of releaseIds) {
+    try {
+      await rm(join(releasesDir, releaseId), { recursive: true, force: true });
+      removed.push(releaseId);
+    } catch (error) {
+      console.warn(`[build] removing the old release directory ${releaseId} failed: ${(error as Error).message}`);
     }
-    if (!isValidReleaseId(entry.name)) continue;
-    await rm(join(releasesDir, entry.name), { recursive: true, force: true });
   }
+  return removed;
 }
 
 async function readReservedReleaseIds(releasesDir: string, options?: DbLocationOptions): Promise<Set<string>> {

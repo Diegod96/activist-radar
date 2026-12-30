@@ -13,6 +13,8 @@ interface Form4IssuerObservation {
   issuerName: string;
   ticker: string | null;
   filingDate: string;
+  /** Another copy of the filing says otherwise. */
+  disputed?: boolean;
 }
 
 export interface IssuerEvidenceInputs {
@@ -64,7 +66,7 @@ export class IssuerEvidence {
     }
     for (const row of inputs.form4Issuers ?? []) {
       const ticker = row.ticker?.toUpperCase().trim() || null;
-      const corroborated = ticker !== null && directoryKeys.has(tickerKey(row.issuerCik, issuerNameKey(row.issuerName), ticker));
+      const corroborated = !row.disputed && ticker !== null && directoryKeys.has(tickerKey(row.issuerCik, issuerNameKey(row.issuerName), ticker));
       record({ cik: row.issuerCik, ticker, title: row.issuerName, observedOn: row.filingDate, corroborated });
     }
     for (const row of earliestByListing.values()) {

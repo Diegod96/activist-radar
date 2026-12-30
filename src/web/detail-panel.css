@@ -54,7 +54,7 @@
   align-items: center;
   gap: 16px;
   min-height: 56px;
-  padding: 10px 20px 10px 32px;
+  padding: 10px 20px 10px 28px;
   border-bottom: 1px solid var(--hairline);
   background: var(--paper);
 }
@@ -75,7 +75,7 @@
   background: var(--c-surface-3);
   border: 0;
   border-radius: 999px;
-  font-size: 24px;
+  font-size: 22px;
   line-height: 1;
 }
 
@@ -86,8 +86,8 @@
 
 .detail-sheet__source {
   flex: none;
-  padding: 7px 32px;
-  color: var(--ink-4);
+  padding: 7px 28px;
+  color: var(--ink-3);
   background: var(--canvas);
   border-bottom: 1px solid var(--hairline);
   font-size: 12px;
@@ -104,7 +104,7 @@
 .detail-sheet__content {
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 16px;
   min-width: 0;
   padding: 22px 28px 48px;
 }
@@ -251,6 +251,6 @@
 .campaign-summary > summary {
   cursor: pointer;
   padding-block: 8px;
-  color: var(--ink-2);
+  color: var(--ink);
   font-size: 14px;
 }

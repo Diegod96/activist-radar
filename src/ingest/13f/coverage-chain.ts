@@ -9,31 +9,16 @@ import type {
   Form13fSequenceStatus,
 } from '../../shared/contracts.ts';
 import { FORM13F_POST_2023_CUTOFF } from '../../sec/edgar-index.ts';
+import { alike, copiesDisagree, readingsByPlace } from '../copies.ts';
 import { periodToQuarterLabel } from './security-resolver.ts';
 
 // ---------------------------------------------------------------------------
 // Post-2023 scope
 // ---------------------------------------------------------------------------
 
-export interface Post2023FilterResult<T> {
-  included: T[];
-  /** Filings with `periodOfReport` or `filingDate` before the cutoff (out of v1 scope). */
-  excluded: T[];
-  excludedCount: number;
-}
-
-/** Keeps filings with `periodOfReport >= cutoff && filingDate >= cutoff` (`FORM13F_POST_2023_CUTOFF`). */
-export function filterPost2023Filings<T extends Pick<Form13fFilingRawInput, 'periodOfReport' | 'filingDate'>>(
-  filings: ReadonlyArray<T>,
-  cutoff = FORM13F_POST_2023_CUTOFF,
-): Post2023FilterResult<T> {
-  const included: T[] = [];
-  const excluded: T[] = [];
-  for (const filing of filings) {
-    (filing.periodOfReport >= cutoff && filing.filingDate >= cutoff ? included : excluded).push(filing);
-  }
-  return { included, excluded, excludedCount: excluded.length };
-}
+/** Out of v1 scope is what reports on, or was filed on, a day before the cutoff. */
+const inScope = ({ periodOfReport, filingDate }: Form13fFilingRawInput): boolean =>
+  periodOfReport >= FORM13F_POST_2023_CUTOFF && filingDate >= FORM13F_POST_2023_CUTOFF;
 
 // ---------------------------------------------------------------------------
 // Coverage transition
@@ -159,64 +144,72 @@ function isHoldingsReport(filing: Form13fFilingRawInput): boolean {
  *
  * Contributing set: an initial holdings report starts `[#0]` (a notice or combination report
  * starts `[]`); `RESTATEMENT` (or a null type) resets it to `[k]`; `NEW HOLDINGS` appends `k`.
- * Notices and combination reports never add holdings. Output is sorted by manager, then period.
+ * Notices and combination reports never add holdings. When copies of a filing disagree, the quarter is verified only if
+ * every choice of them verifies the same. Output is sorted by manager, then period.
  */
 export function reconcileManagerQuarterChain(filings: ReadonlyArray<Form13fFilingRawInput>): ManagerQuarterChain[] {
-  const groups = new Map<string, Form13fFilingRawInput[]>();
-  for (const filing of filings) {
-    const key = `${filing.managerCik}|${filing.periodOfReport}`;
-    const list = groups.get(key) ?? [];
-    list.push(filing);
-    groups.set(key, list);
-  }
+  const quarters = readingsByPlace(filings, ({ accessionNumber }) => accessionNumber, (filing) => (inScope(filing) ? `${filing.managerCik}|${filing.periodOfReport}` : null));
+  return [...quarters.keys()].sort().map((key) => {
+    const { readings, disputed, complete } = quarters.get(key)!;
+    const chains = readings.map((reading) => (reading.length === 0 ? null : readChain(reading)));
+    const shown = chains.find((chain) => chain !== null)!;
+    if (disputed.length === 0 || (complete && alike(chains.map((chain) => chain && verifiedClaims(chain))))) return shown;
+    return {
+      ...shown, sequenceStatus: 'withheld_missing_or_ambiguous_amendment_chain', contributingAccessions: [], violation: copiesDisagree(disputed),
+      steps: shown.steps.map((step) => ({ ...step, contributing: false })),
+    };
+  });
+}
 
-  const chains: ManagerQuarterChain[] = [];
-  for (const key of [...groups.keys()].sort()) {
-    const group = groups.get(key)!;
-    const ordered = group.map((filing) => ({ filing, amendmentNo: normalizedAmendmentNo(filing) })).sort(compareSteps);
-    const violation = chainViolation(ordered);
+/** Everything that a verified quarter is worked out from. Nothing reads who decides about a holding. */
+const verifiedClaims = ({ sequenceStatus, coverageStatus, managerName, steps }: ManagerQuarterChain) => (sequenceStatus !== 'verified' ? null
+  : [coverageStatus, managerName, steps.at(-1)!.filing.edgarAcceptanceTime, steps.flatMap(({ contributing, filing }) => (contributing
+    ? [{ ...filing, holdings: filing.holdings.map(({ investmentDiscretion: _, ...holding }) => holding) }] : []))]);
 
-    let coverage: Form13fCoverageStatus | null = null;
-    let contributing: string[] = [];
-    const coverageAfter: Form13fCoverageStatus[] = [];
-    for (const { filing } of ordered) {
-      coverage = transitionCoverageStatus(coverage, filing);
-      coverageAfter.push(coverage);
-      const holdings = isHoldingsReport(filing);
-      if (isInitialForm(filing) || filing.amendmentType === null || filing.amendmentType === 'RESTATEMENT') {
-        contributing = holdings ? [filing.accessionNumber] : [];
-      } else if (holdings) {
-        contributing = [...contributing, filing.accessionNumber];
-      }
+/** The chain of one quarter from one copy of each filing. */
+function readChain(group: ReadonlyArray<Form13fFilingRawInput>): ManagerQuarterChain {
+  const ordered = group.map((filing) => ({ filing, amendmentNo: normalizedAmendmentNo(filing) })).sort(compareSteps);
+  const violation = chainViolation(ordered);
+
+  let coverage: Form13fCoverageStatus | null = null;
+  let contributing: string[] = [];
+  const coverageAfter: Form13fCoverageStatus[] = [];
+  for (const { filing } of ordered) {
+    coverage = transitionCoverageStatus(coverage, filing);
+    coverageAfter.push(coverage);
+    const holdings = isHoldingsReport(filing);
+    if (isInitialForm(filing) || filing.amendmentType === null || filing.amendmentType === 'RESTATEMENT') {
+      contributing = holdings ? [filing.accessionNumber] : [];
+    } else if (holdings) {
+      contributing = [...contributing, filing.accessionNumber];
     }
-    if (violation !== null) contributing = [];
-    const contributingSet = new Set(contributing);
-    const latest = ordered[ordered.length - 1]!.filing;
-
-    chains.push({
-      managerCik: latest.managerCik,
-      managerName: latest.managerName,
-      periodOfReport: latest.periodOfReport,
-      quarterLabel: periodToQuarterLabel(latest.periodOfReport),
-      sequenceStatus: violation === null ? 'verified' : 'withheld_missing_or_ambiguous_amendment_chain',
-      coverageStatus: coverage!,
-      steps: ordered.map((step, i) => ({
-        filing: step.filing,
-        amendmentNo: step.amendmentNo,
-        coverageAfter: coverageAfter[i]!,
-        contributing: contributingSet.has(step.filing.accessionNumber),
-      })),
-      contributingAccessions: contributing,
-      violation,
-    });
   }
-  return chains;
+  if (violation !== null) contributing = [];
+  const contributingSet = new Set(contributing);
+  const latest = ordered[ordered.length - 1]!.filing;
+
+  return {
+    managerCik: latest.managerCik,
+    managerName: latest.managerName,
+    periodOfReport: latest.periodOfReport,
+    quarterLabel: periodToQuarterLabel(latest.periodOfReport),
+    sequenceStatus: violation === null ? 'verified' : 'withheld_missing_or_ambiguous_amendment_chain',
+    coverageStatus: coverage!,
+    steps: ordered.map((step, i) => ({
+      filing: step.filing,
+      amendmentNo: step.amendmentNo,
+      coverageAfter: coverageAfter[i]!,
+      contributing: contributingSet.has(step.filing.accessionNumber),
+    })),
+    contributingAccessions: contributing,
+    violation,
+  };
 }
 
 /** Uses the same filing scope for seed holdings and full-universe issuer and pricing evidence. */
 export function scope13fFilings(filings: ReadonlyArray<Form13fFilingRawInput>) {
-  const { included, excluded } = filterPost2023Filings(filings);
-  const chains = reconcileManagerQuarterChain(included);
+  const chains = reconcileManagerQuarterChain(filings);
+  const shown = new Set(chains.flatMap(({ steps }) => steps.map(({ filing }) => filing)));
   const contributing = chains.flatMap((chain) => chain.steps.flatMap((step) => step.contributing ? [step.filing] : []));
-  return { included, excluded, chains, contributing };
+  return { included: filings.filter((filing) => shown.has(filing)), excluded: filings.filter((filing) => !inScope(filing)), chains, contributing };
 }

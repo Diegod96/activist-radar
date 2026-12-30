@@ -1,10 +1,13 @@
-import { useContext, useLayoutEffect, useRef, type KeyboardEvent, type ReactNode } from 'react';
+import { useContext, useEffect, useLayoutEffect, useRef, type KeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { SnapshotPrompt } from './snapshot.tsx';
 import { SnapshotSourceContext } from './state.ts';
 import './detail-panel.css';
 
 type DetailPanelProps = {
   label: string;
+  /** Who the panel is about, for the browser tab. */
+  subject?: string;
   closeLabel: string;
   testId: string;
   contentClassName: string;
@@ -14,10 +17,17 @@ type DetailPanelProps = {
 };
 
 /** A single, page-independent surface for filing and audit detail. */
-export function DetailPanel({ label, closeLabel, testId, contentClassName, onClose, children, wide = false }: DetailPanelProps) {
+export function DetailPanel({ label, subject, closeLabel, testId, contentClassName, onClose, children, wide = false }: DetailPanelProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const sourceLabel = useContext(SnapshotSourceContext);
+
+  useEffect(() => {
+    if (!subject) return;
+    const pageTitle = document.title;
+    document.title = `${subject} ${label}, ActivistRadar`;
+    return () => { document.title = pageTitle; };
+  }, [label, subject]);
 
   useLayoutEffect(() => {
     const dialog = dialogRef.current;
@@ -43,7 +53,7 @@ export function DetailPanel({ label, closeLabel, testId, contentClassName, onClo
         window.scrollTo(priorScrollX, priorScrollY);
       }
       const priorFocus = disclosure && !disclosure.open ? disclosure.querySelector('summary') : trigger;
-      if (priorFocus?.isConnected && priorFocus !== document.body) {
+      if (priorFocus?.isConnected && priorFocus !== document.body && priorFocus.id !== 'main') {
         priorFocus.focus({ preventScroll: true });
       } else if (selected?.isConnected) {
         // A deep link or pivot return has no live opener. Reveal the row we're focusing.
@@ -99,11 +109,12 @@ export function DetailPanel({ label, closeLabel, testId, contentClassName, onClo
       </div>
       <div className="detail-sheet__source">
         Source: {sourceLabel}
-        {sourceLabel === 'Sample data' && <span> · Includes simulated filings and thesis summaries</span>}
+        {sourceLabel === 'Sample data' && <span>. Includes simulated filings and thesis summaries</span>}
       </div>
       <div className="detail-sheet__scroll">
         <div className={`detail-sheet__content ${contentClassName}`}>{children}</div>
       </div>
+      <SnapshotPrompt />
     </dialog>,
     document.body,
   );

@@ -4,7 +4,8 @@ import type {
   Form13fSecurityMappingInput,
   Form4FilingInput,
 } from '../../shared/contracts.ts';
-import { reconcileForm4Amendments } from '../form4/reconciler.ts';
+import { compareReadings } from '../copies.ts';
+import { form4Readings, reconcileForm4Amendments } from '../form4/reconciler.ts';
 import { daysBetween, PRIMARY_MAX_DAYS } from './pricing-window.ts';
 import type { ResolvedSecurity, SecurityResolver } from './security-resolver.ts';
 
@@ -22,8 +23,13 @@ function priceCode(code: string): 'P' | 'S' | null {
   return normalized === 'P' || normalized === 'S' ? normalized : null;
 }
 
-/** Collects reconciled non-derivative purchases and sales independently of officer clusters. */
+/** Collects reconciled non-derivative purchases and sales independently of officer clusters, as far as every choice of copies gives them. */
 export function form4PriceTrades(filings: ReadonlyArray<Form4FilingInput>): Form4PriceTrade[] {
+  return form4Readings(filings).flatMap((place) =>
+    compareReadings(place, (reading) => new Map(readPriceTrades(reading).map((trade) => [trade.tradeId, trade]))).flatMap(({ agreed }) => agreed ?? []));
+}
+
+function readPriceTrades(filings: ReadonlyArray<Form4FilingInput>): Form4PriceTrade[] {
   const { lines } = reconcileForm4Amendments(filings, (line) => priceCode(line.transCode) !== null);
   return filings.flatMap((filing) => filing.transactions.flatMap((tx) => {
     const recon = lines.get(tx.lineId);

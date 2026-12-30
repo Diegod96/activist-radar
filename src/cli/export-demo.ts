@@ -26,7 +26,7 @@ import { SAMPLE_EXTRACTION_TIMESTAMP } from '../ai/sample-provenance.ts';
 import { deriveParserConfigDigest, reconstructCampaignAndCacheKey, type ReconstructCampaignInput } from '../ingest/13d/state-machine.ts';
 import {
   overviewIssuerCik,
-  snapshotMetadata,
+  type CampaignDetail,
   type CampaignExtractionSidecar,
   type ClusterWindow,
   type Form4FilingInput,
@@ -93,8 +93,8 @@ export async function exportReleaseSnapshot(
   }
 }
 
-/** Queries every endpoint variant of the manager's current release. */
-async function collectDemoPayload(manager: SnapshotManager): Promise<DemoSnapshotPayload> {
+/** Queries every endpoint variant of the manager's current release. The caller validates the result. */
+async function collectDemoPayload(manager: SnapshotManager) {
   const info = await manager.getCurrentInfo();
   if (!info) throw new Error('No release has been published in this data directory. Run `pnpm build` first.');
   const releaseId = info.releaseId;
@@ -103,7 +103,7 @@ async function collectDemoPayload(manager: SnapshotManager): Promise<DemoSnapsho
 
   const overview = (await manager.getOverview(pinned)).data;
   const campaigns = (await manager.getCampaigns(pinned)).data;
-  const campaignDetails: DemoSnapshotPayload['campaignDetails'] = {};
+  const campaignDetails: Record<string, CampaignDetail> = {};
   for (const c of campaigns.campaigns) campaignDetails[c.campaignKey] = (await data(manager.getCampaignDetail(c.campaignKey, pinned)))!;
 
   const clustersByWindow = {} as DemoSnapshotPayload['clustersByWindow'];
@@ -151,12 +151,9 @@ async function collectDemoPayload(manager: SnapshotManager): Promise<DemoSnapsho
   }
 
   return {
-    formatVersion: 1,
-    sourceMode: snapshotMetadata(info.manifest).sourceMode,
-    releaseId,
-    builtAt: info.builtAt,
-    manifest: info.manifest,
-    tour: pickTour(campaigns, clustersByWindow, overlapByVariant, availableQuarters),
+    formatVersion: 2,
+    ...info,
+    tour: pickTour(campaigns, clustersByWindow, overlapEdgeDetails),
     overview,
     campaigns,
     campaignDetails,
@@ -173,11 +170,10 @@ async function collectDemoPayload(manager: SnapshotManager): Promise<DemoSnapsho
 function pickTour(
   campaigns: DemoSnapshotPayload['campaigns'],
   clustersByWindow: DemoSnapshotPayload['clustersByWindow'],
-  overlapByVariant: DemoSnapshotPayload['overlapByVariant'],
-  availableQuarters: string[],
+  overlapEdgeDetails: DemoSnapshotPayload['overlapEdgeDetails'],
 ): DemoTourTargets {
-  const edge = availableQuarters
-    .flatMap((q) => overlapByVariant[overlapVariantKey(q, false)]?.edges ?? [])
+  const edge = Object.entries(overlapEdgeDetails)
+    .flatMap(([key, { edge }]) => (key === overlapEdgeKey(edge.edgeId, false) ? edge : []))
     .sort((a, b) => b.overlapPct - a.overlapPct || b.quarterLabel.localeCompare(a.quarterLabel))[0];
   const valid = campaigns.campaigns.filter((c) => c.extractionStatus === 'citations_valid');
   const campaign = valid.find((c) => c.issuerCik === KVUE_CIK) ?? valid[0];

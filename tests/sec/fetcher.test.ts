@@ -1,7 +1,7 @@
 import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import {
   MissingUserAgentError,
   SecFetcher,
@@ -201,6 +201,36 @@ describe('SecFetcher', () => {
     ]);
     expect(starts).toHaveLength(2);
     expect(starts[1]! - starts[0]!).toBeGreaterThanOrEqual(125);
+  });
+
+  it('spaces the starts of every fetcher in the process, but not of one with a clock of its own', async () => {
+    const starts: number[] = [];
+    const fetchImpl: typeof fetch = async () => {
+      starts.push(performance.now());
+      return new Response('ok', { status: 200 });
+    };
+    const fetchers = Array.from({ length: 3 }, () => new SecFetcher({ userAgent: UA, fetchImpl }));
+    const clock = fakeClock();
+    const simulated = scriptedFetch(clock, {});
+    const apart = new SecFetcher({ userAgent: UA, fetchImpl: simulated.fetchImpl, now: clock.now, sleep: clock.sleep });
+    await Promise.all([...fetchers.map((fetcher, i) => fetcher.fetch(`https://www.sec.gov/${i}`)), apart.fetch('https://www.sec.gov/apart')]);
+    expect(starts).toHaveLength(3);
+    for (const i of [1, 2]) expect(starts[i]! - starts[i - 1]!).toBeGreaterThanOrEqual(125);
+    expect(simulated.calls).toHaveLength(1);
+    expect(clock.sleeps).toEqual([]);
+  });
+
+  it('spaces fetchers that were given a clock but use the real transport', async () => {
+    const starts: number[] = [];
+    vi.stubGlobal('fetch', async () => { starts.push(performance.now()); return new Response('ok'); });
+    try {
+      const clocks = [Date.now, Date.now, () => 0];
+      await Promise.all(clocks.map((now, i) => new SecFetcher({ userAgent: UA, now }).fetch(`https://www.sec.gov/${i}`)));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(starts).toHaveLength(3);
+    for (const i of [1, 2]) expect(starts[i]! - starts[i - 1]!).toBeGreaterThanOrEqual(125);
   });
 });
 

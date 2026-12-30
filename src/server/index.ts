@@ -36,6 +36,7 @@ async function main(): Promise<void> {
   const snapshotManager = new SnapshotManager({
     releasesDir,
     databaseUrl: process.env.DATABASE_URL || undefined,
+    restoreId: process.env.ACTIVIST_RESTORE_ID,
   });
   await maybeBootstrapSampleRelease(dataDir);
   await snapshotManager.start();

@@ -124,7 +124,7 @@ describe('refresh operations check', () => {
     await buildRelease({ dataDir, releaseId: CURRENT, builtAt: CURRENT_BUILT_AT });
     await mutateDatabase('ALTER TABLE activist_radar.refresh_status DROP COLUMN IF EXISTS warnings_json');
     const pgliteDir = join(releasesDir, 'pglite');
-    await rm(join(pgliteDir, '.activist-radar-schema-v3'), { force: true });
+    await rm(join(pgliteDir, '.activist-radar-schema-v6'), { force: true });
     await writeFile(join(pgliteDir, '.activist-radar-schema-v1'), '1\n');
     const warnings = ['Form 13F archive 2026-Q3 skipped: SEC returned HTTP 503.'];
     await writeRefreshStatus({ dataDir }, { ...SUCCESS, warnings });
@@ -176,7 +176,7 @@ describe('refresh operations check', () => {
     await buildRelease({ dataDir, releaseId: CURRENT, builtAt: CURRENT_BUILT_AT });
     await mutateDatabase('DROP TABLE activist_radar.release_checkpoints; DROP TABLE activist_radar.refresh_poison_filings');
     const pgliteDir = join(releasesDir, 'pglite');
-    await rm(join(pgliteDir, '.activist-radar-schema-v3'));
+    await rm(join(pgliteDir, '.activist-radar-schema-v6'));
     await writeFile(join(pgliteDir, '.activist-radar-schema-v2'), '1\n');
     const db = await openDatabase({ releasesDir });
     try {

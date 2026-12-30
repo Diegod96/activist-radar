@@ -112,6 +112,21 @@ describe('Phase 1 Schedule 13D campaigns release', () => {
     expect(overview.data.items[0]?.withheldReason).toMatch(/only incremental amendment text/);
   });
 
+  it.each([
+    ['an amendment without a number', { formType: 'SCHEDULE 13D/A', amendmentNo: 0 }, 'filed Schedule 13D/A on'],
+    ['a numbered amendment on the form of an initial', { formType: 'SCHEDULE 13D', amendmentNo: 1 }, 'filed Schedule 13D/A Amendment No. 1 on'],
+    ['an initial', null, 'filed an initial Schedule 13D on'],
+  ] as const)('names %s in the overview for what it is', async (_name, latest, headline) => {
+    const dataDir = await makeDataDir();
+    const { filings, ...campaign } = FIXTURE[0]!;
+    await writeFile(join(dataDir, SAMPLE_INPUTS_DIR, ...BUNDLE_REL.split('/')), JSON.stringify([
+      { ...campaign, filings: latest ? [filings[0], { ...filings[1], ...latest }] : [filings[0]] },
+    ]));
+    await buildRelease({ dataDir, sourceMode: 'sample_fixtures', releaseId: 'rel-1', builtAt: '2026-12-06T12:00:00.000Z' });
+    const { data } = await (await startManager(dataDir)).getOverview({ pillar: '13d' });
+    expect(data.items.map((item) => item.headline)).toEqual([expect.stringContaining(headline)]);
+  });
+
   it('returns full campaign detail identical to the state machine, and null for unknown keys', async () => {
     const dataDir = await makeDataDir();
     await buildRelease({ dataDir, sourceMode: 'sample_fixtures', releaseId: 'rel-1' });

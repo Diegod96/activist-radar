@@ -1,0 +1,870 @@
+{
+  "description": "Synthetic releases P, A and B for the restore drill. Every company, person, filing and price is made up. Each release adds files to the one before.",
+  "activeAiProfile": "anthropic:claude-sonnet-5-5",
+  "releases": {
+    "p": {
+      "releaseId": "fixture-p",
+      "builtAt": "2026-12-18T12:00:00.000Z",
+      "checkpoint": {
+        "version": 1,
+        "seedHash": "11023cc85ae7c3f5e1758f32c703d9e8d2b5555565e9f21a28e4ccd615f74b4d",
+        "activeAiProfile": "anthropic:claude-sonnet-5-5",
+        "firstDate": "2026-12-16",
+        "throughDate": "2026-12-17",
+        "seen": {
+          "2026-12-16": {
+            "13d": [
+              "0009991001-26-000001"
+            ],
+            "form4": []
+          },
+          "2026-12-17": {
+            "13d": [],
+            "form4": [
+              "0009992001-26-000001"
+            ]
+          }
+        },
+        "firstQuarter": "2026-Q3",
+        "throughQuarter": "2026-Q3",
+        "archives": {
+          "2026-Q3": {
+            "sha256": "b0daa6f55db4fcd62fe11f97ba60efbdf3b375e154f6fb174f2122d0bba77b15",
+            "checkedOn": "2026-12-18",
+            "bundlePath": "raw/13f/form13f-refresh-2026q3-89a9bbbf0c8db3fd5faa7ae1f22ade03d491c099a09d9da2221160805a172254.json",
+            "mode": "seed_only"
+          }
+        }
+      },
+      "files": {
+        "config/seed-activists.json": {
+          "schemaVersion": "1",
+          "updatedAt": "2026-12-01",
+          "activists": [
+            {
+              "cik": "0009991001",
+              "name": "Fixture Lantern Capital LP",
+              "aliases": [
+                "Fixture Lantern"
+              ]
+            },
+            {
+              "cik": "0009991002",
+              "name": "Fixture Meridian Partners LP",
+              "aliases": [
+                "Fixture Meridian"
+              ]
+            }
+          ]
+        },
+        "raw/13d/campaign-0009990001_0009991001-014193bdbb9bcf7e2db11adc3e9cc73c252331cc282df8230c47da5f6e59240b.json": [
+          {
+            "campaignKey": "0009990001:0009991001",
+            "issuerCik": "0009990001",
+            "ticker": "FXHR",
+            "issuerName": "Fixture Harbor Inc.",
+            "leadReportingGroupKey": "0009991001",
+            "leadActivistName": "Fixture Lantern Capital LP",
+            "has13gSwitch": false,
+            "filings": [
+              {
+                "accession": "0009991001-26-000001",
+                "formType": "SCHEDULE 13D",
+                "amendmentNo": 0,
+                "filingDate": "2026-12-16",
+                "edgarAcceptanceTime": "2026-12-16T16:31:07-05:00",
+                "previouslyFiledFlag": false,
+                "item4Text": "The Reporting Person believes the Shares are undervalued and represent an attractive investment opportunity.\n\nThe Reporting Person intends to ask the Board of Directors to begin a review of strategic alternatives.",
+                "item4Blocks": [
+                  "The Reporting Person believes the Shares are undervalued and represent an attractive investment opportunity.",
+                  "The Reporting Person intends to ask the Board of Directors to begin a review of strategic alternatives."
+                ],
+                "reportingPersons": [
+                  {
+                    "name": "Fixture Lantern Capital LP",
+                    "cik": "0009991001",
+                    "aggregateAmountBeneficiallyOwned": 6100000,
+                    "percentOfClass": 6.1,
+                    "soleVotingPower": 6100000,
+                    "sharedVotingPower": 0,
+                    "soleDispositivePower": 6100000,
+                    "sharedDispositivePower": 0,
+                    "typeOfReportingPerson": [
+                      "PN",
+                      "IA"
+                    ]
+                  }
+                ],
+                "exhibits": [],
+                "exhibitBlocks": [],
+                "edgarUrl": "urn:activist-radar:fixture:0009991001-26-000001"
+              }
+            ]
+          }
+        ],
+        "cache/extractions/f6161c6b56659561609966980742f5ec5be28b4e414ffb5a07ae30783cec325f.json": {
+          "schemaVersion": "1",
+          "promptVersion": "1",
+          "verifierVersion": "1",
+          "reconstructionVersion": "1",
+          "parserConfigDigest": "8dbe40f772e66e479c35ae55a5740a3aab0db24777e6c5c36547a072090fa485",
+          "cacheKey": "f6161c6b56659561609966980742f5ec5be28b4e414ffb5a07ae30783cec325f",
+          "campaignKey": "0009990001:0009991001",
+          "aiProfile": "anthropic:claude-sonnet-5-5",
+          "provider": "anthropic",
+          "configuredPinnedModelId": "anthropic:claude-sonnet-5-5",
+          "structuredOutputMethod": "jsonSchema",
+          "generationParams": {},
+          "extractionScope": "full_current_state",
+          "status": "citations_valid",
+          "catalysts": [
+            {
+              "catalystType": "strategic_alternatives",
+              "actionStance": "proposing",
+              "summary": "The activist intends to ask the Board to review strategic alternatives.",
+              "paragraphIds": [
+                "0009991001-26-000001:item4:1"
+              ]
+            }
+          ],
+          "verifierErrors": [],
+          "refusalReason": null,
+          "attemptCount": 1,
+          "extractedAt": "2026-12-18T11:59:00.000Z"
+        },
+        "raw/form4/form4-daily-590ddbba154a69f763e84d08eb7220295ebffe6ff30753fb21d50175e104447c.json": [
+          {
+            "accession": "0009992001-26-000001",
+            "formType": "4",
+            "sourceKind": "daily_xml",
+            "timestampPrecision": "acceptance_datetime",
+            "issuerCik": "0009990001",
+            "issuerName": "Fixture Harbor Inc.",
+            "ticker": "FXHR",
+            "filingDate": "2026-12-17",
+            "edgarAcceptanceTime": "2026-12-17T21:15:00.000Z",
+            "dateOfOrigSub": null,
+            "aff10b5One": "0",
+            "remarks": null,
+            "reportingOwners": [
+              {
+                "cik": "0009992001",
+                "name": "FIXTURE ADA",
+                "relationships": [
+                  "OFFICER"
+                ],
+                "isOfficer": true,
+                "isDirector": false,
+                "isTenPercentOwner": false,
+                "officerTitle": "Chief Executive Officer"
+              }
+            ],
+            "footnotes": [],
+            "transactions": [
+              {
+                "lineId": "0009992001-26-000001:ND:1",
+                "accession": "0009992001-26-000001",
+                "securityTitle": "Common Stock",
+                "transDate": "2026-12-15",
+                "transCode": "P",
+                "acquiredDisposedCode": "A",
+                "shares": 2000,
+                "pricePerShare": 45,
+                "directOrIndirect": "D",
+                "natureOfOwnership": null,
+                "footnoteIds": []
+              }
+            ],
+            "edgarUrl": "urn:activist-radar:fixture:0009992001-26-000001"
+          }
+        ],
+        "raw/13f/form13f-refresh-2026q3-89a9bbbf0c8db3fd5faa7ae1f22ade03d491c099a09d9da2221160805a172254.json": {
+          "schemaVersion": "1",
+          "filings": [
+            {
+              "accessionNumber": "0009991001-26-000011",
+              "managerCik": "0009991001",
+              "managerName": "Fixture Lantern Capital LP",
+              "formType": "13F-HR",
+              "reportType": "13F HOLDINGS REPORT",
+              "periodOfReport": "2026-06-30",
+              "filingDate": "2026-08-13",
+              "edgarAcceptanceTime": "2026-08-13T16:05:12-04:00",
+              "timestampPrecision": "acceptance_datetime",
+              "amendmentNo": null,
+              "amendmentType": null,
+              "isConfidentialOmitted": "N",
+              "tableEntryTotal": 3,
+              "tableValueTotal": 238000000,
+              "sourceUrl": "urn:activist-radar:fixture:0009991001-26-000011",
+              "isSeedCohort": true,
+              "holdings": [
+                {
+                  "cusip": "999000101",
+                  "nameOfIssuer": "FIXTURE HARBOR INC.",
+                  "titleOfClass": "COM",
+                  "value": 200000000,
+                  "sshPrnamt": 5000000,
+                  "sshPrnamtType": "SH",
+                  "putCall": null,
+                  "investmentDiscretion": "SOLE"
+                },
+                {
+                  "cusip": "999000200",
+                  "nameOfIssuer": "FIXTURE MILLS CORP.",
+                  "titleOfClass": "COM",
+                  "value": 20000000,
+                  "sshPrnamt": 1000000,
+                  "sshPrnamtType": "SH",
+                  "putCall": null,
+                  "investmentDiscretion": "SOLE"
+                },
+                {
+                  "cusip": "999000309",
+                  "nameOfIssuer": "FIXTURE RAIL CO.",
+                  "titleOfClass": "COM",
+                  "value": 18000000,
+                  "sshPrnamt": 300000,
+                  "sshPrnamtType": "SH",
+                  "putCall": null,
+                  "investmentDiscretion": "SOLE"
+                }
+              ]
+            },
+            {
+              "accessionNumber": "0009991002-26-000011",
+              "managerCik": "0009991002",
+              "managerName": "Fixture Meridian Partners LP",
+              "formType": "13F-HR",
+              "reportType": "13F HOLDINGS REPORT",
+              "periodOfReport": "2026-06-30",
+              "filingDate": "2026-08-13",
+              "edgarAcceptanceTime": "2026-08-13T16:05:12-04:00",
+              "timestampPrecision": "acceptance_datetime",
+              "amendmentNo": null,
+              "amendmentType": null,
+              "isConfidentialOmitted": "N",
+              "tableEntryTotal": 2,
+              "tableValueTotal": 98000000,
+              "sourceUrl": "urn:activist-radar:fixture:0009991002-26-000011",
+              "isSeedCohort": true,
+              "holdings": [
+                {
+                  "cusip": "999000101",
+                  "nameOfIssuer": "FIXTURE HARBOR INC.",
+                  "titleOfClass": "COM",
+                  "value": 48000000,
+                  "sshPrnamt": 1200000,
+                  "sshPrnamtType": "SH",
+                  "putCall": null,
+                  "investmentDiscretion": "SOLE"
+                },
+                {
+                  "cusip": "999000200",
+                  "nameOfIssuer": "FIXTURE MILLS CORP.",
+                  "titleOfClass": "COM",
+                  "value": 50000000,
+                  "sshPrnamt": 2500000,
+                  "sshPrnamtType": "SH",
+                  "putCall": null,
+                  "investmentDiscretion": "SOLE"
+                }
+              ]
+            }
+          ],
+          "securityMappings": [
+            {
+              "cusip": "999000101",
+              "securityId": "issuer:0009990001:common",
+              "issuerCik": "0009990001",
+              "ticker": "FXHR",
+              "issuerName": "Fixture Harbor Inc.",
+              "securityType": "common_stock",
+              "source": "company_tickers",
+              "effectiveDate": "2026-06-30"
+            },
+            {
+              "cusip": "999000200",
+              "securityId": "issuer:0009990002:common",
+              "issuerCik": "0009990002",
+              "ticker": "FXML",
+              "issuerName": "Fixture Mills Corp.",
+              "securityType": "common_stock",
+              "source": "company_tickers",
+              "effectiveDate": "2026-06-30"
+            },
+            {
+              "cusip": "999000309",
+              "securityId": "issuer:0009990003:common",
+              "issuerCik": "0009990003",
+              "ticker": "FXRL",
+              "issuerName": "Fixture Rail Co.",
+              "securityType": "common_stock",
+              "source": "company_tickers",
+              "effectiveDate": "2026-06-30"
+            }
+          ],
+          "form4PriceAnchors": [
+            {
+              "securityId": "issuer:0009990001:common",
+              "issuerCik": "0009990001",
+              "transDate": "2026-06-16",
+              "transCode": "P",
+              "pricePerShare": 40
+            },
+            {
+              "securityId": "issuer:0009990001:common",
+              "issuerCik": "0009990001",
+              "transDate": "2026-06-30",
+              "transCode": "P",
+              "pricePerShare": 40
+            },
+            {
+              "securityId": "issuer:0009990001:common",
+              "issuerCik": "0009990001",
+              "transDate": "2026-07-14",
+              "transCode": "P",
+              "pricePerShare": 40
+            },
+            {
+              "securityId": "issuer:0009990002:common",
+              "issuerCik": "0009990002",
+              "transDate": "2026-06-16",
+              "transCode": "P",
+              "pricePerShare": 20
+            },
+            {
+              "securityId": "issuer:0009990002:common",
+              "issuerCik": "0009990002",
+              "transDate": "2026-06-30",
+              "transCode": "P",
+              "pricePerShare": 20
+            },
+            {
+              "securityId": "issuer:0009990002:common",
+              "issuerCik": "0009990002",
+              "transDate": "2026-07-14",
+              "transCode": "P",
+              "pricePerShare": 20
+            },
+            {
+              "securityId": "issuer:0009990003:common",
+              "issuerCik": "0009990003",
+              "transDate": "2026-06-16",
+              "transCode": "P",
+              "pricePerShare": 60
+            },
+            {
+              "securityId": "issuer:0009990003:common",
+              "issuerCik": "0009990003",
+              "transDate": "2026-06-30",
+              "transCode": "P",
+              "pricePerShare": 60
+            },
+            {
+              "securityId": "issuer:0009990003:common",
+              "issuerCik": "0009990003",
+              "transDate": "2026-07-14",
+              "transCode": "P",
+              "pricePerShare": 60
+            }
+          ]
+        }
+      }
+    },
+    "a": {
+      "releaseId": "fixture-a",
+      "builtAt": "2026-12-22T12:00:00.000Z",
+      "checkpoint": {
+        "version": 1,
+        "seedHash": "11023cc85ae7c3f5e1758f32c703d9e8d2b5555565e9f21a28e4ccd615f74b4d",
+        "activeAiProfile": "anthropic:claude-sonnet-5-5",
+        "firstDate": "2026-12-16",
+        "throughDate": "2026-12-21",
+        "seen": {
+          "2026-12-16": {
+            "13d": [
+              "0009991001-26-000001"
+            ],
+            "form4": []
+          },
+          "2026-12-17": {
+            "13d": [],
+            "form4": [
+              "0009992001-26-000001"
+            ]
+          },
+          "2026-12-21": {
+            "13d": [],
+            "form4": [
+              "0009992002-26-000001"
+            ]
+          }
+        },
+        "firstQuarter": "2026-Q3",
+        "throughQuarter": "2026-Q4",
+        "archives": {
+          "2026-Q3": {
+            "sha256": "b0daa6f55db4fcd62fe11f97ba60efbdf3b375e154f6fb174f2122d0bba77b15",
+            "checkedOn": "2026-12-18",
+            "bundlePath": "raw/13f/form13f-refresh-2026q3-89a9bbbf0c8db3fd5faa7ae1f22ade03d491c099a09d9da2221160805a172254.json",
+            "mode": "seed_only"
+          },
+          "2026-Q4": {
+            "sha256": "5bda9f5c0eef64ad292fb4059d187adfa7f2f05448b7772a9dee8b00803e75b6",
+            "checkedOn": "2026-12-22",
+            "bundlePath": "raw/13f/form13f-refresh-2026q4-4e3643e650d4e596d2286ebf5cfeaf796528562fb8ad420c5923f46f7497dbcf.json",
+            "mode": "seed_only"
+          }
+        }
+      },
+      "files": {
+        "raw/form4/form4-daily-d61bf11feb9aa041c2ecb22bb56331daa38810ec6faee62cc26a6ce9ed5864a8.json": [
+          {
+            "accession": "0009992002-26-000001",
+            "formType": "4",
+            "sourceKind": "daily_xml",
+            "timestampPrecision": "acceptance_datetime",
+            "issuerCik": "0009990001",
+            "issuerName": "Fixture Harbor Inc.",
+            "ticker": "FXHR",
+            "filingDate": "2026-12-21",
+            "edgarAcceptanceTime": "2026-12-21T21:15:00.000Z",
+            "dateOfOrigSub": null,
+            "aff10b5One": "0",
+            "remarks": null,
+            "reportingOwners": [
+              {
+                "cik": "0009992002",
+                "name": "FIXTURE BRAM",
+                "relationships": [
+                  "OFFICER"
+                ],
+                "isOfficer": true,
+                "isDirector": false,
+                "isTenPercentOwner": false,
+                "officerTitle": "Chief Financial Officer"
+              }
+            ],
+            "footnotes": [],
+            "transactions": [
+              {
+                "lineId": "0009992002-26-000001:ND:1",
+                "accession": "0009992002-26-000001",
+                "securityTitle": "Common Stock",
+                "transDate": "2026-12-18",
+                "transCode": "P",
+                "acquiredDisposedCode": "A",
+                "shares": 1500,
+                "pricePerShare": 46,
+                "directOrIndirect": "D",
+                "natureOfOwnership": null,
+                "footnoteIds": []
+              }
+            ],
+            "edgarUrl": "urn:activist-radar:fixture:0009992002-26-000001"
+          }
+        ],
+        "raw/13f/form13f-refresh-2026q4-4e3643e650d4e596d2286ebf5cfeaf796528562fb8ad420c5923f46f7497dbcf.json": {
+          "schemaVersion": "1",
+          "filings": [
+            {
+              "accessionNumber": "0009991001-26-000012",
+              "managerCik": "0009991001",
+              "managerName": "Fixture Lantern Capital LP",
+              "formType": "13F-HR",
+              "reportType": "13F HOLDINGS REPORT",
+              "periodOfReport": "2026-09-30",
+              "filingDate": "2026-11-13",
+              "edgarAcceptanceTime": "2026-11-13T16:05:12-05:00",
+              "timestampPrecision": "acceptance_datetime",
+              "amendmentNo": null,
+              "amendmentType": null,
+              "isConfidentialOmitted": "N",
+              "tableEntryTotal": 3,
+              "tableValueTotal": 297500000,
+              "sourceUrl": "urn:activist-radar:fixture:0009991001-26-000012",
+              "isSeedCohort": true,
+              "holdings": [
+                {
+                  "cusip": "999000101",
+                  "nameOfIssuer": "FIXTURE HARBOR INC.",
+                  "titleOfClass": "COM",
+                  "value": 255200000,
+                  "sshPrnamt": 5800000,
+                  "sshPrnamtType": "SH",
+                  "putCall": null,
+                  "investmentDiscretion": "SOLE"
+                },
+                {
+                  "cusip": "999000200",
+                  "nameOfIssuer": "FIXTURE MILLS CORP.",
+                  "titleOfClass": "COM",
+                  "value": 12600000,
+                  "sshPrnamt": 700000,
+                  "sshPrnamtType": "SH",
+                  "putCall": null,
+                  "investmentDiscretion": "SOLE"
+                },
+                {
+                  "cusip": "999000309",
+                  "nameOfIssuer": "FIXTURE RAIL CO.",
+                  "titleOfClass": "COM",
+                  "value": 29700000,
+                  "sshPrnamt": 450000,
+                  "sshPrnamtType": "SH",
+                  "putCall": null,
+                  "investmentDiscretion": "SOLE"
+                }
+              ]
+            },
+            {
+              "accessionNumber": "0009991002-26-000012",
+              "managerCik": "0009991002",
+              "managerName": "Fixture Meridian Partners LP",
+              "formType": "13F-HR",
+              "reportType": "13F HOLDINGS REPORT",
+              "periodOfReport": "2026-09-30",
+              "filingDate": "2026-11-13",
+              "edgarAcceptanceTime": "2026-11-13T16:05:12-05:00",
+              "timestampPrecision": "acceptance_datetime",
+              "amendmentNo": null,
+              "amendmentType": null,
+              "isConfidentialOmitted": "N",
+              "tableEntryTotal": 3,
+              "tableValueTotal": 166000000,
+              "sourceUrl": "urn:activist-radar:fixture:0009991002-26-000012",
+              "isSeedCohort": true,
+              "holdings": [
+                {
+                  "cusip": "999000101",
+                  "nameOfIssuer": "FIXTURE HARBOR INC.",
+                  "titleOfClass": "COM",
+                  "value": 88000000,
+                  "sshPrnamt": 2000000,
+                  "sshPrnamtType": "SH",
+                  "putCall": null,
+                  "investmentDiscretion": "SOLE"
+                },
+                {
+                  "cusip": "999000200",
+                  "nameOfIssuer": "FIXTURE MILLS CORP.",
+                  "titleOfClass": "COM",
+                  "value": 45000000,
+                  "sshPrnamt": 2500000,
+                  "sshPrnamtType": "SH",
+                  "putCall": null,
+                  "investmentDiscretion": "SOLE"
+                },
+                {
+                  "cusip": "999000309",
+                  "nameOfIssuer": "FIXTURE RAIL CO.",
+                  "titleOfClass": "COM",
+                  "value": 33000000,
+                  "sshPrnamt": 500000,
+                  "sshPrnamtType": "SH",
+                  "putCall": null,
+                  "investmentDiscretion": "SOLE"
+                }
+              ]
+            }
+          ],
+          "securityMappings": [
+            {
+              "cusip": "999000101",
+              "securityId": "issuer:0009990001:common",
+              "issuerCik": "0009990001",
+              "ticker": "FXHR",
+              "issuerName": "Fixture Harbor Inc.",
+              "securityType": "common_stock",
+              "source": "company_tickers",
+              "effectiveDate": "2026-09-30"
+            },
+            {
+              "cusip": "999000200",
+              "securityId": "issuer:0009990002:common",
+              "issuerCik": "0009990002",
+              "ticker": "FXML",
+              "issuerName": "Fixture Mills Corp.",
+              "securityType": "common_stock",
+              "source": "company_tickers",
+              "effectiveDate": "2026-09-30"
+            },
+            {
+              "cusip": "999000309",
+              "securityId": "issuer:0009990003:common",
+              "issuerCik": "0009990003",
+              "ticker": "FXRL",
+              "issuerName": "Fixture Rail Co.",
+              "securityType": "common_stock",
+              "source": "company_tickers",
+              "effectiveDate": "2026-09-30"
+            }
+          ],
+          "form4PriceAnchors": [
+            {
+              "securityId": "issuer:0009990001:common",
+              "issuerCik": "0009990001",
+              "transDate": "2026-09-16",
+              "transCode": "P",
+              "pricePerShare": 44
+            },
+            {
+              "securityId": "issuer:0009990001:common",
+              "issuerCik": "0009990001",
+              "transDate": "2026-09-30",
+              "transCode": "P",
+              "pricePerShare": 44
+            },
+            {
+              "securityId": "issuer:0009990001:common",
+              "issuerCik": "0009990001",
+              "transDate": "2026-10-14",
+              "transCode": "P",
+              "pricePerShare": 44
+            },
+            {
+              "securityId": "issuer:0009990002:common",
+              "issuerCik": "0009990002",
+              "transDate": "2026-09-16",
+              "transCode": "P",
+              "pricePerShare": 18
+            },
+            {
+              "securityId": "issuer:0009990002:common",
+              "issuerCik": "0009990002",
+              "transDate": "2026-09-30",
+              "transCode": "P",
+              "pricePerShare": 18
+            },
+            {
+              "securityId": "issuer:0009990002:common",
+              "issuerCik": "0009990002",
+              "transDate": "2026-10-14",
+              "transCode": "P",
+              "pricePerShare": 18
+            },
+            {
+              "securityId": "issuer:0009990003:common",
+              "issuerCik": "0009990003",
+              "transDate": "2026-09-16",
+              "transCode": "P",
+              "pricePerShare": 66
+            },
+            {
+              "securityId": "issuer:0009990003:common",
+              "issuerCik": "0009990003",
+              "transDate": "2026-09-30",
+              "transCode": "P",
+              "pricePerShare": 66
+            },
+            {
+              "securityId": "issuer:0009990003:common",
+              "issuerCik": "0009990003",
+              "transDate": "2026-10-14",
+              "transCode": "P",
+              "pricePerShare": 66
+            }
+          ]
+        }
+      }
+    },
+    "b": {
+      "releaseId": "fixture-b",
+      "builtAt": "2026-12-23T12:00:00.000Z",
+      "checkpoint": {
+        "version": 1,
+        "seedHash": "11023cc85ae7c3f5e1758f32c703d9e8d2b5555565e9f21a28e4ccd615f74b4d",
+        "activeAiProfile": "anthropic:claude-sonnet-5-5",
+        "firstDate": "2026-12-16",
+        "throughDate": "2026-12-22",
+        "seen": {
+          "2026-12-16": {
+            "13d": [
+              "0009991001-26-000001"
+            ],
+            "form4": []
+          },
+          "2026-12-17": {
+            "13d": [],
+            "form4": [
+              "0009992001-26-000001"
+            ]
+          },
+          "2026-12-21": {
+            "13d": [],
+            "form4": [
+              "0009992002-26-000001"
+            ]
+          },
+          "2026-12-22": {
+            "13d": [
+              "0009991001-26-000002"
+            ],
+            "form4": []
+          }
+        },
+        "firstQuarter": "2026-Q3",
+        "throughQuarter": "2026-Q4",
+        "archives": {
+          "2026-Q3": {
+            "sha256": "b0daa6f55db4fcd62fe11f97ba60efbdf3b375e154f6fb174f2122d0bba77b15",
+            "checkedOn": "2026-12-18",
+            "bundlePath": "raw/13f/form13f-refresh-2026q3-89a9bbbf0c8db3fd5faa7ae1f22ade03d491c099a09d9da2221160805a172254.json",
+            "mode": "seed_only"
+          },
+          "2026-Q4": {
+            "sha256": "5bda9f5c0eef64ad292fb4059d187adfa7f2f05448b7772a9dee8b00803e75b6",
+            "checkedOn": "2026-12-22",
+            "bundlePath": "raw/13f/form13f-refresh-2026q4-4e3643e650d4e596d2286ebf5cfeaf796528562fb8ad420c5923f46f7497dbcf.json",
+            "mode": "seed_only"
+          }
+        }
+      },
+      "files": {
+        "raw/13d/campaign-0009990001_0009991001-0675d66339591955ed9732fe803c2d771add57e8206805046f3792f38c6c0bf0.json": [
+          {
+            "campaignKey": "0009990001:0009991001",
+            "issuerCik": "0009990001",
+            "ticker": "FXHR",
+            "issuerName": "Fixture Harbor Inc.",
+            "leadReportingGroupKey": "0009991001",
+            "leadActivistName": "Fixture Lantern Capital LP",
+            "has13gSwitch": false,
+            "filings": [
+              {
+                "accession": "0009991001-26-000002",
+                "formType": "SCHEDULE 13D/A",
+                "amendmentNo": 1,
+                "filingDate": "2026-12-22",
+                "edgarAcceptanceTime": "2026-12-22T17:02:11-05:00",
+                "previouslyFiledFlag": false,
+                "item4Text": "Item 4 of the Schedule 13D is hereby amended and supplemented by adding the following:\n\nOn December 22, 2026, the Reporting Person delivered a letter to the Board of Directors, attached as Exhibit 99.1 and incorporated by reference.",
+                "item4Blocks": [
+                  "On December 22, 2026, the Reporting Person delivered a letter to the Board of Directors, attached as Exhibit 99.1 and incorporated by reference."
+                ],
+                "reportingPersons": [
+                  {
+                    "name": "Fixture Lantern Capital LP",
+                    "cik": "0009991001",
+                    "aggregateAmountBeneficiallyOwned": 7400000,
+                    "percentOfClass": 7.4,
+                    "soleVotingPower": 7400000,
+                    "sharedVotingPower": 0,
+                    "soleDispositivePower": 7400000,
+                    "sharedDispositivePower": 0,
+                    "typeOfReportingPerson": [
+                      "PN",
+                      "IA"
+                    ]
+                  }
+                ],
+                "exhibits": [
+                  {
+                    "accession": "0009991001-26-000002",
+                    "sequence": "EX99.1",
+                    "docType": "EX-99.1",
+                    "filename": "letter.pdf",
+                    "description": "LETTER TO THE BOARD",
+                    "edgarUrl": "urn:activist-radar:fixture:0009991001-26-000002:letter.pdf",
+                    "kind": "pdf",
+                    "parseQuality": "local_clean",
+                    "parseState": "clean",
+                    "totalPages": 1,
+                    "unresolvedScannedPages": [],
+                    "complexFallbackPages": [],
+                    "blockCount": 1,
+                    "errorMessage": null
+                  }
+                ],
+                "exhibitBlocks": [
+                  {
+                    "id": "0009991001-26-000002-EX99.1-p1-b0",
+                    "filingAccession": "0009991001-26-000002",
+                    "exhibitSeq": "EX99.1",
+                    "pageNum": 1,
+                    "blockIndex": 0,
+                    "text": "We ask the Board to add two independent directors and to publish the results of its strategic review by March 31, 2027.",
+                    "sha256": "666846496f973032e66be505b0d047fa57192ae441b1d79595c4996b63a8696c",
+                    "parseQuality": "local_clean"
+                  }
+                ],
+                "edgarUrl": "urn:activist-radar:fixture:0009991001-26-000002"
+              }
+            ]
+          }
+        ],
+        "cache/parsed-exhibits/ea5cf8c070e82214ddf534038ed1e8b8464e05c325efb16bde057673f1b24007/8098c5799797ea68b279820832a35062fa734c2967edfdc939635babc9ea2eb4.clean.json": {
+          "schemaVersion": "1",
+          "pdfSha256": "ea5cf8c070e82214ddf534038ed1e8b8464e05c325efb16bde057673f1b24007",
+          "parserConfigDigest": "8098c5799797ea68b279820832a35062fa734c2967edfdc939635babc9ea2eb4",
+          "parseState": "clean",
+          "totalPages": 1,
+          "parseQuality": "local_clean",
+          "errorMessage": null,
+          "pages": [
+            {
+              "pageNum": 1,
+              "needsOcr": false,
+              "isComplexLayout": false,
+              "parseQuality": "local_clean",
+              "blockCount": 1
+            }
+          ],
+          "blocks": [
+            {
+              "id": "0009991001-26-000002-EX99.1-p1-b0",
+              "filingAccession": "0009991001-26-000002",
+              "exhibitSeq": "EX99.1",
+              "pageNum": 1,
+              "blockIndex": 0,
+              "text": "We ask the Board to add two independent directors and to publish the results of its strategic review by March 31, 2027.",
+              "sha256": "666846496f973032e66be505b0d047fa57192ae441b1d79595c4996b63a8696c",
+              "parseQuality": "local_clean"
+            }
+          ],
+          "createdAt": "2026-12-23T11:58:00.000Z"
+        },
+        "cache/extractions/aef2fedad09d58b5500a497d8509e620cd062360d9e944de7763cf134566c69c.json": {
+          "schemaVersion": "1",
+          "promptVersion": "1",
+          "verifierVersion": "1",
+          "reconstructionVersion": "1",
+          "parserConfigDigest": "8dbe40f772e66e479c35ae55a5740a3aab0db24777e6c5c36547a072090fa485",
+          "cacheKey": "aef2fedad09d58b5500a497d8509e620cd062360d9e944de7763cf134566c69c",
+          "campaignKey": "0009990001:0009991001",
+          "aiProfile": "anthropic:claude-sonnet-5-5",
+          "provider": "anthropic",
+          "configuredPinnedModelId": "anthropic:claude-sonnet-5-5",
+          "structuredOutputMethod": "jsonSchema",
+          "generationParams": {},
+          "extractionScope": "full_current_state",
+          "status": "citations_valid",
+          "catalysts": [
+            {
+              "catalystType": "strategic_alternatives",
+              "actionStance": "proposing",
+              "summary": "The activist intends to ask the Board to review strategic alternatives.",
+              "paragraphIds": [
+                "0009991001-26-000001:item4:1"
+              ]
+            },
+            {
+              "catalystType": "board_representation",
+              "actionStance": "demanding",
+              "summary": "The activist asks the Board to add two independent directors.",
+              "paragraphIds": [
+                "0009991001-26-000002-EX99.1-p1-b0",
+                "0009991001-26-000002:item4:0"
+              ]
+            }
+          ],
+          "verifierErrors": [],
+          "refusalReason": null,
+          "attemptCount": 1,
+          "extractedAt": "2026-12-23T11:59:00.000Z"
+        }
+      }
+    }
+  }
+}

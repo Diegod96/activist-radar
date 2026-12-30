@@ -429,6 +429,7 @@ export function evaluate13fBundle(
       quarterLabel: chain.quarterLabel,
       coverageStatus: chain.coverageStatus,
       sequenceStatus: chain.sequenceStatus,
+      violation: chain.violation,
       filings,
       contributingHoldings,
     });

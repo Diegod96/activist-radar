@@ -2,6 +2,7 @@
 import { QueryClient } from '@tanstack/react-query';
 import { createMemoryHistory } from '@tanstack/react-router';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { diffWords } from 'diff';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   ApiEnvelope,
@@ -17,7 +18,13 @@ import type {
 } from '../../src/shared/contracts.ts';
 import { PENDING_CAMPAIGN_EXTRACTION } from '../../src/shared/contracts.ts';
 import { App, createAppQueryClient, createAppRouter } from '../../src/web/app.tsx';
+import { formatFormLabel } from '../../src/web/format.ts';
 import { health } from './helpers.ts';
+
+vi.mock('diff', async (importActual) => {
+  const actual = await importActual<typeof import('diff')>();
+  return { ...actual, diffWords: vi.fn(actual.diffWords) };
+});
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -88,8 +95,25 @@ const ACME_ITEM4 = [
   'The Reporting Persons acquired the Shares because they believe the Shares are undervalued.\nThey intend to nominate two directors at the annual meeting.',
 ];
 
-// Deliberately out of order: the UI must sort by acceptance time, then amendment number.
 const ACME_FILINGS: CampaignFiling[] = [
+  filing({
+    accession: '0000921669-26-000100',
+    amendmentNo: 0,
+    filingDate: '2026-06-01',
+    edgarAcceptanceTime: '2026-06-01T20:00:00.000Z',
+    item4Text: ACME_ITEM4[0]!,
+    reportingPersons: [person({ aggregateAmountBeneficiallyOwned: 1_000_000, percentOfClass: 5.2 })],
+    exhibits: [exhibit({ accession: '0000921669-26-000100', sequence: '1', docType: 'EX-99.1', description: 'Joint filing agreement', kind: 'html', filename: 'ex99-1.htm' })],
+  }),
+  filing({
+    accession: '0000921669-26-000200',
+    amendmentNo: 1,
+    filingDate: '2026-09-15',
+    edgarAcceptanceTime: '2026-09-15T20:00:00.000Z',
+    item4Text: ACME_ITEM4[1]!,
+    classificationBranch: 'partial_restatement',
+    reportingPersons: [person({ aggregateAmountBeneficiallyOwned: 1_100_000, percentOfClass: 5.7 })],
+  }),
   filing({
     accession: '0000921669-26-000300',
     amendmentNo: 2,
@@ -113,24 +137,6 @@ const ACME_FILINGS: CampaignFiling[] = [
       exhibit({ accession: '0000921669-26-000300', sequence: '2', docType: 'EX-99.2', description: 'Letter to the board', parseQuality: 'unresolved_scanned_page', parseState: 'degraded_cloud_failed', unresolvedScannedPages: [2] }),
       exhibit({ accession: '0000921669-26-000300', sequence: '3', docType: 'EX-99', description: 'Investor presentation', parseQuality: 'local_complex_layout_fallback', complexFallbackPages: [3] }),
     ],
-  }),
-  filing({
-    accession: '0000921669-26-000100',
-    amendmentNo: 0,
-    filingDate: '2026-06-01',
-    edgarAcceptanceTime: '2026-06-01T20:00:00.000Z',
-    item4Text: ACME_ITEM4[0]!,
-    reportingPersons: [person({ aggregateAmountBeneficiallyOwned: 1_000_000, percentOfClass: 5.2 })],
-    exhibits: [exhibit({ accession: '0000921669-26-000100', sequence: '1', docType: 'EX-99.1', description: 'Joint filing agreement', kind: 'html', filename: 'ex99-1.htm' })],
-  }),
-  filing({
-    accession: '0000921669-26-000200',
-    amendmentNo: 1,
-    filingDate: '2026-09-15',
-    edgarAcceptanceTime: '2026-09-15T20:00:00.000Z',
-    item4Text: ACME_ITEM4[1]!,
-    classificationBranch: 'partial_restatement',
-    reportingPersons: [person({ aggregateAmountBeneficiallyOwned: 1_100_000, percentOfClass: 5.7 })],
   }),
 ];
 
@@ -373,7 +379,7 @@ describe('/campaigns edge states', () => {
     renderCampaigns();
 
     const card = await screen.findByTestId('empty-no-release');
-    expect(card.textContent).toContain('No filing snapshot has been published yet');
+    expect(card.textContent).toContain('No filings are available right now');
     expect(screen.queryByTestId('campaign-row')).toBeNull();
   });
 
@@ -386,6 +392,15 @@ describe('/campaigns edge states', () => {
   });
 });
 
+it.each([
+  ['SCHEDULE 13D', 0, '13D'],
+  ['SCHEDULE 13D/A', 2, '13D/A #2'],
+  ['SCHEDULE 13D/A', 0, '13D/A'],
+  ['SCHEDULE 13D', 1, '13D/A #1'],
+] as const)('labels %s with amendment number %i as %s', (formType, amendmentNo, label) => {
+  expect(formatFormLabel(formType, amendmentNo)).toBe(label);
+});
+
 describe('/campaigns list', () => {
   it('renders the KPI strip and campaign rows with scope, legacy, switch and exhibit badges', async () => {
     stubApi({ campaigns: (url) => json(list('rel-a', filtered(url))), current: current('rel-a') });
@@ -394,7 +409,7 @@ describe('/campaigns list', () => {
     const rows = await screen.findAllByTestId('campaign-row');
     expect(rows).toHaveLength(2);
 
-    const summary = screen.getByText(/All issuers in this snapshot/);
+    const summary = screen.getByText(/All issuers:/);
     expect(summary.closest('details')?.open).toBe(false);
     fireEvent.click(summary);
     const kpis = screen.getByLabelText('Campaign summary');
@@ -411,7 +426,7 @@ describe('/campaigns list', () => {
     expect(acme.textContent).toContain('Item 4 complete');
     expect(within(acme).queryByTestId('badge-13g-switch')).toBeNull();
     expect(acme.querySelector('[data-exhibit-quality="unresolved_scanned_page"]')?.textContent).toBe(
-      'Scanned page — view PDF on SEC EDGAR',
+      'Scanned page: view PDF on SEC EDGAR',
     );
     expect(acme.querySelector('[data-exhibit-quality="local_complex_layout_fallback"]')?.textContent).toBe(
       'Complex layout (local text)',
@@ -421,7 +436,7 @@ describe('/campaigns list', () => {
     expect(link.getAttribute('rel')).toBe('noopener noreferrer');
 
     const globex = rows.find((row) => row.textContent?.includes('Globex Holdings'))!;
-    expect(within(globex).getByTestId('badge-pre-xml-legacy').textContent).toBe('Pre-XML Legacy Base — Incremental Only');
+    expect(within(globex).getByTestId('badge-pre-xml-legacy').textContent).toBe('Original filing not available as data');
     expect(within(globex).getByTestId('badge-13g-switch').textContent).toBe('13G → 13D');
     expect(globex.textContent).toContain('Incremental only');
   });
@@ -431,13 +446,13 @@ describe('/campaigns list', () => {
     const { router } = renderCampaigns();
     expect(await screen.findAllByTestId('campaign-row')).toHaveLength(2);
 
-    fireEvent.change(screen.getByRole('combobox', { name: 'Evidence scope' }), { target: { value: 'uncertain_amendment_target' } });
+    fireEvent.click(within(screen.getByRole('group', { name: 'Evidence scope' })).getByRole('button', { name: 'Incremental only' }));
     await waitFor(() => expect(screen.getAllByTestId('campaign-row')).toHaveLength(1));
     expect(screen.getByTestId('campaign-row').textContent).toContain('Globex Holdings');
     expect(api.listCalls().at(-1)!.searchParams.get('uncertaintyState')).toBe('uncertain_amendment_target');
     expect(api.listCalls().at(-1)!.searchParams.get('releaseId')).toBe('rel-a');
 
-    fireEvent.change(screen.getByRole('combobox', { name: 'Exhibit warnings' }), { target: { value: 'false' } });
+    fireEvent.click(within(screen.getByRole('group', { name: 'Exhibit warnings' })).getByRole('button', { name: 'Clean exhibits' }));
     const empty = await screen.findByTestId('empty-no-matches');
     expect(api.listCalls().at(-1)!.searchParams.get('hasExhibitWarning')).toBe('false');
     expect(empty.textContent).toContain('No campaigns match these filters');
@@ -445,7 +460,7 @@ describe('/campaigns list', () => {
     expect(empty.textContent).toContain('Exhibits: Clean exhibits');
     expect(router.state.location.search).toMatchObject({ uncertainty: 'uncertain_amendment_target', exhibitWarning: 'false' });
 
-    fireEvent.click(within(empty).getByRole('button', { name: 'Reset filters' }));
+    fireEvent.click(within(empty).getByRole('button', { name: 'Clear filters' }));
     expect(await screen.findAllByTestId('campaign-row')).toHaveLength(2);
     // The unfiltered list is served from cache; the filters must be gone from the URL.
     expect(router.state.location.search.uncertainty).toBeUndefined();
@@ -458,7 +473,7 @@ describe('/campaigns list', () => {
     fireEvent.change(screen.getByRole('searchbox', { name: 'Search campaigns' }), { target: { value: 'zzz' } });
     const none = await screen.findByTestId('empty-no-matches');
     expect(none.textContent).toContain('Search “zzz”');
-    fireEvent.click(within(none).getByRole('button', { name: 'Reset filters' }));
+    fireEvent.click(within(none).getByRole('button', { name: 'Clear filters' }));
     expect(await screen.findAllByTestId('campaign-row')).toHaveLength(2);
     expect((screen.getByRole('searchbox', { name: 'Search campaigns' }) as HTMLInputElement).value).toBe('');
   });
@@ -499,14 +514,30 @@ describe('/campaigns detail', () => {
     expect(latest.textContent).not.toMatch(/total/i);
   });
 
+  it('keeps the order of the release when a filing has only its date, and shows no made-up time', async () => {
+    const [first, second, third] = ACME_FILINGS as [CampaignFiling, CampaignFiling, CampaignFiling];
+    // Filed on the day of its original. Midnight UTC is what the parser fills in.
+    const undated = { ...second, filingDate: first.filingDate, edgarAcceptanceTime: `${first.filingDate}T00:00:00Z` };
+    stubApi({
+      campaigns: (url) => json(list('rel-a', filtered(url))), current: current('rel-a'),
+      detail: () => json({ data: { ...ACME_DETAIL, filings: [first, undated, third] }, releaseId: 'rel-a' }),
+    });
+    renderCampaigns();
+    const detail = await selectCampaign('Acme Corp');
+    await openTab(detail, /Filings & ownership/);
+    const items = within(detail).getAllByTestId('timeline-filing');
+    expect(items.map((item) => item.querySelector('.timeline__form')?.textContent)).toEqual(['13D', '13D/A #1', '13D/A #2']);
+    expect(items.map((item) => item.textContent!.includes('Time not known'))).toEqual([false, true, false]);
+  });
+
   it('renders a deterministic Item 4 diff with word and line modes', async () => {
     stubApi({ campaigns: (url) => json(list('rel-a', filtered(url))), current: current('rel-a') });
     renderCampaigns();
     const detail = await selectCampaign('Acme Corp');
 
     const diff = within(detail).getByTestId('item4-diff');
-    expect((within(diff).getByLabelText('Base filing') as HTMLSelectElement).value).toBe('1');
-    expect((within(diff).getByLabelText('Compare filing') as HTMLSelectElement).value).toBe('2');
+    expect((within(diff).getByLabelText('From') as HTMLSelectElement).value).toBe('1');
+    expect((within(diff).getByLabelText('To') as HTMLSelectElement).value).toBe('2');
     expect(diff.textContent).toContain('Partial amendment');
 
     const body = within(diff).getByTestId('diff-body');
@@ -516,21 +547,26 @@ describe('/campaigns detail', () => {
     ]);
     expect([...body.querySelectorAll('del.diff-removed')].map((el) => el.textContent)).toEqual(['for investment purposes']);
     expect(within(diff).getByTestId('diff-summary').textContent).toBe('+11 words added−3 words removed');
+    // Typing in the search box draws the page again, but the filings compared are the same.
+    const compared = vi.mocked(diffWords).mock.calls.length;
+    fireEvent.change(document.querySelector('input[type="search"]')!, { target: { value: 'a' } });
+    expect(vi.mocked(diffWords).mock.calls.length).toBe(compared);
+    fireEvent.change(document.querySelector('input[type="search"]')!, { target: { value: '' } });
 
-    await act(async () => { fireEvent.click(within(diff).getByRole('button', { name: 'Line diff' })); });
+    await act(async () => { fireEvent.click(within(diff).getByRole('button', { name: 'By line' })); });
     expect([...body.querySelectorAll('del.diff-removed')].map((el) => el.textContent)).toEqual([ACME_ITEM4[1]]);
     expect([...body.querySelectorAll('ins.diff-added')].map((el) => el.textContent)).toEqual([ACME_ITEM4[2]]);
     expect(within(diff).getByTestId('diff-summary').textContent).toBe('+2 lines added−2 lines removed');
 
-    await act(async () => { fireEvent.click(within(diff).getByRole('button', { name: 'Word diff' })); });
-    await act(async () => { fireEvent.change(within(diff).getByLabelText('Base filing'), { target: { value: '0' } }); });
+    await act(async () => { fireEvent.click(within(diff).getByRole('button', { name: 'By word' })); });
+    await act(async () => { fireEvent.change(within(diff).getByLabelText('From'), { target: { value: '0' } }); });
     expect([...body.querySelectorAll('del.diff-removed')].map((el) => el.textContent)).toEqual([
       'for investment purposes',
       'may engage with management',
     ]);
     expect(within(diff).getByTestId('diff-summary').textContent).toBe('+16 words added−7 words removed');
 
-    await act(async () => { fireEvent.change(within(diff).getByLabelText('Compare filing'), { target: { value: '0' } }); });
+    await act(async () => { fireEvent.change(within(diff).getByLabelText('To'), { target: { value: '0' } }); });
     expect(within(diff).getByTestId('diff-summary').textContent).toBe('Choose two different filings to compare.');
 
     for (const link of within(diff).getAllByRole('link')) {
@@ -560,31 +596,44 @@ describe('/campaigns detail', () => {
     stubApi({ campaigns: (url) => json(list('rel-a', filtered(url))), current: current('rel-a') });
     renderCampaigns();
     const detail = await selectCampaign('Acme Corp');
-    await act(async () => { fireEvent.change(within(detail).getByLabelText('Base filing'), { target: { value: '0' } }); });
-    await act(async () => { fireEvent.click(within(detail).getByRole('button', { name: 'Line diff' })); });
+    await act(async () => { fireEvent.change(within(detail).getByLabelText('From'), { target: { value: '0' } }); });
+    await act(async () => { fireEvent.click(within(detail).getByRole('button', { name: 'By line' })); });
     const changes = within(detail).getByRole('tab', { name: /Item 4 changes/ });
     changes.focus();
     await act(async () => { fireEvent.keyDown(changes, { key: 'ArrowRight' }); });
     expect(document.activeElement).toBe(within(detail).getByRole('tab', { name: /Evidence/ }));
     await openTab(detail, /Filings & ownership/);
     await openTab(detail, /Item 4 changes/);
-    expect((within(detail).getByLabelText('Base filing') as HTMLSelectElement).value).toBe('0');
-    expect((within(detail).getByLabelText('Compare filing') as HTMLSelectElement).value).toBe('2');
-    expect(within(detail).getByRole('button', { name: 'Line diff' }).getAttribute('aria-pressed')).toBe('true');
+    expect((within(detail).getByLabelText('From') as HTMLSelectElement).value).toBe('0');
+    expect((within(detail).getByLabelText('To') as HTMLSelectElement).value).toBe('2');
+    expect(within(detail).getByRole('button', { name: 'By line' }).getAttribute('aria-pressed')).toBe('true');
   });
 
   it('resets the diff picks when another campaign is selected', async () => {
     stubApi({ campaigns: (url) => json(list('rel-a', filtered(url))), current: current('rel-a') });
     renderCampaigns();
     let detail = await selectCampaign('Acme Corp');
-    await act(async () => { fireEvent.change(within(detail).getByLabelText('Base filing'), { target: { value: '0' } }); });
+    await act(async () => { fireEvent.change(within(detail).getByLabelText('From'), { target: { value: '0' } }); });
 
     fireEvent.click(within(detail).getByRole('button', { name: 'Close campaign detail' }));
     await waitFor(() => expect(screen.queryByTestId('campaign-detail')).toBeNull());
     detail = await selectCampaign('Globex Holdings');
-    expect((within(detail).getByLabelText('Base filing') as HTMLSelectElement).value).toBe('1');
-    expect((within(detail).getByLabelText('Compare filing') as HTMLSelectElement).value).toBe('2');
+    expect((within(detail).getByLabelText('From') as HTMLSelectElement).value).toBe('1');
+    expect((within(detail).getByLabelText('To') as HTMLSelectElement).value).toBe('2');
     expect(within(detail).getByTestId('item4-diff').textContent).toContain('Additive supplement');
+  });
+
+  it('names the filing, but blames no replaced paragraph, when only the order of two originals is unproven', async () => {
+    const campaign: CampaignSummary = { ...ACME, uncertaintyState: 'uncertain_amendment_target', filingCount: 2 };
+    const original = { ...ACME_FILINGS[0]!, uncertaintyStateAfter: 'uncertain_amendment_target' as const };
+    stubApi({
+      campaigns: () => json(list('rel-a', [campaign])), current: current('rel-a'),
+      detail: () => json({ releaseId: 'rel-a', builtAt: BUILT_AT, data: { ...ACME_DETAIL, campaign, filings: [original, { ...original, accession: '0000921669-26-000101' }] } }),
+    });
+    renderCampaigns();
+    const callout = within(await selectCampaign('Acme Corp')).getByTestId('uncertainty-callout');
+    expect(callout.textContent).toContain('13D, filed Jun 1, 2026, leaves it unclear which disclosure text still applies');
+    expect(callout.textContent).not.toMatch(/amendment|replaced/);
   });
 
   it('scopes current evidence to verified incremental additions on an uncertain campaign', async () => {
@@ -592,21 +641,21 @@ describe('/campaigns detail', () => {
     renderCampaigns();
     const detail = await selectCampaign('Globex Holdings');
 
-    expect(within(detail).getByTestId('badge-pre-xml-legacy').textContent).toBe('Pre-XML Legacy Base — Incremental Only');
+    expect(within(detail).getByTestId('badge-pre-xml-legacy').textContent).toBe('Original filing not available as data');
     expect(within(detail).getByTestId('badge-13g-switch').textContent).toBe('13G → 13D switch');
     const callout = within(detail).getByTestId('uncertainty-callout');
     expect(callout.textContent).toContain('verified incremental additions');
     expect(callout.textContent).toContain('13D/A #1');
-    expect(callout.textContent).toContain('could not be identified with certainty');
+    expect(callout.textContent).toContain('unclear which disclosure text still applies');
     expect(callout.textContent).toContain('before December 2024');
     expect(callout.textContent).toContain('full restatement');
 
     await openTab(detail, /Evidence/);
     const section = within(detail).getByTestId('evidence-scope-section');
     const currentPanel = within(section).getByTestId('current-evidence');
-    expect(currentPanel.textContent).toContain('Current Active Evidence (1)');
+    expect(currentPanel.textContent).toContain('Current active evidence (1)');
     expect(currentPanel.textContent).toContain(
-      'Showing verified incremental additions only — unverified prior base paragraphs are separated into Permanent History.',
+      'Showing verified incremental additions only. Unverified prior base paragraphs are separated into Permanent history.',
     );
     const currentParas = within(currentPanel).getAllByTestId('evidence-paragraph');
     expect(currentParas.map((el) => el.getAttribute('data-state'))).toEqual(['verified_incremental']);
@@ -617,7 +666,7 @@ describe('/campaigns detail', () => {
     expect(currentPanel.textContent).not.toContain(R.text);
 
     const history = within(section).getByTestId('permanent-history');
-    expect(history.textContent).toContain('Permanent History (4)');
+    expect(history.textContent).toContain('Permanent history (4)');
     const rows = within(history).getAllByTestId('evidence-paragraph');
     // Chronological: the initial filing's Item 4 (Q, S), its exhibit (R), then the A2 addition (P).
     expect(rows.map((row) => within(row).getByTestId('paragraph-state').textContent)).toEqual([
@@ -629,7 +678,7 @@ describe('/campaigns detail', () => {
     expect(rows[0]!.textContent).toContain(Q.text);
     expect(rows[1]!.textContent).toContain(S.text);
     expect(rows[2]!.textContent).toContain(R.text);
-    expect(rows[2]!.textContent).toContain('p. 3');
+    expect(rows[2]!.textContent).toContain('page 3');
     expect(rows[2]!.querySelector('[data-exhibit-quality="local_complex_layout_fallback"]')?.textContent).toBe(
       'Complex layout (local text)',
     );
@@ -649,14 +698,14 @@ describe('/campaigns detail', () => {
     const scanned = rows[1]!;
     expect(scanned.textContent).toContain('Letter to the board');
     expect(scanned.querySelector('[data-exhibit-quality="unresolved_scanned_page"]')?.textContent).toBe(
-      'Scanned page — view PDF on SEC EDGAR',
+      'Scanned page: view PDF on SEC EDGAR',
     );
-    expect(scanned.textContent).toContain('Pages 2');
+    expect(scanned.textContent).toContain('Page 2');
     const complex = rows[2]!;
     expect(complex.querySelector('[data-exhibit-quality="local_complex_layout_fallback"]')?.textContent).toBe(
       'Complex layout (local text)',
     );
-    expect(complex.textContent).toContain('Pages 3');
+    expect(complex.textContent).toContain('Page 3');
 
     for (const row of rows) {
       const link = within(row).getByRole('link', { name: 'View exhibit on SEC EDGAR ↗' });
@@ -671,7 +720,7 @@ describe('/campaigns detail', () => {
     await openTab(detail, /Exhibits \(1\)/);
     exhibits = within(detail).getByTestId('campaign-exhibits');
     expect(exhibits.querySelector('[data-exhibit-quality="unresolved_image_only_exhibit"]')?.textContent).toBe(
-      'Image-only exhibit — view on SEC EDGAR',
+      'Image-only exhibit: view on SEC EDGAR',
     );
   });
 });
@@ -680,9 +729,8 @@ describe('/campaigns snapshot pinning', () => {
   it('shows a refresh banner on 409 that keeps search and the selected campaign, then loads the latest snapshot', async () => {
     const conflict: ReleaseConflictResponse = {
       error: 'release_evicted',
-      requestedReleaseId: 'rel-a',
       currentReleaseId: 'rel-c',
-      message: 'Release rel-a is no longer available.',
+      message: 'This snapshot is no longer available.',
     };
     let evict!: () => void;
     const pending = new Promise<Response>((resolve) => { evict = () => resolve(json(conflict, 409)); });
@@ -715,11 +763,11 @@ describe('/campaigns snapshot pinning', () => {
 
     fireEvent.keyDown(screen.getByTestId('campaign-detail'), { key: 'Escape' });
     await waitFor(() => expect(screen.queryByTestId('campaign-detail')).toBeNull());
-    fireEvent.click(within(banner).getByRole('button', { name: 'Load latest snapshot' }));
+    fireEvent.click(within(banner).getByRole('button', { name: 'Load latest data' }));
 
     await waitFor(() => expect(screen.queryByTestId('banner-release-expired')).toBeNull());
     const latest = api.listCalls().at(-1)!;
-    expect(latest.searchParams.get('releaseId')).toBeNull();
+    expect(latest.searchParams.get('releaseId')).toBe('rel-c');
     expect(latest.searchParams.get('q')).toBe('acme');
     await waitFor(() => expect(screen.getAllByTestId('campaign-row')).toHaveLength(1));
     await selectCampaign('Acme Corp');
@@ -728,7 +776,7 @@ describe('/campaigns snapshot pinning', () => {
     expect(searchBox.value).toBe('acme');
   });
 
-  it('does not blame an additive pre-XML legacy supplement for replacing a paragraph (S6) and sorts filings by instant (S7)', async () => {
+  it('does not blame an additive pre-XML legacy supplement for replacing a paragraph (S6)', async () => {
     const preXmlAdditive: CampaignDetail = {
       ...GLOBEX_DETAIL,
       campaign: {
@@ -744,19 +792,19 @@ describe('/campaigns snapshot pinning', () => {
       filings: [
         {
           ...GLOBEX_DETAIL.filings[2]!,
-          accession: '0001062993-25-000002',
-          amendmentNo: 6,
+          accession: '0001062993-25-000001',
+          amendmentNo: 5,
           filingDate: '2025-04-02',
-          edgarAcceptanceTime: '2025-04-02T14:00:00-04:00', // 18:00 UTC (later than 17:00Z)
+          edgarAcceptanceTime: '2025-04-02T17:00:00Z',
           classificationBranch: 'additive_supplement',
           uncertaintyStateAfter: 'uncertain_amendment_target',
         },
         {
           ...GLOBEX_DETAIL.filings[2]!,
-          accession: '0001062993-25-000001',
-          amendmentNo: 5,
+          accession: '0001062993-25-000002',
+          amendmentNo: 6,
           filingDate: '2025-04-02',
-          edgarAcceptanceTime: '2025-04-02T17:00:00Z', // 17:00 UTC (earlier than 14:00-04:00)
+          edgarAcceptanceTime: '2025-04-02T14:00:00-04:00',
           classificationBranch: 'additive_supplement',
           uncertaintyStateAfter: 'uncertain_amendment_target',
         },
@@ -771,10 +819,10 @@ describe('/campaigns snapshot pinning', () => {
     const detail = await selectCampaign('Legacy Trust');
     const callout = within(detail).getByTestId('uncertainty-callout');
     expect(callout.textContent).toContain('before December 2024');
-    expect(callout.textContent).not.toContain('replaced could not be identified');
+    expect(callout.textContent).not.toContain('unclear which disclosure text');
 
-    // Verify S7: filing at 17:00Z appears before filing at 14:00-04:00 (18:00Z) in diff pickers.
-    const baseSelect = within(detail).getByLabelText('Base filing') as HTMLSelectElement;
+    // The pickers keep the order of the release.
+    const baseSelect = within(detail).getByLabelText('From') as HTMLSelectElement;
     expect(baseSelect.options[0]!.text).toContain('13D/A #5');
     expect(baseSelect.options[1]!.text).toContain('13D/A #6');
   });
@@ -880,6 +928,95 @@ async function renderThesis(detailData: CampaignDetail) {
 }
 
 describe('/campaigns extracted thesis', () => {
+  it('loads the list, thesis preview and selection before leaving a closed snapshot, without a campaign that is gone', async () => {
+    const data = thesisCampaign(VERIFIED_EXTRACTION);
+    const evicted: ReleaseConflictResponse = { error: 'release_evicted', currentReleaseId: 'rel-c', message: 'This snapshot is no longer available.' };
+    const pinned = (url: URL, answer: (url: URL) => Response) => url.searchParams.get('releaseId') === 'rel-a' ? json(evicted, 409) : answer(url);
+    const api = stubApi({
+      campaigns: (url) => pinned(url, () => json(list('rel-c', [data.campaign]))),
+      detail: (url) => pinned(url, (at) => at.pathname.endsWith('gone') ? detailFor(at) : json({ releaseId: 'rel-c', builtAt: BUILT_AT, data })),
+      current: () => json(health('rel-c', { servedSequence: 2 })),
+    });
+    const { router } = renderCampaigns('/campaigns?releaseId=rel-a&q=acme&campaign=gone');
+    const card = await screen.findByTestId('snapshot-closed');
+    const before = api.detailCalls().length;
+    fireEvent.click(within(card).getByRole('button', { name: 'Load latest data' }));
+    await waitFor(() => expect(screen.getAllByTestId('campaign-row')).toHaveLength(1));
+    expect(screen.getByRole('region', { name: 'Thesis preview' }).textContent).toContain('Initech Inc');
+    await waitFor(() => expect(router.state.location.search).toEqual({ q: 'acme' }));
+    expect(api.listCalls().filter((url) => url.searchParams.get('releaseId') === 'rel-c')).toHaveLength(1);
+    expect(api.detailCalls().slice(before).map((url) => decodeURIComponent(url.pathname.split('/').at(-1)!))).toEqual(['gone', data.campaign.campaignKey]);
+  });
+
+  it.each([
+    ['drops a citation and comparison', true],
+    ['keeps a citation and comparison', false],
+  ])('%s when the latest snapshot still has the campaign (removed: %s)', async (_name, removed) => {
+    const before = thesisCampaign(VERIFIED_EXTRACTION);
+    const without = ({ id }: { id: string }) => id !== EXHIBIT_CITE;
+    const after: CampaignDetail = removed ? {
+      ...before,
+      filings: before.filings.filter(({ accession }) => accession !== G0),
+      currentActiveEvidence: before.currentActiveEvidence.filter(without),
+      historyParagraphs: before.historyParagraphs.filter(without),
+    } : before;
+    let latest = 'rel-a';
+    const at = (url: URL) => url.searchParams.get('releaseId') ?? latest;
+    stubApi({
+      campaigns: (url) => json(list(at(url), [before.campaign])),
+      detail: (url) => json({ releaseId: at(url), builtAt: BUILT_AT, data: at(url) === 'rel-c' ? after : before }),
+      current: () => json(health(latest, { servedSequence: latest === 'rel-a' ? 1 : 2 })),
+    });
+    const kept = { campaign: before.campaign.campaignKey, tab: 'evidence', mode: 'lines' };
+    const selected = { citation: EXHIBIT_CITE, base: G0, compare: G2 };
+    const { router } = renderCampaigns(`/campaigns?${new URLSearchParams({ ...kept, ...selected })}`);
+    await screen.findByText('Return to citation');
+    latest = 'rel-c';
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    // This API stub has no details for rel-a, so the view closes. The URL keeps the selections until the load.
+    const card = await screen.findByTestId('snapshot-closed');
+    expect(router.state.location.search).toMatchObject(selected);
+    fireEvent.click(within(card).getByRole('button', { name: 'Load latest data' }));
+    await screen.findByRole('tab', { name: /Evidence/, selected: true });
+    await waitFor(() => expect(router.state.location.search).toEqual(removed ? kept : { ...kept, ...selected }));
+    const drawer = within(screen.getByTestId('campaign-detail'));
+    expect(drawer.queryByText('Return to citation') === null).toBe(removed);
+    await openTab(screen.getByTestId('campaign-detail'), /Item 4 changes/);
+    expect((drawer.getByLabelText('From') as HTMLSelectElement).value).toBe('0');
+    expect((drawer.getByLabelText('To') as HTMLSelectElement).value).toBe(removed ? '1' : '2');
+  });
+
+  it('asks again for a preview that was still open when the same snapshot was loaded again', async () => {
+    const [first, second] = [{}, { campaignKey: '0000088888:harbor', issuerName: 'Hooli Inc' }].map((overrides) => thesisCampaign(VERIFIED_EXTRACTION, overrides));
+    let servedSequence = 1;
+    let deny: (() => void) | undefined;
+    const answer = (data: CampaignDetail) => json({ releaseId: 'rel-a', builtAt: BUILT_AT, data });
+    const api = stubApi({
+      campaigns: () => json(list('rel-a', [first!.campaign, second!.campaign])),
+      detail: (url) => {
+        if (!decodeURIComponent(url.pathname).endsWith(second!.campaign.campaignKey)) return answer(first!);
+        if (deny) return answer(second!);
+        return new Promise<Response>((resolve) => {
+          deny = () => resolve(json({ error: 'release_evicted', currentReleaseId: 'rel-b', message: '' }, 409));
+        });
+      },
+      current: () => json(health('rel-a', { servedSequence })),
+    });
+    renderCampaigns();
+    fireEvent.click((await screen.findAllByTestId('campaign-row'))[1]!);
+    fireEvent.click(await screen.findByRole('button', { name: 'Close campaign detail' }));
+    await waitFor(() => expect(screen.queryByTestId('campaign-detail')).toBeNull());
+    expect(screen.queryByRole('region', { name: 'Thesis preview' })).toBeNull();
+    servedSequence = 3;
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    fireEvent.click(await screen.findByRole('button', { name: 'Load latest data' }));
+    await waitFor(() => expect(screen.queryByTestId('snapshot-prompt')).toBeNull());
+    await act(async () => deny!());
+    expect((await screen.findByRole('region', { name: 'Thesis preview' })).textContent).toContain('Hooli Inc');
+    expect(screen.queryByTestId('snapshot-closed')).toBeNull();
+    expect(api.detailCalls().filter((url) => decodeURIComponent(url.pathname).endsWith(second!.campaign.campaignKey))).toHaveLength(2);
+  });
+
   it('round-trips a citation and nonadjacent line comparison through links, reload and close', async () => {
     const data = thesisCampaign(VERIFIED_EXTRACTION);
     stubApi({
@@ -889,8 +1026,8 @@ describe('/campaigns extracted thesis', () => {
     });
     const { router } = renderCampaigns();
     const detail = await selectCampaign(data.campaign.issuerName);
-    await act(async () => { fireEvent.change(within(detail).getByLabelText('Base filing'), { target: { value: '0' } }); });
-    await act(async () => { fireEvent.click(within(detail).getByRole('button', { name: 'Line diff' })); });
+    await act(async () => { fireEvent.change(within(detail).getByLabelText('From'), { target: { value: '0' } }); });
+    await act(async () => { fireEvent.click(within(detail).getByRole('button', { name: 'By line' })); });
     await act(async () => { fireEvent.click(within(detail).getByRole('button', { name: /Show cited text: Exhibit/ })); });
     expect(router.state.location.search).toMatchObject({
       campaign: data.campaign.campaignKey, tab: 'evidence', citation: EXHIBIT_CITE, base: G0, compare: G2, mode: 'lines',
@@ -904,9 +1041,9 @@ describe('/campaigns extracted thesis', () => {
     const drawer = await screen.findByTestId('campaign-detail');
     await within(drawer).findByRole('tab', { name: /Filings & ownership/, selected: true });
     await openTab(drawer, /Item 4 changes/);
-    expect((within(drawer).getByLabelText('Base filing') as HTMLSelectElement).value).toBe('0');
-    expect((within(drawer).getByLabelText('Compare filing') as HTMLSelectElement).value).toBe('2');
-    expect(within(drawer).getByRole('button', { name: 'Line diff', pressed: true })).toBeTruthy();
+    expect((within(drawer).getByLabelText('From') as HTMLSelectElement).value).toBe('0');
+    expect((within(drawer).getByLabelText('To') as HTMLSelectElement).value).toBe('2');
+    expect(within(drawer).getByRole('button', { name: 'By line', pressed: true })).toBeTruthy();
     await openTab(drawer, /Evidence/);
     expect(within(drawer).getByText('Return to citation')).toBeTruthy();
     expect(document.activeElement?.id).not.toBe(`evidence-para-${EXHIBIT_CITE}`);
@@ -926,8 +1063,9 @@ describe('/campaigns extracted thesis', () => {
     const { router } = renderCampaigns(`/campaigns?issuer=0000320193&returnTo=${origin}&releaseId=rel-a`);
     const detail = await selectCampaign('Acme Corp');
     await openTab(detail, /Exhibits/);
-    expect(router.history.length).toBe(1);
-    expect(screen.getByRole('link', { name: '13F Overlap' }).getAttribute('href')).toBe('/overlap?releaseId=rel-a');
+    // Opening the panel added one step; the tab chosen inside it did not.
+    expect(router.history.length).toBe(2);
+    expect(screen.getByRole('link', { name: '13F overlap' }).getAttribute('href')).toBe('/overlap?releaseId=rel-a');
     fireEvent.click(within(detail).getByRole('button', { name: 'Close campaign detail' }));
     await waitFor(() => expect(screen.queryByTestId('campaign-detail')).toBeNull());
     fireEvent.click(screen.getByRole('link', { name: /Return to Overview/ }));
@@ -943,9 +1081,9 @@ describe('/campaigns extracted thesis', () => {
     stubApi({ campaigns: (url) => json(list('rel-a', filtered(url))), current: current('rel-a') });
     renderCampaigns(`/campaigns?campaign=${GLOBEX_KEY}&tab=bogus&mode=bogus&base=${G0}&compare=stale&citation=${P.id}`);
     const diff = await screen.findByTestId('item4-diff');
-    expect((within(diff).getByLabelText('Base filing') as HTMLSelectElement).value).toBe('1');
-    expect((within(diff).getByLabelText('Compare filing') as HTMLSelectElement).value).toBe('2');
-    expect(within(diff).getByRole('button', { name: 'Word diff', pressed: true })).toBeTruthy();
+    expect((within(diff).getByLabelText('From') as HTMLSelectElement).value).toBe('1');
+    expect((within(diff).getByLabelText('To') as HTMLSelectElement).value).toBe('2');
+    expect(within(diff).getByRole('button', { name: 'By word', pressed: true })).toBeTruthy();
     await openTab(screen.getByTestId('campaign-detail'), /Evidence/);
     expect(screen.queryByText('Return to citation')).toBeNull();
     expect(document.querySelector('.paragraph--highlighted')).toBeNull();
@@ -967,7 +1105,7 @@ describe('/campaigns extracted thesis', () => {
     expect(within(thesis).getByTestId('badge-thesis').textContent).toBe('Verified citations');
     expect(thesis.textContent).toContain('Citations were checked against readable text only.');
     expect(thesis.textContent).toContain('Extracted ');
-    expect(thesis.textContent).toContain('2 catalysts · Extracted ');
+    expect(thesis.textContent).toContain('2 catalysts, extracted ');
     expect(within(thesis).getByTestId('thesis-incremental-note').textContent).toBe(
       'Extracted strictly from verified incremental amendment text; unverified prior baseline paragraphs were excluded.',
     );
@@ -981,11 +1119,11 @@ describe('/campaigns extracted thesis', () => {
     expect(within(cards[1]!).getByTestId('catalyst-stance').textContent).toBe('Proposing');
 
     const first = within(cards[0]!).getAllByTestId('catalyst-citation');
-    expect(first.map((chip) => chip.querySelector('button')?.textContent)).toEqual(['Item 4 · ¶1']);
+    expect(first.map((chip) => chip.querySelector('button')?.textContent)).toEqual(['Item 4, paragraph 1']);
     expect(within(first[0]!).getByRole('link', { name: 'SEC EDGAR ↗' }).getAttribute('href')).toBe(THESIS_ITEM4.edgarUrl);
 
     const second = within(cards[1]!).getAllByTestId('catalyst-citation');
-    expect(second.map((chip) => chip.textContent)).toEqual(['Exhibit EX99.1 · p. 3 · ¶1SEC EDGAR ↗', 'Exhibit EX99.2 · p. 2 · ¶5 · Text unavailable']);
+    expect(second.map((chip) => chip.textContent)).toEqual(['Exhibit 99.1, page 3, paragraph 1SEC EDGAR ↗', 'Exhibit 99.2, page 2, paragraph 5, text unavailable']);
     const exhibitLink = within(second[0]!).getByRole('link', { name: 'SEC EDGAR ↗' });
     expect(exhibitLink.getAttribute('href')).toBe(THESIS_EXHIBIT.edgarUrl);
     expect(exhibitLink.getAttribute('target')).toBe('_blank');
@@ -997,7 +1135,7 @@ describe('/campaigns extracted thesis', () => {
     expectNoJargon(thesis);
     expectNoJargon(row);
 
-    await act(async () => { fireEvent.click(within(second[0]!).getByRole('button', { name: 'Show cited text: Exhibit EX99.1 · p. 3 · ¶1' })); });
+    await act(async () => { fireEvent.click(within(second[0]!).getByRole('button', { name: 'Show cited text: Exhibit 99.1, page 3, paragraph 1' })); });
     expect(within(detail).getByRole('tab', { name: /Evidence/ }).getAttribute('aria-selected')).toBe('true');
     const anchor = document.getElementById(`evidence-para-${EXHIBIT_CITE}`)!;
     expect(within(detail).getByTestId('current-evidence').contains(anchor)).toBe(true);
@@ -1151,7 +1289,7 @@ describe('/campaigns extracted thesis', () => {
     expect(empty.textContent).toContain('Thesis: Verified');
     expectNoJargon(empty);
 
-    fireEvent.click(within(empty).getByRole('button', { name: 'Reset filters' }));
+    fireEvent.click(within(empty).getByRole('button', { name: 'Clear filters' }));
     expect(await screen.findAllByTestId('campaign-row')).toHaveLength(2);
     expect(router.state.location.search.thesis).toBeUndefined();
   });

@@ -251,3 +251,66 @@ describe('buildForm4Clusters thresholds and windows', () => {
     expect(result.trades[0]?.timestampPrecision).toBe('acceptance_datetime');
   });
 });
+
+/**
+ * Every set of up to four filings of one officer over two days: originals, and corrections and additions that name the first day, each
+ * with no time or one of two. The later time is in the evening, so in UTC it falls on the next day.
+ */
+it('counts what dates, exact times and "an original comes first" prove, and nothing that they leave open', () => {
+  const kinds = ['original', 'correct', 'add'] as const;
+  const DAYS = ['2026-11-13', '2026-11-14'] as const;
+  interface Shape { kind: (typeof kinds)[number]; day: 0 | 1; time: null | 0 | 1 }
+  const shapes: Shape[] = kinds.flatMap((kind) => ([0, 1] as const).flatMap((day) => ([null, 0, 1] as const).map((time) => ({ kind, day, time }))));
+  const REMARKS = { original: null, correct: 'This amendment corrects the share count originally reported.', add: 'This purchase was inadvertently omitted from the original Form 4.' };
+  const accession = (i: number) => `0001910001-26-00010${i}`;
+  const make = ({ kind }: Shape, i: number, filingDate: string, edgarAcceptanceTime: string | null): Form4FilingInput => ({
+    ...makeFiling({
+      accession: accession(i), filingDate, owners: [CEO], formType: kind === 'original' ? '4' : '4/A', dateOfOrigSub: kind === 'original' ? null : DAYS[0], remarks: REMARKS[kind],
+      lines: [{ date: '2026-11-12', shares: 1500 + i, price: 51 }],
+    }),
+    timestampPrecision: edgarAcceptanceTime === null ? 'filing_date' : 'acceptance_datetime', edgarAcceptanceTime: edgarAcceptanceTime ?? `${filingDate}T23:59:59.000Z`,
+  });
+  const other = buy(CFO, '2026-11-10', 2000, 51);
+  const read = (filings: Form4FilingInput[]) => {
+    const { trades, clustersByWindow } = buildForm4Clusters([other, ...filings]);
+    const status = new Map(trades.map((trade) => [trade.accession, trade.tradeStatus]));
+    return { statuses: filings.map((filing) => status.get(filing.accession)!), latest: clustersByWindow['30d'][0]?.cluster.latestEdgarUrl };
+  };
+  const permutations = (items: number[]): number[][] => (items.length === 0 ? [[]] : items.flatMap((item) => permutations(items.filter((each) => each !== item)).map((rest) => [item, ...rest])));
+  /** Whether it is known that the first of these came before the second. */
+  const before = (a: Shape, b: Shape) => a.day < b.day || (a.day === b.day && a.time !== null && b.time !== null && a.time < b.time);
+  const wrong: string[] = [];
+  const seen = { sets: 0, proven: 0, open: 0 };
+  const visit = (set: Shape[], from: number) => {
+    if (set.length > 0) {
+      seen.sets++;
+      const say = (rule: string) => wrong.push(`${rule}: ${JSON.stringify(set)}`);
+      const filings = set.map((shape, i) => make(shape, i, DAYS[shape.day], shape.time === null ? null : `2026-11-${13 + shape.day + shape.time}T${shape.time === 0 ? '15:00' : '00:15'}:00.000Z`));
+      const { statuses, latest } = read(filings);
+      if (JSON.stringify(read([...filings].reverse())) !== JSON.stringify({ statuses: [...statuses].reverse(), latest })) say('the input order counts');
+      // The amendments and what they may amend. An original from the second day is not among it.
+      const group = set.flatMap(({ kind, day }, i) => (kind !== 'original' || day === 0 ? [i] : []));
+      const amendments = group.filter((i) => set[i]!.kind !== 'original');
+      const possible = amendments.length > 0 && group.length - amendments.length !== 1 ? [] : permutations(group).filter((order) =>
+        order.every((i, at) => order.slice(at + 1).every((j) => !before(set[j]!, set[i]!) && !(set[j]!.kind === 'original' && set[i]!.kind !== 'original'))));
+      const got = group.map((i) => statuses[i]);
+      // Each filing on a day of its own.
+      const replays = possible.map((order) => {
+        const replayed = read(order.map((i, at) => make(set[i]!, i, amendments.length === 0 ? DAYS[0] : `2026-11-${13 + at}`, null))).statuses;
+        return JSON.stringify(group.map((i) => replayed[order.indexOf(i)]));
+      });
+      const withheld = got.every((status) => status === 'withheld_ambiguous_amendment');
+      if (!withheld && group.length > 0 && !(replays.length > 0 && replays.every((replay) => replay === JSON.stringify(got)))) say(`counted ${got.join()}, could be ${replays.join(' or ')}`);
+      // One order, or nothing that an order could change.
+      if ((replays.length === 1 || amendments.length === 0) && replays[0] !== JSON.stringify(got)) say(`proven ${replays[0]}, but ${got.join()}`);
+      if (group.length > 1) seen[replays.length === 1 ? 'proven' : 'open']++;
+      // Nothing that is known to be later than the linked filing.
+      const linked = set[filings.findIndex(({ edgarUrl }) => edgarUrl === latest)]!;
+      if (possible.length > 0 && set.some((shape) => before(linked, shape) || (linked.kind === 'original' && linked.day === 0 && shape.kind !== 'original' && shape.day === 0))) say(`links to number ${set.indexOf(linked) + 1}`);
+    }
+    if (set.length < 4) for (let i = from; i < shapes.length; i++) visit([...set, shapes[i]!], i);
+  };
+  visit([], 0);
+  expect({ wrong: wrong.length, first: wrong.slice(0, 5) }).toEqual({ wrong: 0, first: [] });
+  expect([seen.sets, seen.proven > 100, seen.open > 100]).toEqual([7314, true, true]);
+}, 60_000);

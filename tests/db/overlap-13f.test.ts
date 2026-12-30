@@ -9,7 +9,8 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { PGlite } from '@electric-sql/pglite';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   MANIFEST_FILE,
   ManifestVerificationError,
@@ -20,6 +21,7 @@ import {
   mergeForm13fBundles,
   releasesDirFor,
 } from '../../src/db/builder.ts';
+import { createApp } from '../../src/server/app.ts';
 import { rollbackSnapshot } from '../../src/db/refresh-operations.ts';
 import { openDatabase } from '../../src/db/pg-client.ts';
 import { SAMPLE_INPUTS_DIR } from '../../src/db/snapshot-provenance.ts';
@@ -31,6 +33,7 @@ import {
   OverlapEdgeDetailSchema,
   OverlapListDataSchema,
   TickerPivotDataSchema,
+  toOverlapPairs,
   type Form13fBundleInput,
   type Form13fPosition,
 } from '../../src/shared/contracts.ts';
@@ -226,6 +229,63 @@ describe('mergeForm13fBundles split evidence', () => {
   });
 });
 
+/** Every manager holds every security, with long but real-looking names, so each pair shares all of them. */
+function denseBundle(managerCount: number, holdingCount: number): Form13fBundleInput {
+  const template = BUNDLE.filings.find((f) => f.managerCik === STARBOARD && f.periodOfReport === '2026-09-30')!;
+  const [holding] = template.holdings;
+  const mapping = BUNDLE.securityMappings![0]!;
+  const pad = (value: number, width: number) => String(value).padStart(width, '0');
+  const securities = Array.from({ length: holdingCount }, (_, i) => ({ cusip: `19${pad(i, 4)}10${i % 10}`, cik: `00018${pad(i, 5)}`, name: `Consolidated Industries ${pad(i, 2)} Inc.` }));
+  return {
+    ...BUNDLE,
+    securityMappings: securities.map(({ cusip, cik, name }, i) => (
+      { ...mapping, cusip, securityId: `issuer:${cik}:common`, issuerCik: cik, ticker: `CI${pad(i, 2)}`, issuerName: name })),
+    splitEvents: [],
+    form4PriceAnchors: securities.flatMap(({ cik }) => ['2026-09-16', '2026-09-30', '2026-10-14'].map((transDate) => (
+      { securityId: `issuer:${cik}:common`, issuerCik: cik, transDate, transCode: 'P', pricePerShare: 22 }))),
+    filings: Array.from({ length: managerCount }, (_, m) => {
+      const managerCik = `00017${pad(m, 5)}`;
+      const accessionNumber = `${managerCik}-26-000012`;
+      const holdings = securities.map(({ cusip, name }, i) => {
+        const sshPrnamt = 1_000_000 + ((m * 7 + i * 13) % 97) * 10_000;
+        return { ...holding!, cusip, nameOfIssuer: name.toUpperCase(), sshPrnamt, value: sshPrnamt * 22 };
+      });
+      return {
+        ...template, managerCik, accessionNumber, holdings, managerName: `Pershing Park Capital Management ${pad(m, 2)}, L.P.`,
+        sourceUrl: `https://www.sec.gov/Archives/edgar/data/${Number(managerCik)}/${accessionNumber.replaceAll('-', '')}/${accessionNumber}-index.htm`,
+        tableEntryTotal: holdings.length, tableValueTotal: holdings.reduce((sum, h) => sum + h.value, 0),
+      };
+    }),
+  };
+}
+
+it('answers the overlap list of 60 managers in less than 1 MB, and reads less than that from the database', async () => {
+  const dataDir = await makeDataDir();
+  await writeFile(join(dataDir, SAMPLE_INPUTS_DIR, F13_REL), JSON.stringify(denseBundle(60, 12)));
+  await buildRelease({ dataDir, sourceMode: 'sample_fixtures', releaseId: 'dense' });
+  const app = createApp(await startManager(dataDir));
+  const query = vi.spyOn(PGlite.prototype, 'query');
+  cleanups.push(async () => query.mockRestore());
+  const read = async (path: string) => {
+    query.mockClear();
+    const body = await (await app.request(path)).text();
+    const results = await Promise.all(query.mock.results.map(({ value }) => value as ReturnType<PGlite['query']>));
+    // Values only: a column's name is not sent again for every row.
+    const values = results.flatMap(({ rows }) => rows.flatMap((row) => Object.values(row as object).filter((value) => value !== null)));
+    return { body, databaseBytes: Buffer.byteLength(JSON.stringify(values)) };
+  };
+  const { body, databaseBytes } = await read('/api/overlap');
+  const { data } = JSON.parse(body);
+  expect(data.summary).toMatchObject({ verifiedManagers: 60, overlapPairs: 1770, uniqueSharedSecurities: 12 });
+  expect(data.edges).toHaveLength(1770);
+  expect(Buffer.byteLength(body)).toBeLessThan(1_000_000);
+  expect(databaseBytes).toBeLessThan(1_000_000);
+  // A filter drops pairs before they leave the database.
+  const miss = await read('/api/overlap?q=zzzznotfound');
+  expect(JSON.parse(miss.body).data.edges).toEqual([]);
+  expect(miss.databaseBytes).toBeLessThan(50_000);
+}, 60_000);
+
 describe('Phase 4 13F overlap release', () => {
   // One release for the tests that only read it. A test that writes to its data dir builds its own.
   let shared: Awaited<ReturnType<typeof buildAndStart>>;
@@ -322,7 +382,20 @@ describe('Phase 4 13F overlap release', () => {
     expect(latest.data.quarter).toBe('2026Q3');
     expect(latest.data.availableQuarters).toEqual(['2026Q3', '2026Q2']);
     expect(latest.data.commonStockOnly).toBe(false);
-    expect(latest.data.edges).toEqual(EXPECTED.edgesAll.filter((e) => e.quarterLabel === '2026Q3'));
+    expect(latest.data).toMatchObject(toOverlapPairs(EXPECTED.edgesAll.filter((e) => e.quarterLabel === '2026Q3')));
+    // The list carries what a row shows. The pair's own answer has the rest.
+    const full = EXPECTED.edgesAll.find((e) => e.edgeId === EDGE_ES)!;
+    expect(latest.data.edges[0]).toEqual({
+      edgeId: EDGE_ES, managerACik: STARBOARD, managerBCik: ELLIOTT, overlapPct: full.overlapPct, sharedHoldingCount: 5,
+      topHoldings: [
+        { issuerCik: ISSUER.KVUE, ticker: 'KVUE', issuerName: full.sharedHoldings[0]!.issuerName, minWeightPct: full.sharedHoldings[0]!.minWeightPct },
+        { issuerCik: full.sharedHoldings[1]!.issuerCik, ticker: 'LUV', issuerName: full.sharedHoldings[1]!.issuerName, minWeightPct: full.sharedHoldings[1]!.minWeightPct },
+      ],
+    });
+    expect(latest.data.pairManagers.find((m) => m.managerCik === STARBOARD)).toEqual({
+      managerCik: STARBOARD, managerName: full.managerAName, denominatorUsd: full.managerADenominatorUsd,
+      positionCountN: full.managerAPositionCountN, sourceUrl: full.managerASourceUrl,
+    });
     expect(latest.data.edges.map((e) => e.edgeId)).toEqual([EDGE_ES, `2026Q3:${SABA}:${STARBOARD}`, `2026Q3:${SABA}:${ELLIOTT}`]);
     expect(latest.data.managers.map((m) => [m.managerCik, m.status])).toEqual([
       [ELLIOTT, 'verified'],
@@ -345,23 +418,55 @@ describe('Phase 4 13F overlap release', () => {
     expect(q2.summary).toMatchObject({ verifiedManagers: 2, withheldManagers: 0, overlapPairs: 1, uniqueSharedSecurities: 4 });
   });
 
+  it.each([false, true])('finds the pairs of every search and issuer that their full shared holdings match (common stock only: %s)', async (commonStockOnly) => {
+    const { manager } = shared;
+    const all = commonStockOnly ? EXPECTED.edgesCommonStock : EXPECTED.edgesAll;
+    const issuerName = all[0]!.sharedHoldings[0]!.issuerName;
+    const searches = [undefined, '', '  ', 'kvue', 'KVUE', ' Kvue ', 'spy', ISSUER.KVUE, '1944048', issuerName, issuerName.slice(2, 9).toUpperCase(),
+      STARBOARD, 'starboard', 'ELLIOTT', '%', '_', '\\', "'", 'a', '.', 'no such thing'];
+    const issuers = [undefined, ...Object.values(ISSUER), '0009999999'];
+    let matches = 0;
+    for (const quarter of ['2026Q3', '2026Q2']) {
+      for (const q of searches) {
+        for (const issuer of issuers) {
+          const text = q?.trim().toLowerCase();
+          const has = (value: string | null) => value !== null && value.toLowerCase().includes(text!);
+          const edges = all.filter((e) => e.quarterLabel === quarter
+            && (!text || [e.managerAName, e.managerACik, e.managerBName, e.managerBCik].some(has)
+              || e.sharedHoldings.some((h) => has(h.ticker) || has(h.issuerName) || has(h.issuerCik)))
+            && (!issuer || e.sharedHoldings.some((h) => h.issuerCik === issuer)));
+          const { data } = await manager.getOverlap({ quarter, commonStockOnly, q, issuer });
+          expect({ edges: data.edges, pairManagers: data.pairManagers }, `${quarter} ${q} ${issuer}`).toEqual(toOverlapPairs(edges));
+          expect(data.summary, `${quarter} ${q} ${issuer}`).toMatchObject({
+            overlapPairs: edges.length,
+            maxOverlapPct: edges.length > 0 ? Math.max(...edges.map((e) => e.overlapPct)) : null,
+            uniqueSharedSecurities: new Set(edges.flatMap((e) => e.sharedHoldings.map((h) => h.securityId))).size,
+          });
+          matches += edges.length;
+        }
+      }
+    }
+    expect(matches).toBeGreaterThan(100);
+  });
+
   it('Common Stock Only drops SPY but keeps every pinned weight and conviction score identical', async () => {
     const { manager } = shared;
-    const all = (await manager.getOverlap()).data;
     const common = (await manager.getOverlap({ commonStockOnly: true })).data;
     expect(common.commonStockOnly).toBe(true);
-    expect(common.edges).toEqual(EXPECTED.edgesCommonStock.filter((e) => e.quarterLabel === '2026Q3'));
+    expect(common).toMatchObject(toOverlapPairs(EXPECTED.edgesCommonStock.filter((e) => e.quarterLabel === '2026Q3')));
     expect(common.summary.uniqueSharedSecurities).toBe(4);
-    for (const edge of common.edges) {
+    for (const { edgeId } of common.edges) {
+      const { edge } = (await manager.getOverlapEdgeDetail(edgeId, { commonStockOnly: true }))!.data;
+      const { edge: full } = (await manager.getOverlapEdgeDetail(edgeId))!.data;
+      expect(edge).toEqual(EXPECTED.edgesCommonStock.find((e) => e.edgeId === edgeId));
       expect(edge.sharedHoldings.map((h) => h.ticker)).not.toContain('SPY');
-      const full = all.edges.find((e) => e.edgeId === edge.edgeId)!;
       expect(edge.managerADenominatorUsd).toBe(full.managerADenominatorUsd);
       expect(edge.managerAPositionCountN).toBe(full.managerAPositionCountN);
       for (const h of edge.sharedHoldings) {
         expect(h).toEqual(full.sharedHoldings.find((x) => x.securityId === h.securityId));
       }
     }
-    expect(all.edges.find((e) => e.edgeId === EDGE_ES)!.sharedHoldings.map((h) => h.ticker)).toContain('SPY');
+    expect((await manager.getOverlapEdgeDetail(EDGE_ES))!.data.edge.sharedHoldings.map((h) => h.ticker)).toContain('SPY');
 
     const fullHoldings = (await manager.getManagerHoldings(ELLIOTT))!.data;
     const commonHoldings = (await manager.getManagerHoldings(ELLIOTT, { commonStockOnly: true }))!.data;
@@ -382,6 +487,8 @@ describe('Phase 4 13F overlap release', () => {
     const saba = (await manager.getOverlap({ q: 'SABA' })).data;
     expect(saba.edges.map((e) => e.edgeId)).toEqual([`2026Q3:${SABA}:${STARBOARD}`, `2026Q3:${SABA}:${ELLIOTT}`]);
     expect(saba.managers.map((m) => m.managerCik)).toEqual([SABA]);
+    // The other side of each pair still has a name.
+    expect(saba.pairManagers.map((m) => m.managerCik)).toEqual([SABA, STARBOARD, ELLIOTT].sort());
     expect(saba.summary).toMatchObject({ verifiedManagers: 1, withheldManagers: 0, overlapPairs: 2, uniqueSharedSecurities: 2 });
 
     const luv = (await manager.getOverlap({ q: 'luv' })).data;

@@ -1,99 +1,27 @@
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { CampaignExtractionSidecar, ManifestInput } from '../../src/shared/contracts.ts';
-import { sha256Buffer, sha256String } from '../../src/shared/hash.ts';
+import { sha256String } from '../../src/shared/hash.ts';
 import {
   hydrateExtractionRetryCache,
   hydrateManifestInputs,
   inputObjectKey,
   r2ConfigFromEnv,
   R2ObjectStore,
-  type R2SyncConfig,
   signS3Request,
   uploadExtractionRetryCache,
   uploadImmutableInputs,
 } from '../../src/storage/r2-sync.ts';
+import { CONFIG, FakeR2, hang } from './fake-r2.ts';
 
-const CONFIG: R2SyncConfig = {
-  endpoint: 'https://acct123.r2.cloudflarestorage.com',
-  bucket: 'radar-bucket',
-  accessKeyId: 'test-access-key',
-  secretAccessKey: 'test-secret-value',
-  prefix: 'activist-radar',
-};
 const NOW = new Date('2026-12-22T10:11:12.345Z');
 const EMPTY_SHA256 = sha256String('');
-
-interface RecordedRequest {
-  method: string;
-  url: string;
-  key: string;
-  headers: Headers;
-  body: Buffer;
-}
-
-/** In-memory R2 behind `fetch`. `intercept` may answer a request first to simulate failures. */
-class FakeR2 {
-  readonly objects = new Map<string, Buffer>();
-  /** Recorded `x-amz-meta-sha256` values. Objects set directly in a test have none. */
-  readonly hashes = new Map<string, string>();
-  readonly requests: RecordedRequest[] = [];
-  intercept: (request: RecordedRequest) => Response | undefined | Promise<Response | undefined> = () => undefined;
-  pageSize = 1000;
-
-  readonly fetch: typeof fetch = async (input, init) => {
-    const url = new URL(String(input));
-    const [, bucket, ...rest] = url.pathname.split('/');
-    expect(bucket).toBe(CONFIG.bucket);
-    const request: RecordedRequest = {
-      method: init?.method ?? 'GET',
-      url: url.href,
-      key: rest.map(decodeURIComponent).join('/'),
-      headers: new Headers(init?.headers),
-      body: Buffer.from((init?.body as Uint8Array | undefined) ?? []),
-    };
-    this.requests.push(request);
-    expect(request.headers.get('x-amz-content-sha256')).toBe(sha256Buffer(request.body));
-    const intercepted = await this.intercept(request);
-    if (intercepted) return intercepted;
-
-    if (request.method === 'PUT') {
-      this.objects.set(request.key, request.body);
-      this.hashes.set(request.key, request.headers.get('x-amz-meta-sha256')!);
-      return new Response(null, { status: 200 });
-    }
-    if (request.key === '') return this.#list(url.searchParams);
-    const object = this.objects.get(request.key);
-    if (!object) {
-      return new Response(request.method === 'HEAD' ? null : '<Error><Code>NoSuchKey</Code></Error>', { status: 404 });
-    }
-    return new Response(request.method === 'HEAD' ? null : new Uint8Array(object), {
-      headers: {
-        'content-length': String(object.length),
-        etag: '"abc"',
-        ...(this.hashes.has(request.key) ? { 'x-amz-meta-sha256': this.hashes.get(request.key)! } : {}),
-      },
-    });
-  };
-
-  #list(params: URLSearchParams): Response {
-    expect(params.get('list-type')).toBe('2');
-    const keys = [...this.objects.keys()].filter((key) => key.startsWith(params.get('prefix')!)).sort();
-    const start = Number(params.get('continuation-token')?.replace('page+/=', '') ?? 0);
-    const end = start + this.pageSize;
-    const contents = keys.slice(start, end)
-      .map((key) => `<Contents><Key>${key.replaceAll('&', '&amp;').replaceAll('<', '&lt;')}</Key></Contents>`).join('');
-    const more = end < keys.length;
-    return new Response(`<?xml version="1.0"?><ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">${contents}`
-      + `<IsTruncated>${more}</IsTruncated>${more ? `<NextContinuationToken>page+/=${end}</NextContinuationToken>` : ''}</ListBucketResult>`);
-  }
-
-  methods(): string[] {
-    return this.requests.map(({ method }) => method);
-  }
-}
 
 let dir: string;
 let r2: FakeR2;
@@ -141,6 +69,11 @@ describe('r2ConfigFromEnv', () => {
       ...base, R2_ACCOUNT_ID: 'acct123', R2_ENDPOINT: 'https://acct123.eu.r2.cloudflarestorage.com/', R2_PREFIX: '/staging/radar/',
     });
     expect(config).toMatchObject({ endpoint: 'https://acct123.eu.r2.cloudflarestorage.com', prefix: 'staging/radar' });
+  });
+
+  it('takes plain http only on this machine', () => {
+    expect(r2ConfigFromEnv({ ...base, R2_ENDPOINT: 'http://127.0.0.1:9000' })).toMatchObject({ endpoint: 'http://127.0.0.1:9000' });
+    expect(() => r2ConfigFromEnv({ ...base, R2_ENDPOINT: 'http://127.0.0.1.example.com' })).toThrow(/R2_ENDPOINT must be an https origin/);
   });
 
   it('names missing variables without leaking configured values', () => {
@@ -241,6 +174,141 @@ describe('R2ObjectStore', () => {
     r2.intercept = () => undefined;
     await expect(store.getObject('k')).rejects.toMatchObject({ status: 404 });
   });
+
+  it.each([204, 206])('does not accept HTTP %i as a whole object', async (status) => {
+    r2.intercept = () => new Response(status === 204 ? null : 'par', { status });
+    await expect(store.getObject('k')).rejects.toMatchObject({ name: 'R2RequestError', status });
+    expect(r2.requests).toHaveLength(1);
+  });
+
+  it('reads only the start of an error body, and keeps the status', async () => {
+    let sent = 0;
+    let cancelled = 0;
+    r2.intercept = () => new Response(new ReadableStream({
+      pull(controller) { sent += 1024; controller.enqueue(Buffer.from('<Code>SlowDown</Code>'.padEnd(1024))); },
+      cancel() { cancelled++; },
+    }), { status: 503 });
+    await expect(store.getObject('k')).rejects.toMatchObject({ status: 503, message: 'R2 GET k failed with HTTP 503 (SlowDown).' });
+    expect(cancelled).toBe(4);
+    expect(sent).toBeLessThan(4 * 16 * 1024);
+  });
+
+  it('stops at a complete error code, even split across chunks of a body that then stalls', async () => {
+    let cancelled = 0;
+    r2.intercept = () => {
+      const chunks = ['<Error><Code>Slow', 'Down</Co', 'de>'];
+      return new Response(new ReadableStream({
+        pull(controller) {
+          const chunk = chunks.shift();
+          if (chunk === undefined) return new Promise(() => {});
+          controller.enqueue(Buffer.from(chunk));
+        },
+        cancel() { cancelled++; return new Promise(() => {}); },
+      }), { status: 503 });
+    };
+    await expect(store.getObject('k')).rejects.toMatchObject({ status: 503, message: 'R2 GET k failed with HTTP 503 (SlowDown).' });
+    expect(r2.requests).toHaveLength(4);
+    expect(cancelled).toBe(4);
+  }, 2_000);
+
+  it.each([['ends at', 0, ' (AccessDenied)'], ['crosses', 1, '']])('reads an error code that %s the 8 KiB limit accordingly', async (_, past, code) => {
+    const element = '<Code>AccessDenied</Code>';
+    const split = 8 * 1024 - 100;
+    const body = Buffer.from(element.padStart(8 * 1024 + past));
+    r2.intercept = () => new Response(new ReadableStream({
+      start(controller) { controller.enqueue(body.subarray(0, split)); controller.enqueue(body.subarray(split)); controller.close(); },
+    }), { status: 403 });
+    await expect(store.getObject('k')).rejects.toMatchObject({ status: 403, message: `R2 GET k failed with HTTP 403${code}.` });
+  });
+
+  it('cancels a body its consumer never read, and keeps the consumer error', async () => {
+    let cancelled = 0;
+    r2.intercept = () => new Response(new ReadableStream({ cancel() { cancelled++; return new Promise(() => {}); } }));
+    const error = new Error('disk full');
+    await expect(store.streamObject('k', async () => { throw error; })).rejects.toBe(error);
+    expect(cancelled).toBe(1);
+    expect(r2.requests).toHaveLength(1);
+  }, 2_000);
+
+  it('simulates a request whose signal was already aborted', async () => {
+    await expect(hang({ signal: AbortSignal.abort() })).rejects.toMatchObject({ name: 'AbortError' });
+  }, 2_000);
+
+  it('keeps the status when the error body is cut off', async () => {
+    r2.intercept = () => new Response(new ReadableStream({ pull(controller) { controller.error(new TypeError('terminated')); } }), { status: 403 });
+    await expect(store.getObject('k')).rejects.toMatchObject({ status: 403 });
+    expect(r2.requests).toHaveLength(1);
+  });
+
+  it('times out and retries a response that stalls after its headers', async () => {
+    let hits = 0;
+    const server = createServer((_, response) => {
+      response.writeHead(200, { 'content-length': 5 });
+      if (++hits === 1) response.write('hel');
+      else response.end('hello');
+    });
+    try {
+      await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve); });
+      const endpoint = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const impatient = new R2ObjectStore({ ...CONFIG, endpoint }, { timeoutMs: 200, maxAttempts: 2, retryBaseMs: 1 });
+      expect((await impatient.getObject('k')).toString()).toBe('hello');
+      expect(hits).toBe(2);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+
+  it('starts a stream again from the first byte when the connection drops', async () => {
+    r2.objects.set('k', Buffer.from('hello'));
+    let sent = false;
+    r2.intercept = () => (r2.requests.length > 1 ? undefined : new Response(new ReadableStream({
+      pull(controller) {
+        if (sent) controller.error(new TypeError('terminated'));
+        else controller.enqueue(Buffer.from('hel'));
+        sent = true;
+      },
+    })));
+    const attempts: string[] = [];
+    await store.streamObject('k', async (chunks) => {
+      const attempt = attempts.push('') - 1;
+      for await (const chunk of chunks) attempts[attempt] += Buffer.from(chunk).toString();
+    });
+    expect(attempts.at(-1)).toBe('hello');
+    expect(r2.requests).toHaveLength(2);
+  });
+
+  it('does not retry an error from the consumer', async () => {
+    r2.objects.set('k', Buffer.from('hello'));
+    const error = new Error('disk full');
+    await expect(store.streamObject('k', async () => { throw error; })).rejects.toBe(error);
+    expect(r2.requests).toHaveLength(1);
+  });
+
+  it('stops waiting for a retry when aborted', async () => {
+    const slow = new R2ObjectStore(CONFIG, { fetchImpl: r2.fetch, retryBaseMs: 60_000 });
+    const stop = new AbortController();
+    r2.intercept = () => { setTimeout(() => stop.abort(), 5); return new Response('', { status: 503 }); };
+    await expect(slow.getObject('k', stop.signal)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(r2.requests).toHaveLength(1);
+  });
+
+  it('still times out after garbage collection when the caller passes a signal', async () => {
+    setFlagsFromString('--expose-gc');
+    const collect = setInterval(runInNewContext('gc') as () => void, 10);
+    // Real fetch, because a fake one that listens to the signal would keep it alive.
+    const silent = createServer(() => undefined);
+    try {
+      await new Promise<void>((resolve) => { silent.listen(0, '127.0.0.1', resolve); });
+      const endpoint = `http://127.0.0.1:${(silent.address() as AddressInfo).port}`;
+      const impatient = new R2ObjectStore({ ...CONFIG, endpoint }, { timeoutMs: 200, maxAttempts: 1 });
+      await expect(impatient.getObject('k', new AbortController().signal)).rejects.toMatchObject({ name: 'R2RequestError', status: null });
+    } finally {
+      clearInterval(collect);
+      silent.closeAllConnections();
+      silent.close();
+    }
+  }, 2_000);
 
   it('lists every page and decodes XML entities', async () => {
     r2.pageSize = 2;
@@ -349,6 +417,12 @@ describe('hydrateManifestInputs', () => {
     seed('one');
     const inputs = [manifestInput('raw/ok.json', 'one'), manifestInput(path, 'one')];
     await expect(hydrateManifestInputs(store, dir, { inputs })).rejects.toThrow(/Unsafe input path/);
+    expect(r2.requests).toHaveLength(0);
+  });
+
+  it.each([[['raw/a', 'raw/a/b.json']], [['raw/a/b.json', 'raw/a']]])('rejects a file that is also a directory: %j', async (paths) => {
+    await expect(hydrateManifestInputs(store, dir, { inputs: paths.map((path) => manifestInput(path, 'one')) }))
+      .rejects.toThrow('Unsafe input path: "raw/a" is also a directory');
     expect(r2.requests).toHaveLength(0);
   });
 

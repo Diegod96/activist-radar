@@ -28,7 +28,7 @@ describe('incremental refresh', () => {
   it('provides one parseable stdout line and a nonzero exit on configuration failure', async () => {
     const f = await fixture();
     const invocation = promisify(execFile)(process.execPath, ['--import', 'tsx', 'src/cli/refresh.ts', ...f.args], {
-      env: { ...process.env, SEC_USER_AGENT: '', ACTIVIST_BOOTSTRAP_SAMPLE: 'false' },
+      env: { ...process.env, HOME: f.dir, SEC_USER_AGENT: '', ACTIVIST_BOOTSTRAP_SAMPLE: 'false' },
       timeout: 55_000,
     });
     const failure = await invocation.catch((error: { code: number; stdout: string }) => error);
