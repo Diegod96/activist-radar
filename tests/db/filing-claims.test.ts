@@ -157,6 +157,31 @@ describe('a 13D campaign with filings from one day', () => {
   });
 });
 
+describe('the names of a 13D campaign', () => {
+  const without = new Map([...files].filter(([path]) => path !== firstPath && path !== secondPath));
+  const headline = async (...runs: CampaignRow[]) => {
+    const results = [];
+    for (const given of bothWays(runs.map((run) => [run]), 'raw/13d/campaign', without)) {
+      const { status, issuerName, headline: text } = (await derive(given)).overview.items.find(({ id }) => id === campaignId)!;
+      results.push({ status, issuerName, text });
+    }
+    expect(results[1]).toEqual(results[0]);
+    return results[0]!;
+  };
+
+  it.each([
+    ['issuer', { issuerName: 'Zulu Fixture Holdings' }, `CIK ${first.issuerCik}`, first.leadActivistName],
+    ['lead activist', { leadActivistName: 'Zulu Fixture Partners' }, first.issuerName, `CIK ${first.leadReportingGroupKey}`],
+  ])('give way to the CIK when two copies of its first filing name another %s', async (_, other, issuerName, lead) => {
+    expect(await headline(first, { ...first, ...other })).toEqual({ status: 'verified', issuerName, text: `${lead} filed an initial Schedule 13D on ${issuerName}` });
+  });
+
+  it('are those of the run that starts latest, when an earlier filing spelled them differently', async () => {
+    const both = { ...first, issuerName: 'Zulu Fixture Holdings', leadActivistName: 'Zulu Fixture Partners', filings: [initial, supplement] };
+    expect(await headline(both, second)).toMatchObject({ status: 'verified', issuerName: second.issuerName, text: `${second.leadActivistName} filed Schedule 13D/A Amendment No. 1 on ${second.issuerName}` });
+  });
+});
+
 describe('a cited 13D paragraph', () => {
   const cited = async (given: Files) => {
     const { extraction, currentActiveEvidence } = (await derive(given)).campaignDetails[first.campaignKey]!;

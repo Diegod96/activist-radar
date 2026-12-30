@@ -941,22 +941,27 @@ function mergeCampaignFiling(copies: ReadonlyArray<CampaignFilingCopy>): Campaig
   }) as CampaignFilingCopy)).map((copy) => ({ ...copy, edgarAcceptanceTime: copy.edgarAcceptanceTime ?? `${copy.filingDate}T00:00:00Z`, amendmentNo: copy.amendmentNo ?? 0 }));
 }
 
+/** What the runs that start latest say, or null if they differ. A run takes its names from its own first filing. */
+function latestName(runs: ReadonlyArray<ReconstructCampaignInput>, field: 'ticker' | 'issuerName' | 'leadActivistName'): string | null {
+  const given = groupBy(runs.filter((run) => run[field] !== null), ({ filings }) => filings.map(({ filingDate }) => filingDate).sort(comparePaths)[0]!);
+  const latest = given.get([...given.keys()].sort(comparePaths).at(-1)!) ?? [];
+  return alike(latest.map((run) => run[field])) ? latest[0]?.[field] ?? null : null;
+}
+
 /**
  * One input per campaign from the campaigns of every bundle, whose filings are united by accession. A filing whose copies
- * disagree is listed once, in the first campaign that they name, and is in `copies` of each. The names are those of the
- * run with the newest filing, because a run takes them from its own first filing.
+ * disagree is listed once, in the first campaign that they name, and is in `copies` of each. Where equally recent runs
+ * give different names, the CIK stands for the name. A group without a CIK is known by its name, so there they differ only in its spelling.
  */
 export function mergeCampaigns(rows: ReadonlyArray<ReconstructCampaignInput>): ReconstructCampaignInput[] {
-  const campaigns = new Map<string, Omit<ReconstructCampaignInput, 'filings' | 'copies'>>();
-  const all: CampaignFilingCopy[] = [];
-  const age = ({ filings, issuerName, leadActivistName, ticker }: ReconstructCampaignInput) =>
-    canonicalJson([filings.map(({ filingDate }) => filingDate).sort(comparePaths).at(-1), issuerName, leadActivistName, ticker]);
-  for (const { filings, ...campaign } of [...rows].sort((a, b) => comparePaths(age(a), age(b)))) {
-    const campaignKey = computeCampaignKey(campaign.issuerCik, campaign.leadReportingGroupKey);
-    const known = campaigns.get(campaignKey);
-    campaigns.set(campaignKey, { ...campaign, campaignKey, ticker: campaign.ticker ?? known?.ticker ?? null });
-    all.push(...filings.map((filing) => ({ ...filing, campaignKey })));
-  }
+  const campaigns = new Map([...groupBy(rows, ({ issuerCik, leadReportingGroupKey }) => computeCampaignKey(issuerCik, leadReportingGroupKey))].map(([campaignKey, runs]) => {
+    const { issuerCik, leadReportingGroupKey } = runs[0]!;
+    return [campaignKey, {
+      campaignKey, issuerCik, leadReportingGroupKey, ticker: latestName(runs, 'ticker'), issuerName: latestName(runs, 'issuerName') ?? `CIK ${issuerCik}`,
+      leadActivistName: latestName(runs, 'leadActivistName') ?? (/^\d+$/.test(leadReportingGroupKey) ? `CIK ${leadReportingGroupKey}` : runs.map((run) => run.leadActivistName).sort(comparePaths)[0]!),
+    }];
+  }));
+  const all: CampaignFilingCopy[] = rows.flatMap(({ filings, issuerCik, leadReportingGroupKey }) => filings.map((filing) => ({ ...filing, campaignKey: computeCampaignKey(issuerCik, leadReportingGroupKey) })));
   const merged = [...groupBy(all, ({ accession }) => accession).values()].map(mergeCampaignFiling);
   const listed = groupBy(merged.map((copies) => copies.toSorted((a, b) => comparePaths(a.campaignKey, b.campaignKey))[0]!), ({ campaignKey }) => campaignKey);
   const places = readingsByPlace(merged.flat(), ({ accession }) => accession, ({ campaignKey }) => campaignKey);
