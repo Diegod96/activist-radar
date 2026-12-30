@@ -36,7 +36,7 @@ import {
 } from '../../shared/ai-profile.ts';
 import { alike, copiesDisagree, type Readings } from '../copies.ts';
 import { isCampaignAmendment } from './amendment.ts';
-import { splitItem4Paragraphs } from './xml-parser.ts';
+import { formatExhibitBlockId, splitItem4Paragraphs } from './xml-parser.ts';
 
 export const PRE_XML_LEGACY_BADGE = 'Pre-XML Legacy Base — Incremental Only';
 
@@ -733,6 +733,20 @@ function splitItem4({ accession, item4Text, item4Blocks }: ReconstructFilingInpu
   const paragraphs = splitItem4Paragraphs(item4Text, accession).map(({ text }) => text);
   const body = paragraphs.slice(1);
   return EMPTY_OPENING.test(paragraphs[0] ?? '') && canonicalJson(body) === canonicalJson(item4Blocks) ? body : paragraphs;
+}
+
+/** Each exhibit and block must belong to its filing, and each block to a page of its exhibit. The replay does not check. */
+export function exhibitsBelong({ accession, exhibits, exhibitBlocks }: ReconstructFilingInput): boolean {
+  const bySequence = new Map(exhibits.map((exhibit) => [exhibit.sequence, exhibit]));
+  return bySequence.size === exhibits.length
+    && exhibits.every((exhibit) => exhibit.accession === accession
+      && exhibitBlocks.filter(({ exhibitSeq }) => exhibitSeq === exhibit.sequence).length === exhibit.blockCount)
+    && exhibitBlocks.every((block) => {
+      const exhibit = bySequence.get(block.exhibitSeq);
+      return exhibit !== undefined && block.filingAccession === accession
+        && block.id === formatExhibitBlockId(accession, block.exhibitSeq, block.pageNum, block.blockIndex)
+        && (exhibit.kind === 'pdf' ? block.pageNum >= 1 && block.pageNum <= (exhibit.totalPages ?? Infinity) : block.pageNum === 0);
+    });
 }
 
 function exhibitWarnings(

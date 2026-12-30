@@ -207,6 +207,27 @@ describe('a cited 13D paragraph', () => {
     expect(summary).toBe('pending_extraction');
   });
 
+  it.each<[string, Partial<CampaignRow['filings'][number]>]>([
+    ['page', { exhibitBlocks: [{ ...block!, pageNum: 6 }] }],
+    ['page, under an ID to match', { exhibitBlocks: [{ ...block!, pageNum: 6, id: block!.id.replace('-p1-', '-p6-') }] }],
+    ['exhibit', { exhibitBlocks: [{ ...block!, exhibitSeq: 'EX99.7' }] }],
+    ['exhibit, in a filing without any', { exhibits: [] }],
+    ['ID', { exhibitBlocks: [{ ...block!, id: `${block!.id}1` }] }],
+    ['block', { exhibits: supplement.exhibits.map((exhibit) => ({ ...exhibit, blockCount: 2 })) }],
+  ])('is withheld with its campaign when the filing does not have its %s', async (_, more) => {
+    const changed = [{ ...second, filings: [{ ...supplement, ...more }] }];
+    const campaignsOf = (...runs: unknown[][]) => bothWays(runs, 'raw/13d/campaign', new Map([...files].filter(([path]) => path !== firstPath && path !== secondPath)));
+    for (const given of campaignsOf([first], changed)) {
+      const { campaignDetails, overview: { items } } = await derive(given);
+      const { extraction, currentActiveEvidence } = campaignDetails[first.campaignKey]!;
+      expect(currentActiveEvidence.map(({ sourceKind }) => sourceKind)).toEqual(['item4', 'item4', 'item4']);
+      expect(extraction.status).toBe('pending_extraction');
+      expect(items.find(({ id }) => id === campaignId)).toMatchObject({ status: 'withheld', withheldReason: expect.stringContaining('1 exhibit could not be fully read') });
+    }
+    // Another copy that fits is a better reading of the same exhibit.
+    if (changed[0]!.filings[0]!.exhibits.length > 0) for (const given of campaignsOf([first], changed, [second])) expect((await cited(given)).summary).toBe('citations_valid');
+  });
+
   /** The stored paragraphs leave out the opening one, as in the samples. */
   it.each([
     ['a withdrawal', 'Item 4 of the Schedule 13D is hereby amended and supplemented to state that the Reporting Person now opposes the addition of independent directors, no longer seeks a strategic review, and further states:'],

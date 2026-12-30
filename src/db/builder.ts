@@ -53,7 +53,7 @@ import type { PendingPublication, PublicationIntent, ReleaseRef } from '../share
 import { isCampaignAmendment } from '../ingest/13d/amendment.ts';
 import { computeCampaignKey } from '../sec/edgar-index.ts';
 import { alike, COPIES_DISAGREE, groupBy, mergeCopies, mergeTimedCopies, readingsByPlace } from '../ingest/copies.ts';
-import { campaignAcceptedAt, deriveParserConfigDigest, reconstructCampaignAndCacheKey, type ReconstructCampaignInput } from '../ingest/13d/state-machine.ts';
+import { campaignAcceptedAt, deriveParserConfigDigest, exhibitsBelong, reconstructCampaignAndCacheKey, type ReconstructCampaignInput } from '../ingest/13d/state-machine.ts';
 import { CLUSTER_WINDOWS, buildForm4Clusters, type Form4ClusterBuild } from '../ingest/form4/clusters.ts';
 import { verifyThesisExtraction } from '../ai/schemas.ts';
 import {
@@ -929,6 +929,16 @@ function compareFilingHealth(
   );
 }
 
+/** A filing whose stored blocks do not fit its exhibits, as if none of those could be read. */
+function withFittingExhibits(filing: ReconstructCampaignInput['filings'][number]): ReconstructCampaignInput['filings'][number] {
+  if (exhibitsBelong(filing)) return filing;
+  const unread = { parseQuality: 'withheld_exhibit_parse_failed' } as const;
+  return {
+    ...filing, exhibitBlocks: filing.exhibitBlocks.map((block) => ({ ...block, ...unread })),
+    exhibits: filing.exhibits.map((exhibit) => ({ ...exhibit, ...unread, parseState: 'withheld', errorMessage: 'The stored text does not fit the exhibits of this filing' })),
+  };
+}
+
 type CampaignFilingCopy = ReconstructCampaignInput['filings'][number] & { campaignKey: string };
 
 /** The best parsed exhibits, and everything else from every copy. Midnight and number 0 stand for a time and a number that are not known. */
@@ -961,7 +971,7 @@ export function mergeCampaigns(rows: ReadonlyArray<ReconstructCampaignInput>): R
       leadActivistName: latestName(runs, 'leadActivistName') ?? (/^\d+$/.test(leadReportingGroupKey) ? `CIK ${leadReportingGroupKey}` : runs.map((run) => run.leadActivistName).sort(comparePaths)[0]!),
     }];
   }));
-  const all: CampaignFilingCopy[] = rows.flatMap(({ filings, issuerCik, leadReportingGroupKey }) => filings.map((filing) => ({ ...filing, campaignKey: computeCampaignKey(issuerCik, leadReportingGroupKey) })));
+  const all: CampaignFilingCopy[] = rows.flatMap(({ filings, issuerCik, leadReportingGroupKey }) => filings.map((filing) => ({ ...withFittingExhibits(filing), campaignKey: computeCampaignKey(issuerCik, leadReportingGroupKey) })));
   const merged = [...groupBy(all, ({ accession }) => accession).values()].map(mergeCampaignFiling);
   const listed = groupBy(merged.map((copies) => copies.toSorted((a, b) => comparePaths(a.campaignKey, b.campaignKey))[0]!), ({ campaignKey }) => campaignKey);
   const places = readingsByPlace(merged.flat(), ({ accession }) => accession, ({ campaignKey }) => campaignKey);
@@ -1188,7 +1198,8 @@ function campaignOverviewItem(detail: CampaignDetail): OverviewItem {
     : c.latestAmendmentNo > 0 ? `Schedule 13D/A Amendment No. ${c.latestAmendmentNo}` : 'Schedule 13D/A';
   const blockedExhibits = detail.filings
     .flatMap((f) => f.exhibits)
-    .filter((e) => BLOCKING_EXHIBIT_QUALITIES.has(e.parseQuality)).length;
+    // A block may name an exhibit that its filing does not list.
+    .filter((e) => BLOCKING_EXHIBIT_QUALITIES.has(e.parseQuality)).length || Number(c.exhibitWarnings.some((quality) => BLOCKING_EXHIBIT_QUALITIES.has(quality)));
   const reasons: string[] = [];
   if (c.uncertaintyState !== 'certain') {
     reasons.push(
