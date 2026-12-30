@@ -226,6 +226,8 @@ describe('a cited 13D paragraph', () => {
     ['exhibit, in a filing without any', { exhibits: [] }],
     ['ID', { exhibitBlocks: [{ ...block!, id: `${block!.id}1` }] }],
     ['block', { exhibits: supplement.exhibits.map((exhibit) => ({ ...exhibit, blockCount: 2 })) }],
+    ['number of pages', { exhibits: supplement.exhibits.map((exhibit) => ({ ...exhibit, totalPages: null })) }],
+    ['second block under an ID of its own', { exhibits: supplement.exhibits.map((exhibit) => ({ ...exhibit, blockCount: 2 })), exhibitBlocks: [block!, { ...block!, text: 'Another text.' }] }],
   ])('is withheld with its campaign when the filing does not have its %s', async (_, more) => {
     const changed = [{ ...second, filings: [{ ...supplement, ...more }] }];
     const campaignsOf = (...runs: unknown[][]) => bothWays(runs, 'raw/13d/campaign', new Map([...files].filter(([path]) => path !== firstPath && path !== secondPath)));
@@ -238,6 +240,15 @@ describe('a cited 13D paragraph', () => {
     }
     // Another copy that fits is a better reading of the same exhibit.
     if (changed[0]!.filings[0]!.exhibits.length > 0) for (const given of campaignsOf([first], changed, [second])) expect((await cited(given)).summary).toBe('citations_valid');
+  });
+
+  const degraded = { parseState: 'degraded_cloud_failed', parseQuality: 'local_complex_layout_fallback' } as const;
+  it.each<[string, Partial<CampaignRow['filings'][number]>, Partial<CampaignRow['filings'][number]>]>([
+    ['was read with difficulty', { exhibitBlocks: [{ ...block!, pageNum: 6 }] }, { exhibits: supplement.exhibits.map((exhibit) => ({ ...exhibit, ...degraded })), exhibitBlocks: [{ ...block!, parseQuality: degraded.parseQuality }] }],
+    ['has no exhibits', { exhibits: [] }, { exhibits: [], exhibitBlocks: [] }],
+  ])('comes from the copy that fits its filing, also when that one %s', (_, broken, fits) => {
+    const copies = [broken, fits].map((more) => ({ ...second, filings: [{ ...supplement, ...more }] }));
+    for (const runs of [copies, copies.toReversed()]) expect(mergeCampaigns(runs)[0]!.filings[0]).toMatchObject(fits);
   });
 
   /** The stored paragraphs leave out the opening one, as in the samples. */
@@ -390,6 +401,22 @@ describe('a Form 4 cluster with amendments', () => {
     expect(seen.verified).toBeGreaterThan(0);
     expect(seen.withheld).toBeGreaterThan(0);
     expect([wrong.length, wrong[0]]).toEqual([0, undefined]);
+  });
+
+  it.each<[string, string, string[]]>([
+    ['of the same days', '2026-12-21', ['0009992003']],
+    ['of an earlier week', '2026-12-31', ['0009992003', '0009992004']],
+  ])('puts no total on officers and purchases %s that do not add up to it', (_, transDate, ciks) => {
+    const ada = [...files].filter(([path]) => path.startsWith('raw/form4/') && path !== purchasePath).flatMap(([, bundle]) => bundle as Form4FilingInput[]);
+    const [twice, ...others] = ciks.map((cik, i): Form4FilingInput => ({
+      ...purchase, accession: `${cik}-26-000001`, filingDate: transDate, edgarAcceptanceTime: `${transDate}T1${5 + i}:00:00.000Z`, reportingOwners: [{ ...purchase.reportingOwners[0]!, cik, name: `Officer ${cik}` }],
+      transactions: [{ ...purchase.transactions[0]!, accession: `${cik}-26-000001`, lineId: `${cik}-26-000001:ND:1`, transDate, shares: 1800 }],
+    }));
+    // Every choice of copies gives the same cluster, but its purchase is withheld.
+    const [found] = buildForm4Clusters([...ada, purchase, ...others, twice!, { ...twice!, edgarAcceptanceTime: `${transDate}T15:01:00.000Z` }]).clustersByWindow['7d'];
+    const { cluster, officers, trades } = found!;
+    expect(cluster).toMatchObject({ status: 'withheld', totalUsd: officers.reduce((sum, { totalUsd }) => sum + totalUsd, 0) });
+    expect(trades.filter((trade) => trade.transDate < cluster.windowStartDate || trade.transDate > cluster.windowEndDate)).toEqual([]);
   });
 
   it('shows the withheld purchase at both issuers when two copies name different ones', async () => {

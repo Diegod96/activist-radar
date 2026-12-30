@@ -735,17 +735,17 @@ function splitItem4({ accession, item4Text, item4Blocks }: ReconstructFilingInpu
   return EMPTY_OPENING.test(paragraphs[0] ?? '') && canonicalJson(body) === canonicalJson(item4Blocks) ? body : paragraphs;
 }
 
-/** Each exhibit and block must belong to its filing, and each block to a page of its exhibit. The replay does not check. */
+/** Each exhibit and block must belong to its filing, and each block, under an ID of its own, to a page of its exhibit. The replay does not check. */
 export function exhibitsBelong({ accession, exhibits, exhibitBlocks }: ReconstructFilingInput): boolean {
   const bySequence = new Map(exhibits.map((exhibit) => [exhibit.sequence, exhibit]));
-  return bySequence.size === exhibits.length
+  return bySequence.size === exhibits.length && new Set(exhibitBlocks.map(({ id }) => id)).size === exhibitBlocks.length
     && exhibits.every((exhibit) => exhibit.accession === accession
       && exhibitBlocks.filter(({ exhibitSeq }) => exhibitSeq === exhibit.sequence).length === exhibit.blockCount)
     && exhibitBlocks.every((block) => {
       const exhibit = bySequence.get(block.exhibitSeq);
       return exhibit !== undefined && block.filingAccession === accession
         && block.id === formatExhibitBlockId(accession, block.exhibitSeq, block.pageNum, block.blockIndex)
-        && (exhibit.kind === 'pdf' ? block.pageNum >= 1 && block.pageNum <= (exhibit.totalPages ?? Infinity) : block.pageNum === 0);
+        && (exhibit.kind === 'pdf' ? block.pageNum >= 1 && block.pageNum <= (exhibit.totalPages ?? 0) : block.pageNum === 0);
     });
 }
 
