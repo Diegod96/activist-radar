@@ -146,7 +146,7 @@ const setDenied = (client: QueryClient, releaseId: string, denial: Denied[string
 /** Notes what the server says about one release. Only the answer to a later question, at a later sequence, lifts a denial. */
 function note(client: QueryClient, releaseId: string, answer: ReleaseResult, asked: Denied | undefined, servedSequence = -1) {
   const denial = lastDenied(client)?.[releaseId];
-  if (answer.kind === 'not_found') setDenied(client, releaseId, { servedSequence });
+  if (answer.kind === 'not_found') setDenied(client, releaseId, { servedSequence: Math.max(servedSequence, denial?.servedSequence ?? -1) });
   else if (denial && denial === asked?.[releaseId] && answer.kind === 'ok' && (answer.release.servedSequence ?? Infinity) > denial.servedSequence) {
     setDenied(client, releaseId, undefined);
   }
@@ -157,12 +157,11 @@ function note(client: QueryClient, releaseId: string, answer: ReleaseResult, ask
 /** Offline checks fail at once instead of waiting, so Load latest never hangs or trusts an old answer. */
 const REVALIDATE = { networkMode: 'always', refetchOnWindowFocus: 'always', refetchOnReconnect: 'always' } as const;
 
-/** Why the views had to close: an answer for the snapshot on screen, and what was verified at that time. */
+/** Why the views had to close: an answer for the snapshot on screen, and the denial it left. */
 interface Closure {
   kind: 'evicted' | 'no_release';
   releaseId: string;
-  watermark: number | null;
-  checkedAt: number;
+  denial: Denied[string];
 }
 
 /**
@@ -213,12 +212,18 @@ export function useSnapshot(
         const answer = await fetchStatus(shown, signal);
         if (answer.kind !== 'ok') return answer;
         const { release, about } = answer;
+        const noteAbout = () => about && note(queryClient, about.releaseId, about.answer, asked, release.servedSequence ?? undefined);
+        // A refusal holds even if the other half turns out to be out of date.
+        const refused = about?.answer.kind === 'not_found';
+        if (refused) noteAbout();
         // Read last, so never the lower one. If it is higher, the release served at it has not been named yet.
         const highest = about?.answer.kind === 'ok' ? about.answer.release.servedSequence : release.servedSequence;
         observe(queryClient, highest, highest === release.servedSequence ? release.releaseId : null);
         // In the same step as the mark, so that no render sees it without them.
         note(queryClient, release.releaseId, { kind: 'ok', release }, asked);
-        if (about) note(queryClient, about.releaseId, about.answer, asked, release.servedSequence ?? undefined);
+        if (!refused) noteAbout();
+        // Something is published, so a 503 from before the question no longer says otherwise. Its denial stays until someone answers for the snapshot.
+        setClosure((value) => (value?.kind === 'no_release' && value.denial === asked?.[value.releaseId] ? null : value));
         return queryClient.setQueryData<StatusResult>(CURRENT_KEY, answer)!;
       };
       const before = lastMark(queryClient);
@@ -236,7 +241,7 @@ export function useSnapshot(
     useCallback((onChange) => queryClient.getQueryCache().subscribe(({ query }) => { if (query.queryKey[1] === MARK_KEY[1]) onChange(); }), [queryClient]),
     () => lastMark(queryClient),
   ) ?? null;
-  const denied = useQuery<Denied>(DENIED).data?.[shown!] !== undefined;
+  const denial = useQuery<Denied>(DENIED).data?.[shown!];
   const answered = current.data?.kind === 'ok' ? current.data.release : undefined;
   // Another answer has shown a later sequence since, so this one no longer says what is current.
   const outdated = answered !== undefined && answered.servedSequence !== (mark?.servedSequence ?? null);
@@ -333,12 +338,11 @@ export function useSnapshot(
   /** Closes the snapshot on screen after an answer that says it may not be read. */
   const close = (kind: Closure['kind']) => {
     if (shown === undefined) return;
-    setClosure({
-      kind,
-      releaseId: shown,
-      watermark: lastMark(queryClient)?.servedSequence ?? null,
-      checkedAt: queryClient.getQueryState(CURRENT_KEY)?.dataUpdatedAt ?? 0,
-    });
+    // A denial like any other, so that no answer to an older question opens the views again. After a 503 the same sequence will do.
+    const known = kind === 'evicted' ? lastMark(queryClient)?.servedSequence : undefined;
+    const denial = { servedSequence: Math.max(known ?? -1, lastDenied(queryClient)?.[shown]?.servedSequence ?? -1) };
+    setDenied(queryClient, shown, denial);
+    setClosure({ kind, releaseId: shown, denial });
     // Not after a 503: the next poll reopens the views, so a server that disagrees with itself can't cause a tight loop.
     if (kind === 'evicted') void check();
   };
@@ -361,13 +365,12 @@ export function useSnapshot(
   let closed: Closure['kind'] | 'checking' | null = null;
   if (shown !== undefined) {
     if (current.data?.kind === 'no_release' || (checkPinned && pinned.data?.kind === 'no_release')
-      || (blocked?.kind === 'no_release' && current.dataUpdatedAt <= blocked.checkedAt)) {
+      || (blocked?.kind === 'no_release' && denial === blocked.denial)) {
       closed = 'no_release';
     } else if (!unprotected) {
       // A protected server gives the same answer for a denied snapshot and a replaced one, so neither may stay on
-      // screen. The snapshot opens again only if it becomes current at a later sequence.
-      const servedAgain = !differs && blocked !== null && watermark !== null && watermark > (blocked.watermark ?? -1);
-      if (denied || (blocked?.kind === 'evicted' && !servedAgain)) closed = 'evicted';
+      // screen. The snapshot opens again only once it is readable at a later sequence.
+      if (denial) closed = 'evicted';
       else if (!readable) closed = 'checking';
     }
   }
@@ -387,6 +390,10 @@ export function useSnapshot(
       },
     });
   }, [closed, shown, queryClient]);
+  useEffect(() => {
+    // The reader is back at a snapshot that was refused before. That may have passed since.
+    if (shown !== undefined && lastDenied(queryClient)?.[shown]) void check();
+  }, [shown, queryClient, check]);
   useEffect(() => {
     // Forget a closure that has ended, or that was for a snapshot the user has left. Without sequences an
     // evicted snapshot never closes, and the view shows its own notice.

@@ -226,6 +226,8 @@ describe('a cited 13D paragraph', () => {
     ['exhibit, in a filing without any', { exhibits: [] }],
     ['ID', { exhibitBlocks: [{ ...block!, id: `${block!.id}1` }] }],
     ['block', { exhibits: supplement.exhibits.map((exhibit) => ({ ...exhibit, blockCount: 2 })) }],
+    ['number of pages', { exhibits: supplement.exhibits.map((exhibit) => ({ ...exhibit, totalPages: null })) }],
+    ['second block under an ID of its own', { exhibits: supplement.exhibits.map((exhibit) => ({ ...exhibit, blockCount: 2 })), exhibitBlocks: [block!, { ...block!, text: 'Another text.' }] }],
   ])('is withheld with its campaign when the filing does not have its %s', async (_, more) => {
     const changed = [{ ...second, filings: [{ ...supplement, ...more }] }];
     const campaignsOf = (...runs: unknown[][]) => bothWays(runs, 'raw/13d/campaign', new Map([...files].filter(([path]) => path !== firstPath && path !== secondPath)));
@@ -238,6 +240,15 @@ describe('a cited 13D paragraph', () => {
     }
     // Another copy that fits is a better reading of the same exhibit.
     if (changed[0]!.filings[0]!.exhibits.length > 0) for (const given of campaignsOf([first], changed, [second])) expect((await cited(given)).summary).toBe('citations_valid');
+  });
+
+  const degraded = { parseState: 'degraded_cloud_failed', parseQuality: 'local_complex_layout_fallback' } as const;
+  it.each<[string, Partial<CampaignRow['filings'][number]>, Partial<CampaignRow['filings'][number]>]>([
+    ['was read with difficulty', { exhibitBlocks: [{ ...block!, pageNum: 6 }] }, { exhibits: supplement.exhibits.map((exhibit) => ({ ...exhibit, ...degraded })), exhibitBlocks: [{ ...block!, parseQuality: degraded.parseQuality }] }],
+    ['has no exhibits', { exhibits: [] }, { exhibits: [], exhibitBlocks: [] }],
+  ])('comes from the copy that fits its filing, also when that one %s', (_, broken, fits) => {
+    const copies = [broken, fits].map((more) => ({ ...second, filings: [{ ...supplement, ...more }] }));
+    for (const runs of [copies, copies.toReversed()]) expect(mergeCampaigns(runs)[0]!.filings[0]).toMatchObject(fits);
   });
 
   /** The stored paragraphs leave out the opening one, as in the samples. */
@@ -328,6 +339,8 @@ describe('a Form 4 cluster with amendments', () => {
   ])('withholds a filing and what depends on it when two copies disagree about %s', async (_, filings) => {
     const result = await claims(...filings);
     expect(result).toMatchObject({ status: 'withheld', totalUsd: ADA_USD, overview: 'withheld', counted: [] });
+    // It holds for either cause, and for a cluster as well as for its purchases.
+    expect(result.reason).toMatch(/It is unclear what was purchased, or by whom\. .* or copies of a filing disagree\. What this affects is not counted\./);
     expect(result.reason).toContain(`Copies of filing ${filings.at(-1)!.accession} disagree`);
   });
 
@@ -350,6 +363,15 @@ describe('a Form 4 cluster with amendments', () => {
     ...purchase, accession: '0009992003-26-000001', edgarUrl: 'urn:activist-radar:fixture:third', reportingOwners: [{ ...purchase.reportingOwners[0]!, cik: '0009992003', name: officerName }],
     transactions: [{ ...purchase.transactions[0]!, accession: '0009992003-26-000001', lineId: '0009992003-26-000001:ND:1', transDate, shares }], ...more,
   });
+  it('counts it also when the days of the purchases are not in the order of their filings', async () => {
+    const earlier = third(1800, '2026-12-12');
+    const copies = ['CFO', 'Finance Chief'].map((officerTitle) => ({ ...purchase, reportingOwners: [{ ...purchase.reportingOwners[0]!, officerTitle }] }));
+    const alone = await claims(purchase, earlier);
+    expect(alone).toMatchObject({ status: 'verified', overview: 'verified' });
+    expect(await claims(...copies, earlier)).toEqual(alone);
+    expect(await claims(purchase, earlier, { ...earlier, ticker: 'ZULU' })).toEqual(alone);
+  });
+
   it.each([
     ['its shares and its day', third(2800, '2026-12-22')],
     ['its issuer name and ticker', third(1800, '2026-12-21', { issuerName: 'Zulu Fixture Holdings', ticker: 'ZULU' })],
@@ -369,6 +391,8 @@ describe('a Form 4 cluster with amendments', () => {
     const bram = [purchase, { ...purchase, transactions: [{ ...purchase.transactions[0]!, shares: 1600 }] }];
     const copies = [
       ...[400, 1800, 2800].flatMap((shares) => ['2026-10-30', '2026-12-12', '2026-12-21', '2026-12-22'].map((day) => third(shares, day))),
+      // The same purchase as one above under another ticker. It has the first day and the last filing number.
+      third(1800, '2026-12-12', { ticker: 'ZULU' }),
       third(1800, '2026-12-21', { officerName: 'Cleo Fourth' }), third(1800, '2026-12-21', { issuerName: 'Zulu Fixture Holdings' }), third(1800, '2026-12-21', { issuerCik: '0009990077' }),
       third(400, '2026-12-21', { aff10b5One: '1' }), third(1800, '2026-12-21', { aff10b5One: '1' }), third(2800, '2026-12-21', { aff10b5One: '1' }),
     ];
@@ -390,6 +414,22 @@ describe('a Form 4 cluster with amendments', () => {
     expect(seen.verified).toBeGreaterThan(0);
     expect(seen.withheld).toBeGreaterThan(0);
     expect([wrong.length, wrong[0]]).toEqual([0, undefined]);
+  });
+
+  it.each<[string, string, string[]]>([
+    ['of the same days', '2026-12-21', ['0009992003']],
+    ['of an earlier week', '2026-12-31', ['0009992003', '0009992004']],
+  ])('puts no total on officers and purchases %s that do not add up to it', (_, transDate, ciks) => {
+    const ada = [...files].filter(([path]) => path.startsWith('raw/form4/') && path !== purchasePath).flatMap(([, bundle]) => bundle as Form4FilingInput[]);
+    const [twice, ...others] = ciks.map((cik, i): Form4FilingInput => ({
+      ...purchase, accession: `${cik}-26-000001`, filingDate: transDate, edgarAcceptanceTime: `${transDate}T1${5 + i}:00:00.000Z`, reportingOwners: [{ ...purchase.reportingOwners[0]!, cik, name: `Officer ${cik}` }],
+      transactions: [{ ...purchase.transactions[0]!, accession: `${cik}-26-000001`, lineId: `${cik}-26-000001:ND:1`, transDate, shares: 1800 }],
+    }));
+    // Every choice of copies gives the same cluster, but its purchase is withheld.
+    const [found] = buildForm4Clusters([...ada, purchase, ...others, twice!, { ...twice!, edgarAcceptanceTime: `${transDate}T15:01:00.000Z` }]).clustersByWindow['7d'];
+    const { cluster, officers, trades } = found!;
+    expect(cluster).toMatchObject({ status: 'withheld', totalUsd: officers.reduce((sum, { totalUsd }) => sum + totalUsd, 0) });
+    expect(trades.filter((trade) => trade.transDate < cluster.windowStartDate || trade.transDate > cluster.windowEndDate)).toEqual([]);
   });
 
   it('shows the withheld purchase at both issuers when two copies name different ones', async () => {

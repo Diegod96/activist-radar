@@ -334,7 +334,9 @@ function verifiedClaims(detail: Form4ClusterDetail | null) {
   const { ticker, officerTitles: _titles, withheldTradeCount: _count, withheldReasons: _reasons, ...cluster } = detail.cluster;
   return new Map([[cluster.window, {
     ticker, cluster, officers: detail.officers.map(({ officerTitle: _title, ...officer }) => officer),
-    purchases: detail.trades.filter(({ tradeStatus }) => tradeStatus === 'attributed').map(({ tradeId, transDate, totalUsd }) => [tradeId, transDate, totalUsd]),
+    purchases: detail.trades.filter(({ tradeStatus }) => tradeStatus === 'attributed').map(({ tradeId, transDate, totalUsd }) => [tradeId, transDate, totalUsd] as const)
+      // The merged build lists them by day, one choice of copies by filing.
+      .sort(([a], [b]) => byString(a, b)),
   }]]);
 }
 
@@ -366,8 +368,9 @@ export function buildForm4Clusters(
       if (!detail) continue;
       clustersByWindow[window].push(detail);
       if (detail.cluster.status !== 'verified' || place.disputed.length === 0) continue;
-      const agreed = compareReadings(choices, ([own]) => verifiedClaims(clusterOf(own!, window, [], opts)), ['ticker'])[0]?.agreed;
-      if (agreed) detail.cluster = { ...detail.cluster, ...agreed.cluster, ticker: agreed.ticker };
+      // This one counts as a reading too: its officers and purchases are what a reader sees under these totals.
+      const agreed = compareReadings({ ...choices, readings: [...choices.readings, [byIssuer.get(issuerCik)!]] }, ([own]) => verifiedClaims(clusterOf(own!, window, [], opts)), ['ticker'])[0]?.agreed;
+      if (agreed) detail.cluster = { ...detail.cluster, ticker: agreed.ticker };
       else {
         detail.cluster = { ...detail.cluster, status: 'withheld', withheldReasons: [...new Set([...detail.cluster.withheldReasons, 'withheld_ambiguous_amendment' as const])].sort(byString) };
         doubts.set(detail.cluster.clusterId, copiesDisagree(place.disputed));
