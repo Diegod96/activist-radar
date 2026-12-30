@@ -181,6 +181,21 @@ describe('a cited 13D paragraph', () => {
     expect(evidence.filter(([id]) => id!.startsWith(initial.accession))).toEqual(paragraphs.map((text, i) => [`${initial.accession}:item4:${i}`, text]));
     expect(summary).toBe('pending_extraction');
   });
+
+  /** The stored paragraphs leave out the opening one, as in the samples. */
+  it.each([
+    ['a withdrawal', 'Item 4 of the Schedule 13D is hereby amended and supplemented to state that the Reporting Person now opposes the addition of independent directors, no longer seeks a strategic review, and further states:'],
+    ['a demand', 'Item 4 is hereby amended to demand that the Board of Directors resign, and as follows:'],
+    ['an exception', 'Item 4 is hereby amended and supplemented by adding the following, except that the request for a strategic review is withdrawn:'],
+    ['a second sentence', 'Item 4 is hereby amended as follows. The Reporting Person withdraws its request for a strategic review and adds the following:'],
+  ])('is also the opening paragraph of an amendment when it holds %s', async (_, opening) => {
+    const changed = { ...supplement, item4Text: [opening, ...supplement.item4Blocks].join('\n\n') };
+    const results = [];
+    for (const given of bothWays([[first], [{ ...second, filings: [changed] }]], 'raw/13d/campaign', new Map([...files].filter(([path]) => path !== firstPath && path !== secondPath)))) results.push(await cited(given));
+    expect(results[1]).toEqual(results[0]);
+    expect(results[0]!.evidence).toContainEqual([`${supplement.accession}:item4:0`, opening]);
+    expect(results[0]!.summary).toBe('pending_extraction');
+  });
 });
 
 /** The Form 4 bundle of the second officer, with these filings in its place, each in a bundle of its own. */

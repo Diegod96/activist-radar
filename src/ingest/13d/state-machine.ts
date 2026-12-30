@@ -725,10 +725,14 @@ function buildFilingParagraphs(campaignKey: string, filing: ReconstructFilingInp
   return [...item4, ...blocks];
 }
 
+/** Openings that only say that Item 4 changes, or which paragraph goes. The whole paragraph must match, so any other word makes it evidence. */
+const PARAGRAPH_GOES = String.raw`(?:first|second|third|fourth|fifth|last) paragraph (?:of Item 4|thereof) is (?:hereby )?deleted and replaced with the following`;
+const EMPTY_OPENING = new RegExp(String.raw`^Item 4(?: of the (?:Schedule 13D|Statement))? is hereby (?:amended(?: and (?:supplemented|restated))?|supplemented)(?: in its entirety)?(?: (?:by adding|to add) the following| (?:to read )?as follows(?:: The ${PARAGRAPH_GOES})?| so that the ${PARAGRAPH_GOES})?:$`);
+
 function splitItem4({ accession, item4Text, item4Blocks }: ReconstructFilingInput): string[] {
   const paragraphs = splitItem4Paragraphs(item4Text, accession).map(({ text }) => text);
   const body = paragraphs.slice(1);
-  return /^Item 4 .*\bhereby\b.*:$/.test(paragraphs[0] ?? '') && canonicalJson(body) === canonicalJson(item4Blocks) ? body : paragraphs;
+  return EMPTY_OPENING.test(paragraphs[0] ?? '') && canonicalJson(body) === canonicalJson(item4Blocks) ? body : paragraphs;
 }
 
 function exhibitWarnings(
