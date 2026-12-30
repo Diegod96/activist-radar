@@ -72,11 +72,47 @@ jobs:
       - name: Test (offline)
         run: pnpm test --shard=${{ matrix.shard }}/3
 
+  # The offline tests skip these. They need Docker, which this runner has.
+  postgres:
+    name: Test on PostgreSQL 17
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # One test runs the code of an older commit.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22.14.0
+      - name: Enable pnpm via Corepack
+        run: corepack enable && corepack prepare pnpm@10.33.0 --activate
+      - name: Cache the pnpm store
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .pnpm-store
+          key: pnpm-store-v1-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: pnpm-store-v1-
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --store-dir .pnpm-store
+      - name: Download PostgreSQL 17
+        run: docker pull postgres:17-alpine
+      - name: Test
+        run: |
+          for suite in postgres postgres:dispatch postgres:operations postgres:publication; do
+            pnpm "test:$suite" --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/postgres/${suite//:/-}.json"
+          done
+      # A skipped test does not fail a run. Raise the number when tests are added.
+      - name: Require that all 105 tests ran
+        run: |
+          jq -es 'map(.numPassedTests) as $passed | map(.numTotalTests) as $total
+            | "passed: \($passed), all: \($total)", (($passed | add) >= 105 and $passed == $total)' "$RUNNER_TEMP"/postgres/*.json
+
   # The one check to require. always() matters: GitHub counts a skipped required check as passed.
   verify:
     name: verify
     if: always()
-    needs: [build, test]
+    needs: [build, test, postgres]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -84,6 +120,7 @@ jobs:
         env:
           BUILD_RESULT: ${{ needs.build.result }}
           TEST_RESULT: ${{ needs.test.result }}
+          POSTGRES_RESULT: ${{ needs.postgres.result }}
         run: |
-          echo "build: $BUILD_RESULT, test: $TEST_RESULT"
-          [ "$BUILD_RESULT" = success ] && [ "$TEST_RESULT" = success ]
+          echo "build: $BUILD_RESULT, test: $TEST_RESULT, postgres: $POSTGRES_RESULT"
+          [ "$BUILD_RESULT" = success ] && [ "$TEST_RESULT" = success ] && [ "$POSTGRES_RESULT" = success ]
