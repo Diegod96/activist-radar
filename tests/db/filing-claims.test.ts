@@ -275,6 +275,7 @@ describe('a Form 4 cluster with amendments', () => {
       const { overview: { items }, clustersByWindow, clusterDetails } = await derive(given);
       const [found] = clustersByWindow['14d'].clusters;
       const item = items.find(({ id }) => id === `cluster-${found!.clusterId}`)!;
+      expect(item.headline).not.toContain(' 0 trades');
       results.push({
         status: found!.status, totalUsd: found!.totalUsd, overview: item.status, reason: item.withheldReason, link: [found!.latestEdgarUrl, item.edgarUrl],
         counted: clusterDetails[found!.clusterId]!.trades.filter(({ tradeStatus }) => tradeStatus === 'attributed').map(({ accession }) => accession).filter((accession) => filings.some((filing) => filing.accession === accession)),

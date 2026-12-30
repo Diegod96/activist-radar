@@ -1251,7 +1251,7 @@ function form4ClusterOverviewItem(detail: Form4ClusterDetail, doubt: string | un
     pillar: 'form4',
     headline: verified
       ? `Reported officer purchases (no plan indicated): ${officers} (${usd}) at ${c.issuerName}`
-      : `Officer purchase cluster withheld for review at ${c.issuerName}: ${c.withheldTradeCount} trade${c.withheldTradeCount === 1 ? '' : 's'} could not be verified`,
+      : `Officer purchase cluster withheld for review at ${c.issuerName}${c.withheldTradeCount === 0 ? '' : `: ${c.withheldTradeCount} trade${c.withheldTradeCount === 1 ? '' : 's'} could not be verified`}`,
     filedAt: c.latestFilingDate,
     status: verified ? 'verified' : 'withheld',
     withheldReason: verified ? null : `${reasons.join(' ')} Review the filing on EDGAR.`,
