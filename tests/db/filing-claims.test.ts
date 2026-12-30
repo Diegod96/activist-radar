@@ -86,6 +86,18 @@ describe('a 13D campaign with filings from one day', () => {
     expect(await claims(...filings, { ...initial, accession, ...on('2026-12-28') })).toMatchObject({ state: 'certain', overview: 'verified', evidence: [accession] });
   });
 
+  it('knows the same moment in two time formats', async () => {
+    const same = { ...supplement, edgarAcceptanceTime: new Date(supplement.edgarAcceptanceTime).toISOString() };
+    expect(same.edgarAcceptanceTime).not.toBe(supplement.edgarAcceptanceTime);
+    expect(await claims(initial, supplement, same)).toEqual(await claims(initial, supplement));
+  });
+
+  it('names the filings whose copies disagree in one order', async () => {
+    const twice = [supplement, { ...supplement, accession: '0009991001-26-000009', amendmentNo: 2, exhibits: [], exhibitBlocks: [] }];
+    const result = await claims(initial, ...twice, ...twice.map((filing) => ({ ...filing, reportingPersons: [{ ...filing.reportingPersons[0]!, percentOfClass: 9.1 }] })));
+    expect(result.reason).toContain(`Copies of filing ${supplement.accession}, 0009991001-26-000009 disagree`);
+  });
+
   const LATER = '0009991001-26-000009';
   const plain = (no: number, accession: string) => ({ ...supplement, accession, amendmentNo: no, exhibits: [], exhibitBlocks: [], edgarUrl: `urn:activist-radar:fixture:${accession}`, ...on('2026-12-24'), edgarAcceptanceTime: '2026-12-24T00:00:00Z' });
   it.each<[string, CampaignRow['filings']]>([
@@ -324,6 +336,12 @@ describe('a Form 4 cluster with amendments', () => {
     expect(await claims(...copies)).toEqual(await claims(purchase));
     const [trade] = buildForm4Clusters(copies).trades;
     expect(trade).toMatchObject({ tradeStatus: 'attributed', natureOfOwnership: null, officerTitle: null });
+  });
+
+  it('knows the same moment in two time formats', async () => {
+    const same = { ...purchase, edgarAcceptanceTime: purchase.edgarAcceptanceTime.replace(/T.*/, 'T16:15:00-05:00') };
+    expect([same.edgarAcceptanceTime === purchase.edgarAcceptanceTime, Date.parse(same.edgarAcceptanceTime)]).toEqual([false, Date.parse(purchase.edgarAcceptanceTime)]);
+    expect(await claims(purchase, same)).toEqual(await claims(purchase));
   });
 
   /** A purchase by a third officer. */
