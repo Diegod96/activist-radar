@@ -146,7 +146,7 @@ const setDenied = (client: QueryClient, releaseId: string, denial: Denied[string
 /** Notes what the server says about one release. Only the answer to a later question, at a later sequence, lifts a denial. */
 function note(client: QueryClient, releaseId: string, answer: ReleaseResult, asked: Denied | undefined, servedSequence = -1) {
   const denial = lastDenied(client)?.[releaseId];
-  if (answer.kind === 'not_found') setDenied(client, releaseId, { servedSequence });
+  if (answer.kind === 'not_found') setDenied(client, releaseId, { servedSequence: Math.max(servedSequence, denial?.servedSequence ?? -1) });
   else if (denial && denial === asked?.[releaseId] && answer.kind === 'ok' && (answer.release.servedSequence ?? Infinity) > denial.servedSequence) {
     setDenied(client, releaseId, undefined);
   }
@@ -213,12 +213,16 @@ export function useSnapshot(
         const answer = await fetchStatus(shown, signal);
         if (answer.kind !== 'ok') return answer;
         const { release, about } = answer;
+        const noteAbout = () => about && note(queryClient, about.releaseId, about.answer, asked, release.servedSequence ?? undefined);
+        // A refusal holds even if the other half turns out to be out of date.
+        const refused = about?.answer.kind === 'not_found';
+        if (refused) noteAbout();
         // Read last, so never the lower one. If it is higher, the release served at it has not been named yet.
         const highest = about?.answer.kind === 'ok' ? about.answer.release.servedSequence : release.servedSequence;
         observe(queryClient, highest, highest === release.servedSequence ? release.releaseId : null);
         // In the same step as the mark, so that no render sees it without them.
         note(queryClient, release.releaseId, { kind: 'ok', release }, asked);
-        if (about) note(queryClient, about.releaseId, about.answer, asked, release.servedSequence ?? undefined);
+        if (!refused) noteAbout();
         return queryClient.setQueryData<StatusResult>(CURRENT_KEY, answer)!;
       };
       const before = lastMark(queryClient);

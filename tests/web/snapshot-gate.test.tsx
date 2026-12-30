@@ -300,6 +300,27 @@ describe('a withdrawn snapshot', () => {
       });
       return tab;
     },
+    'a status that refuses it, with an older release in its other half': async (place) => {
+      const server = fakeServer();
+      const tab = await open(place);
+      server.publish(true);
+      await check();
+      const older = await (await server.answer(new URL('http://localhost/api/health'))).json() as object;
+      Object.assign(server, { current: B, sequence: 3, readable: [B] });
+      await check();
+      expect({ sequence: sequence(tab), card: card() }).toEqual({ sequence: 3, card: null });
+      server.readable = [];
+      const status = hold(json({ ...older, shown: null }));
+      server.intercept = (url) => (isStatus(url) ? status.held : isLookup(url) ? failing() : undefined);
+      let answered = false;
+      void status.held.then(() => { answered = true; });
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'));
+        status.deliver();
+        await until(() => answered);
+      });
+      return tab;
+    },
     'a status that names an older release than its other half': async (place) => {
       const server = fakeServer();
       server.readable = [B, A];
