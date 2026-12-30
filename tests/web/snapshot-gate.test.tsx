@@ -343,6 +343,34 @@ describe('a withdrawn snapshot', () => {
       });
       return tab;
     },
+    ...Object.fromEntries([409, 503].flatMap((refusal) => ['a', 'the first'].map((which) => [
+      `${which} status from before the rows that answer ${refusal}`,
+      async (place: string) => {
+        const server = fakeServer();
+        let tab: Tab | undefined;
+        if (which === 'a') {
+          tab = await open(place);
+          server.sequence = 2;
+        }
+        const { sequence: before } = server;
+        const status = hold(await server.answer(new URL(`http://localhost/api/health?shown=${B}`)));
+        server.intercept = (url) => (isStatus(url) ? status.held : isLookup(url) ? failing() : undefined);
+        if (tab) await act(async () => { window.dispatchEvent(new Event('focus')); });
+        const { queryClient } = tab ??= await open(place);
+        expect(text()).toMatch(FILINGS);
+        server.publish(false);
+        server.sequence = 3;
+        server.intercept = (url) => (!isRows(url) ? failing() : refusal === 503 ? json({ error: 'no_release_published', message: '' }, 503) : undefined);
+        const refused = () => queryClient.getQueryCache().getAll().some(({ state }) => /^(evicted|no_release)$/.test((state.data as { kind?: string } | undefined)?.kind ?? ''));
+        await act(async () => {
+          void queryClient.refetchQueries({ predicate: ({ queryKey }) => queryKey[0] !== 'release', type: 'active' });
+          await until(refused);
+          status.deliver();
+          await until(() => sequence(tab!) === before);
+        });
+        return tab;
+      },
+    ] as const))),
   };
   it.each(Object.keys(ORDERS))('stays closed after %s', async (order) => {
     for (const place of Object.values(PLACES)) {

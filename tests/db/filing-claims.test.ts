@@ -339,6 +339,8 @@ describe('a Form 4 cluster with amendments', () => {
   ])('withholds a filing and what depends on it when two copies disagree about %s', async (_, filings) => {
     const result = await claims(...filings);
     expect(result).toMatchObject({ status: 'withheld', totalUsd: ADA_USD, overview: 'withheld', counted: [] });
+    // It holds for either cause, and for a cluster as well as for its purchases.
+    expect(result.reason).toContain('or copies of a filing disagree. What this affects is not counted.');
     expect(result.reason).toContain(`Copies of filing ${filings.at(-1)!.accession} disagree`);
   });
 
