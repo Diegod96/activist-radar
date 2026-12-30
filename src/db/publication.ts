@@ -368,7 +368,7 @@ const JOURNAL_READS = 16;
 /**
  * Walks the signed chain on from `chain`, which it extends: by default from the first marker. A gap, fork, bad signature or
  * altered export is a conflict. Every export is checked, but only the last one and those that `keepsExport` names stay in memory.
- * ponytail: every step reads every generation once. Start from a verified segment once the journal has thousands.
+ * Every step reads every generation once. Start from a verified segment once the journal has thousands.
  */
 export async function verifyJournal(
   journal: PublicationJournal, publicKey: string, chain: VerifiedEntry[] = [], keepsExport: (generation: number) => boolean = () => true,

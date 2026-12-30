@@ -213,7 +213,7 @@ export function reconcileForm4Amendments(
   const chains = new Map<string, { active: Map<string, ActiveLine> }>();
   const lines = new Map<string, LineReconciliation>();
   const recordsById = new Map<string, Form4ReconciliationRecord>();
-  // ponytail: an amendment counts here even when it changes no included line; look at its lines if this withholds too much
+  // An amendment counts here even when it changes no included line; look at its lines if this withholds too much
   const groups = groupBy(ordered, originalKey);
   /** Why no line of a group is counted. */
   const unproven = new Map<string, string>();

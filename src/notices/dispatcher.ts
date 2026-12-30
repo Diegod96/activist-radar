@@ -121,7 +121,7 @@ export interface DrainOptions {
   sign: (notice: Notice, now: number) => NoticeRequest;
   /** Resolves with the receiver's answer, whatever it is. */
   transport: (request: NoticeRequest, signal: AbortSignal) => Promise<unknown>;
-  // ponytail: leases use the caller's clock. Use clock_timestamp() before dispatchers run on more than one machine.
+  // Leases use the caller's clock. Use clock_timestamp() before dispatchers run on more than one machine.
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   timeoutMs?: number;
